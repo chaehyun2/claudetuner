@@ -61,6 +61,10 @@ export const SILENT_NOTICE_KEY = 'authSilentNotice';
 // browser's Google account — on a shared machine, someone else's (user decision 2026-11-28).
 // Its own stamp, so a failed hintless try never spends the hinted attempt a profile may enable soon.
 export const SILENT_OFFER_KEY = 'authSilentOffer';
+// #3070 step 2: the accounts an offer NOTIFICATION was shown for {emails: [lowercase], at} — once-per-account dedup
+// ONLY. A click never reads it (the card's id carries its account: bg/notifications.js). Its own key,
+// not a field of the offer, so re-discovery cannot race it away (Codex R1-B2).
+export const SILENT_OFFER_NOTIFIED_KEY = 'authSilentOfferNotified';
 const SILENT_HINTLESS_KEY = 'authSilentHintlessAt';
 // An offer older than this is not shown: the browser's Google session may have changed since.
 export const SILENT_OFFER_TTL_MS = 7 * 24 * 60 * 60 * 1000;

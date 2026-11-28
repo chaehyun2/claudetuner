@@ -348,6 +348,12 @@ export const BG_I18N = {
     // 반대로 놓으면 이 문구가 존재하는 이유(그 오해를 푸는 것)가 먼저 잘린다. 절 추가는 반드시 뒤에.
     authblocked_msg: 'Claude Tuner 인증이 필요합니다 — {0} 로그인과는 별개이며, 이메일 인증 한 번이면 서버 저장이 다시 켜집니다.',
     authblocked_btn: '지금 인증하기',
+    // #3070 step 2: the 「Continue as B」 offer, outside the popup (bg/notifications.js notifyLoginOfferOnce)
+    login_offer_title: 'Google 계정으로 바로 시작하기',
+    login_offer_msg: '{0}(으)로 로그인하면 이 브라우저의 사용량이 대시보드에 저장되고, 여러 기기 통합·플랜 추천을 쓸 수 있어요.',
+    login_offer_btn: '계속하기',
+    login_offer_done_title: 'Claude Tuner에 로그인했어요',
+    login_offer_done_msg: '{0} 계정의 대시보드에 사용량이 저장됩니다.',
     // 후속 사다리(2~4회차). 원칙: "인증하세요"로 시작하지 않고 손실/혜택을 먼저 말한다.
     // 여기 언급하는 기능은 전부 실재 확인된 것만 쓸 것 — "데이터 백업"이라는 기능은 없다(=서버 동기화).
     authblock_r2_title: '3일째 이 브라우저에만 쌓이고 있습니다',
@@ -464,6 +470,11 @@ export const BG_I18N = {
     authblocked_title: 'Your usage is only being saved on this browser',
     authblocked_msg: 'You need to verify Claude Tuner — separate from your {0} sign-in. One email verification turns server sync back on.',
     authblocked_btn: 'Verify now',
+    login_offer_title: 'Start with your Google account',
+    login_offer_msg: "Sign in as {0} to save this browser's usage to your dashboard and unlock multi-device stats and plan recommendations.",
+    login_offer_btn: 'Continue',
+    login_offer_done_title: 'Signed in to Claude Tuner',
+    login_offer_done_msg: 'Your usage is now saved to the dashboard for {0}.',
     authblock_r2_title: '3 days of usage saved only on this browser',
     authblock_r2_msg: 'Verify Claude Tuner once to merge usage across your browsers and devices, and to get plan recommendations based on how you actually use it.',
     authblock_r3_title: "You're missing 10 days of insights",

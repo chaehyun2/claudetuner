@@ -4,7 +4,7 @@ import { getLastStatus } from './storage.js';
 import { readHistory } from './usage-history-db.js';
 import { blockedSlotsOf, clearNowCall, holdsAny, isPassCount, orgHistory, pastWeeklyBlocks, resetPassLiveView, resetPassSiteUrl, RESET_PASS_TICKETS_MAX } from './reset-pass-model.js';
 import { SITE_ORIGINS } from '../vendor-ai/sites.js';
-import { SILENT_RECOVERED_KEY } from './silent-relogin.js';
+import { SILENT_RECOVERED_KEY, SILENT_OFFER_KEY, SILENT_OFFER_NOTIFIED_KEY, SILENT_OPT_OUT_KEY, readSilentOffer, declinedReason } from './silent-relogin.js';
 
 /**
  * The services this install actually collects, as "Claude/ChatGPT/Gemini", for the auth-blocked
@@ -72,7 +72,7 @@ export const NUDGE_QUIET_END_HOUR = 8;
 
 // The nudge class — everything here is deferrable by definition. A category that represents
 // something BROKEN does not belong in this set, because being suppressed would hide a real fault.
-export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 'dash-nudge']);
+export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 'dash-nudge', 'login-offer']);
 
 // Serialises read-modify-write on `_notifLog`. Without this the log loses entries: every producer
 // calls logNotification() without awaiting it, so two notifications a tick apart both read the old
@@ -166,6 +166,9 @@ export function notifCategoryFromId(notifId) {
   const id = String(notifId || '');
   if (id.startsWith('auth-blocked-r')) return 'auth-blocked-followup';
   if (id === 'auth-blocked') return 'auth-blocked';
+  // #3070 step 2: the 「Continue as B」 offer and its success card (notifyLoginOfferOnce).
+  if (id === LOGIN_OFFER_DONE_NOTIF_ID) return 'login-offer-done';   // exact, before the prefix
+  if (id.startsWith(LOGIN_OFFER_NOTIF_PREFIX)) return 'login-offer';
   if (id.startsWith('plan-order-')) return 'plan-order';
   if (id.startsWith('plan-auto-')) return 'plan-auto';
   if (id.startsWith('promo-push-')) return 'promo-push';
@@ -1351,6 +1354,99 @@ export async function checkPromoPush(now = Date.now()) {
   } catch (e) {
     // best-effort: a push failure must never disrupt the collection cycle
   }
+}
+
+// === 「Continue as B」 offer, outside the popup (#3070 step 2) ===
+//
+// WHY. The offer (bg/silent-relogin.js discoverOffer) only showed on the popup's login card, and
+// the first night proved the popup is where it dies: 59 installs got an offer, 1-2 opened the popup.
+// This extension runs unattended — the same lesson as the auth-blocked card above.
+//
+// ONCE PER ACCOUNT: the account goes to SILENT_OFFER_NOTIFIED_KEY after create() is confirmed and the
+// re-check passes; an offer for that same account is never announced again. It is PERSUASION, not a fault report, so it rides the
+// nudge budget (one interrupt a day, never in quiet hours) and is not sticky. On macOS it waits
+// until someone is at the screen (macUserAway) — a banner into an empty room is a wasted once.
+// A denied or deferred attempt writes nothing, so the next wake (or the idle→active edge) retries.
+// The click signs in from the background (background.js acceptLoginOffer) — nothing is signed in
+// until the person clicks, the invariant of #3070.
+// 🔴 THE CARD CARRIES ITS ACCOUNT IN ITS ID (`login-offer:<email>`), and a click signs in as the
+// account read back from the clicked id — never from storage. A shared record + one fixed id made
+// three review rounds of ordering races (a newer offer, a late write, an early restore: Codex
+// R1/R2/R3-B1, arbiter redesign). The id a click delivers was fixed when that card was created, so
+// "click B's card → B" holds whatever the timing. SILENT_OFFER_NOTIFIED_KEY is now only the
+// once-per-account dedup; at worst a race shows the same account's card once more (the budget caps it).
+export const LOGIN_OFFER_NOTIF_PREFIX = 'login-offer:';
+export const LOGIN_OFFER_DONE_NOTIF_ID = 'login-offer-done';
+export const loginOfferNotifId = (email) => LOGIN_OFFER_NOTIF_PREFIX + String(email).toLowerCase();
+/** The account a 「Continue as B」 card was created for, or null when `id` is not one. */
+export function loginOfferEmailFromId(id) {
+  const s = String(id || '');
+  if (!s.startsWith(LOGIN_OFFER_NOTIF_PREFIX)) return null;
+  const email = s.slice(LOGIN_OFFER_NOTIF_PREFIX.length);
+  return email.includes('@') ? email : null;
+}
+let _loginOfferInFlight = null;
+// Outcomes as named values: notifCategoryFromId's `return '<category>';` lines are what the telemetry
+// guard reads as categories, so a bare `return OFFER_NOTIF.skip;` here would read as one.
+const OFFER_NOTIF = Object.freeze({ shown: 'shown', skip: 'skip', away: 'away', failed: 'failed', raced: 'raced' });
+/** @returns {Promise<string>} 'shown' or why not (skip · away · quiet-hours · budget-spent · failed · raced) */
+export function notifyLoginOfferOnce(now = Date.now()) {
+  // A caller that JOINS a run in flight gets 'joined', so only the one that started it reports
+  // 'shown' (GA offer_notified once per card, not once per caller).
+  if (_loginOfferInFlight) return _loginOfferInFlight.then(() => 'joined');
+  _loginOfferInFlight = notifyLoginOfferRun(now).catch(() => OFFER_NOTIF.failed).finally(() => { _loginOfferInFlight = null; });
+  return _loginOfferInFlight;
+}
+const sameAddr = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+// Every account already announced, not just the last one (Codex R4-B2: A→B→A re-announced A).
+// Bounded: a browser that cycles through more Google accounts than this is not worth the storage.
+const OFFER_NOTIFIED_MAX = 20;
+const notifiedEmails = (rec) => (Array.isArray(rec?.emails) ? rec.emails.filter((e) => typeof e === 'string') : []);
+
+const OFFER_STATE_DEFAULTS = {
+  [SILENT_OFFER_KEY]: null, [SILENT_OFFER_NOTIFIED_KEY]: null, extToken: null, account_deleted: false,
+  [SILENT_OPT_OUT_KEY]: false, loginCtaCollapsed: false, serverSyncPaused: false,
+};
+async function notifyLoginOfferRun(now) {
+  const st = await chrome.storage.local.get(OFFER_STATE_DEFAULTS);
+  const raw = st[SILENT_OFFER_KEY];
+  const offer = readSilentOffer(raw, now);
+  if (!offer || notifiedEmails(st[SILENT_OFFER_NOTIFIED_KEY]).includes(offer.email.toLowerCase())) return OFFER_NOTIF.skip;
+  if (st.extToken || st.account_deleted === true || declinedReason(st)) return OFFER_NOTIF.skip;
+  if (await macUserAway()) return OFFER_NOTIF.away;
+  const slot = await claimNudgeSlot('login-offer', now);
+  if (!slot.granted) return slot.reason;
+  const opts = {
+    type: 'basic',
+    iconUrl: 'icons/icon128.png',
+    title: await bt('login_offer_title'),
+    message: await bt('login_offer_msg', offer.email),
+    priority: 1,
+    buttons: [{ title: await bt('login_offer_btn') }],
+  };
+  const myId = loginOfferNotifId(offer.email);
+  // Cards for any OTHER account go first (a newer offer replaces an older one on screen).
+  await new Promise((resolve) => chrome.notifications.getAll((all) => {
+    void chrome.runtime.lastError;
+    for (const id of Object.keys(all || {})) if (id.startsWith(LOGIN_OFFER_NOTIF_PREFIX) && id !== myId) chrome.notifications.clear(id);
+    resolve();
+  }));
+  const created = await new Promise((resolve) => {
+    chrome.notifications.create(myId, opts, (id) => resolve(chrome.runtime.lastError ? null : id));
+  });
+  if (!created) { await releaseNudgeSlot(slot, now); return OFFER_NOTIF.failed; }
+  // A sign-in or a new offer may have landed while we awaited: the card would now be wrong.
+  const again = await chrome.storage.local.get(OFFER_STATE_DEFAULTS);
+  const cur = again[SILENT_OFFER_KEY];
+  if (again.extToken || declinedReason(again) || !cur || !sameAddr(cur.email, offer.email)) {
+    chrome.notifications.clear(myId);
+    return OFFER_NOTIF.raced;
+  }
+  // Dedup only (a click never reads this — it reads the card's id). Re-read: the list is appended to.
+  const prev = notifiedEmails((await chrome.storage.local.get({ [SILENT_OFFER_NOTIFIED_KEY]: null }))[SILENT_OFFER_NOTIFIED_KEY]);
+  const emails = [...prev.filter((e) => e !== offer.email.toLowerCase()), offer.email.toLowerCase()].slice(-OFFER_NOTIFIED_MAX);
+  await chrome.storage.local.set({ [SILENT_OFFER_NOTIFIED_KEY]: { emails, at: now } });
+  return OFFER_NOTIF.shown;
 }
 
 // === Weekly usage report ===

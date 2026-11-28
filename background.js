@@ -16,7 +16,7 @@ import { getActivityState, setActivityState, ACTIVITY_STATES } from './bg/activi
 import { bt } from './bg/i18n.js';
 import { extTokenEmail, extTokenSrc, mayReplaceStoredToken, decodeJwtPayload } from './bg/ext-token-claims.js';
 import { PROFILE_PHOTO_KEY, profilePhotoRecord } from './bg/profile-photo.js';
-import { maybeSilentRelogin, declinedReason, buildSilentAuthUrl, SILENT_RECOVERED_KEY, SILENT_GA_EVENT } from './bg/silent-relogin.js';
+import { maybeSilentRelogin, declinedReason, buildSilentAuthUrl, SILENT_RECOVERED_KEY, SILENT_GA_EVENT, SILENT_OPT_OUT_KEY } from './bg/silent-relogin.js';
 import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, setStatus, getUsageHistory, authedFetch, getExtToken, setExtToken, setExtTokenIf, setExtTokenNoDowngrade, markProvenIfStored, getOrCreateInstallId, isServerSyncPaused, TOKEN_RETRY_ALARM } from './bg/storage.js';
 import { fetchClaudeApi } from './bg/api.js';
 import { CWS_EXT_ID } from './ui/compare/constants.js';
@@ -26,7 +26,7 @@ import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-no
 import { REC_SEEN_KEY, REC_NOTICE_KEY, recNoticeKey } from './bg/rec-notice.js';
 import { clearUpgradeBlocked } from './bg/upgrade-gate.js';
 import { SEND_CODE_REASON, sendCodeReasonFromThrown } from './bg/send-code-error.js';
-import { scheduleWeeklyReport, sendWeeklyReport, logNotification, checkPromoPush, notifyAuthBlockedOnce, checkAuthBlockedLadder, maybeOpenAuthBlockedTab, authBlockRecoveryParams, AUTH_TAB_MARKER_KEY, AUTH_LADDER_LAST_STAGE, AUTH_LADDER_KEYS, flushNotifCounters, bumpNotifCounter, notifCategoryFromId, createCountedNotification, checkResetPassNotifications, resetPassNotifUrl } from './bg/notifications.js';
+import { scheduleWeeklyReport, sendWeeklyReport, logNotification, checkPromoPush, notifyAuthBlockedOnce, checkAuthBlockedLadder, maybeOpenAuthBlockedTab, authBlockRecoveryParams, AUTH_TAB_MARKER_KEY, AUTH_LADDER_LAST_STAGE, AUTH_LADDER_KEYS, flushNotifCounters, bumpNotifCounter, notifCategoryFromId, createCountedNotification, checkResetPassNotifications, resetPassNotifUrl, notifyLoginOfferOnce, loginOfferEmailFromId, LOGIN_OFFER_DONE_NOTIF_ID } from './bg/notifications.js';
 import {
   detectPlan, refineTeamPlan, executePlanChange, cancelDowngrade, downgradeTo,
   acceptPlanOrder, reportPlanOrderResult, dismissRecommendationServer, muteRecommendationServer,
@@ -146,6 +146,111 @@ async function scheduleSkillUpdate() {
 const GOOGLE_CLIENT_ID = '1073913781930-7r6v6nim1unn7so8s6jueap2a28eprla.apps.googleusercontent.com';
 
 /**
+ * Google sign-in → ext_token('full'). ONE implementation for the popup button (GOOGLE_SIGNIN) and the
+ * 「Continue as B」 notification (acceptLoginOffer, #3070 step 2). `hint` = the offered account;
+ * `via` = where the click came from, for GA (`login_first` = the popup card, as 1.56.34 reported).
+ * @returns {Promise<{success: true, email: string, name: string} | {success: false, error: string}>}
+ */
+async function googleSignIn(hint = null, via = 'login_first') {
+  try {
+    const redirectUri = chrome.identity.getRedirectURL();
+    // `nonce` is required for response_type=id_token, and it only guards anything if somebody
+    // CHECKS it on the way back — see the comparison after the redirect. Until 2026-07-27 this
+    // line claimed to be "our replay guard" while nothing anywhere read the claim: not here,
+    // and not on the server (`verifyGoogleIdToken` checks `aud` + `email_verified` only, and
+    // never sees this value). A guard that exists only in a comment is worse than none — the
+    // next reader stops looking.
+    const nonce = crypto.randomUUID();
+    // #3070 「Continue as B」: the login card names the Google account the hintless probe found
+    // (bg/silent-relogin.js discoverOffer). The person clicked a button that NAMED B, so one
+    // prompt=none round trip for exactly B — no window — and the account Google returns must
+    // be B. Anything else (B's session gone, another account) falls through to the ordinary
+    // chooser below, pre-selected on B, where the person picks with their own eyes.
+    hint = typeof hint === 'string' && hint.includes('@') ? hint : null;
+    let redirect = null;
+    if (hint) {
+      try {
+        const r = await chrome.identity.launchWebAuthFlow({
+          url: buildSilentAuthUrl({ clientId: GOOGLE_CLIENT_ID, redirectUri, nonce, hint }), interactive: false,
+        });
+        const tok = r ? new URLSearchParams(new URL(r).hash.slice(1)).get('id_token') : null;
+        const claims = tok ? decodeJwtPayload(tok) : null;
+        if (claims?.nonce === nonce && String(claims.email || '').toLowerCase() === hint.toLowerCase()) redirect = r;
+      } catch { /* no session for B any more → the chooser */ }
+    }
+    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth'
+      + `?client_id=${encodeURIComponent(GOOGLE_CLIENT_ID)}`
+      + '&response_type=id_token'
+      + `&redirect_uri=${encodeURIComponent(redirectUri)}`
+      + `&scope=${encodeURIComponent('openid email profile')}`
+      + `&nonce=${encodeURIComponent(nonce)}`
+      + '&prompt=select_account'
+      + (hint ? `&login_hint=${encodeURIComponent(hint)}` : '');
+    if (!redirect) redirect = await chrome.identity.launchWebAuthFlow({ url: authUrl, interactive: true });
+    if (!redirect) return { success: false, error: 'cancelled' };
+    // id_token comes back in the URL FRAGMENT (implicit flow), never the query string.
+    const idToken = new URLSearchParams(new URL(redirect).hash.slice(1)).get('id_token');
+    if (!idToken) return { success: false, error: 'no_id_token' };
+
+    // Bind the token to THIS request: Google echoes our nonce into the id_token, so one
+    // minted for a different request cannot be substituted into this redirect.
+    // 🔴 Scope of the guarantee, stated so nobody over-trusts it again — this reads an
+    // UNVERIFIED payload client-side, so it stops substitution in this flow, NOT forgery.
+    // Authenticity stays the server's job (signature + `aud` in verifyGoogleIdToken).
+    if (decodeJwtPayload(idToken)?.nonce !== nonce) {
+      console.warn('[Claude Tuner] Google sign-in: id_token nonce mismatch — refusing');
+      return { success: false, error: 'nonce_mismatch' };
+    }
+
+    const res = await exchangeGoogleIdToken(idToken, { conditional: via === 'notification' });
+    if (!res.ok) return { success: false, error: res.error };
+    // #3070: did the offer turn into a sign-in, and as the offered account?
+    if (hint) sendGAEvent(SILENT_GA_EVENT, { kind: res.email?.toLowerCase() === hint.toLowerCase() ? 'offer_accept' : 'offer_other', reason: via }).catch(() => {});
+    return { success: true, email: res.email, name: res.name };
+  } catch (e) {
+    // launchWebAuthFlow rejects when the user closes the window — not an error worth surfacing
+    // as a failure message beyond "cancelled".
+    const msg = String(e?.message || e);
+    return { success: false, error: /closed|canceled|cancelled/i.test(msg) ? 'cancelled' : msg };
+  }
+}
+
+/**
+ * The 「Continue as B」 notification was clicked (#3070 step 2): sign in as the offered account right
+ * here — the click is the consent. Success says so with a card (the popup is not open to show it);
+ * anything but a cancel opens the popup, whose login card offers every other way in.
+ */
+async function acceptLoginOffer(email, notifId) {
+  chrome.notifications.clear(notifId);
+  // 🔴 `email` comes from the CLICKED card's id (loginOfferEmailFromId) — the account that card named
+  // when it was created, whatever storage says now (Codex R1-R3, arbiter redesign).
+  const st = await chrome.storage.local.get({
+    extToken: null, account_deleted: false, [SILENT_OPT_OUT_KEY]: false, loginCtaCollapsed: false, serverSyncPaused: false,
+  });
+  if (st.extToken) return;                                // already signed in some other way
+  // Chose local-only / paused / signed out since the card appeared: no sign-in, the popup instead.
+  if (st.account_deleted === true || declinedReason(st)) { chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') }); return; }
+  const res = await googleSignIn(email, 'notification');
+  if (res.success) {
+    createCountedNotification(LOGIN_OFFER_DONE_NOTIF_ID, {
+      type: 'basic', iconUrl: 'icons/icon128.png', priority: 0,
+      title: await bt('login_offer_done_title'), message: await bt('login_offer_done_msg', res.email),
+    }, 'login-offer-done');
+    collectAndSend({ force: true }).catch(() => {});
+    return;
+  }
+  // 'raced': the person signed in another way or said no while Google/the server answered — honour it.
+  if (res.error !== 'cancelled' && res.error !== 'raced') chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
+}
+
+/** Show the offer notification if one is due; GA counts the ones that reached the screen. */
+function maybeNotifyLoginOffer() {
+  notifyLoginOfferOnce().then((r) => {
+    if (r === 'shown') sendGAEvent(SILENT_GA_EVENT, { kind: 'offer_notified', reason: 'login_first' }).catch(() => {});
+  }).catch(() => {});
+}
+
+/**
  * Google id_token → ext_token('full') and the local state a sign-in leaves behind. ONE writer for
  * the popup button (GOOGLE_SIGNIN) and the click-free re-login (bg/silent-relogin.js, #2997), so
  * the two can never disagree about what "signed in" means.
@@ -155,7 +260,7 @@ const GOOGLE_CLIENT_ID = '1073913781930-7r6v6nim1unn7so8s6jueap2a28eprla.apps.go
  * a late reply can never overwrite a manual sign-in that finished meanwhile (Codex R1-B1).
  * @returns {Promise<{ok: true, email: string, name: string} | {ok: false, error: string}>}
  */
-async function exchangeGoogleIdToken(idToken, { silent = false } = {}) {
+async function exchangeGoogleIdToken(idToken, { silent = false, conditional = silent } = {}) {
   const config = await getConfig();
   const resp = await fetch(`${config.serverUrl}/api/auth/${silent ? 'ext-google-silent' : 'ext-google'}`, {
     method: 'POST',
@@ -178,7 +283,10 @@ async function exchangeGoogleIdToken(idToken, { silent = false } = {}) {
     else await chrome.storage.local.remove(PROFILE_PHOTO_KEY);
     await chrome.storage.local.remove(['showLoginPrompt', 'needsFullLogin', 'authBlocked', 'account_deleted']);
   };
-  if (silent) {
+  // `conditional` (#3070 step 2, Codex R4-B1): store only if the person has not said no meanwhile —
+  // the notification click goes to /ext-google (a click may sign up) but its answer can land after a
+  // 「local only」 chosen in the popup. Same single-writer check as the silent path.
+  if (conditional) {
     const stored = await setExtTokenIf(data.ext_token,
       (st) => !st.extToken && st.account_deleted !== true && !declinedReason(st), persistAccount);
     return stored ? { ok: true, email: data.email, name: data.name || '' } : { ok: false, error: 'raced' };
@@ -232,6 +340,7 @@ function trySilentRelogin() {
     ga: (name, params) => { sendGAEvent(name, params); },
   }).then((outcome) => {
     if (outcome === 'ok') collectAndSend({ force: true }).catch(() => {});
+    if (outcome === 'offer') maybeNotifyLoginOffer();   // #3070 step 2: tell them outside the popup
   }).catch(() => {});
 }
 
@@ -1111,6 +1220,7 @@ chrome.idle.onStateChanged.addListener(async (newState) => {
   // #2967: on macOS the auth-blocked cards wait while the user is away (bg/notifications.js
   // macUserAway); this edge IS "they are back", so deliver them now. Detached and unthrottled —
   // both calls are idempotent and cost a storage read when nothing is due.
+  maybeNotifyLoginOffer();   // #3070 step 2: deferred while the user was away on macOS — they are back
   void (async () => {
     const { authBlocked } = await chrome.storage.local.get('authBlocked');
     if (authBlocked !== true) return;
@@ -2277,70 +2387,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // chrome.permissions.request first, which resolves true at once and keeps older builds working.
   // Server counterpart: POST /api/auth/ext-google.
   if (message.type === 'GOOGLE_SIGNIN') {
-    (async () => {
-      try {
-        const redirectUri = chrome.identity.getRedirectURL();
-        // `nonce` is required for response_type=id_token, and it only guards anything if somebody
-        // CHECKS it on the way back — see the comparison after the redirect. Until 2026-07-27 this
-        // line claimed to be "our replay guard" while nothing anywhere read the claim: not here,
-        // and not on the server (`verifyGoogleIdToken` checks `aud` + `email_verified` only, and
-        // never sees this value). A guard that exists only in a comment is worse than none — the
-        // next reader stops looking.
-        const nonce = crypto.randomUUID();
-        // #3070 「Continue as B」: the login card names the Google account the hintless probe found
-        // (bg/silent-relogin.js discoverOffer). The person clicked a button that NAMED B, so one
-        // prompt=none round trip for exactly B — no window — and the account Google returns must
-        // be B. Anything else (B's session gone, another account) falls through to the ordinary
-        // chooser below, pre-selected on B, where the person picks with their own eyes.
-        const hint = typeof message.hint === 'string' && message.hint.includes('@') ? message.hint : null;
-        let redirect = null;
-        if (hint) {
-          try {
-            const r = await chrome.identity.launchWebAuthFlow({
-              url: buildSilentAuthUrl({ clientId: GOOGLE_CLIENT_ID, redirectUri, nonce, hint }), interactive: false,
-            });
-            const tok = r ? new URLSearchParams(new URL(r).hash.slice(1)).get('id_token') : null;
-            const claims = tok ? decodeJwtPayload(tok) : null;
-            if (claims?.nonce === nonce && String(claims.email || '').toLowerCase() === hint.toLowerCase()) redirect = r;
-          } catch { /* no session for B any more → the chooser */ }
-        }
-        const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth'
-          + `?client_id=${encodeURIComponent(GOOGLE_CLIENT_ID)}`
-          + '&response_type=id_token'
-          + `&redirect_uri=${encodeURIComponent(redirectUri)}`
-          + `&scope=${encodeURIComponent('openid email profile')}`
-          + `&nonce=${encodeURIComponent(nonce)}`
-          + '&prompt=select_account'
-          + (hint ? `&login_hint=${encodeURIComponent(hint)}` : '');
-        if (!redirect) redirect = await chrome.identity.launchWebAuthFlow({ url: authUrl, interactive: true });
-        if (!redirect) { sendResponse({ success: false, error: 'cancelled' }); return; }
-        // id_token comes back in the URL FRAGMENT (implicit flow), never the query string.
-        const idToken = new URLSearchParams(new URL(redirect).hash.slice(1)).get('id_token');
-        if (!idToken) { sendResponse({ success: false, error: 'no_id_token' }); return; }
-
-        // Bind the token to THIS request: Google echoes our nonce into the id_token, so one
-        // minted for a different request cannot be substituted into this redirect.
-        // 🔴 Scope of the guarantee, stated so nobody over-trusts it again — this reads an
-        // UNVERIFIED payload client-side, so it stops substitution in this flow, NOT forgery.
-        // Authenticity stays the server's job (signature + `aud` in verifyGoogleIdToken).
-        if (decodeJwtPayload(idToken)?.nonce !== nonce) {
-          console.warn('[Claude Tuner] Google sign-in: id_token nonce mismatch — refusing');
-          sendResponse({ success: false, error: 'nonce_mismatch' });
-          return;
-        }
-
-        const res = await exchangeGoogleIdToken(idToken);
-        if (!res.ok) { sendResponse({ success: false, error: res.error }); return; }
-        // #3070: did the offer turn into a sign-in, and as the offered account?
-        if (hint) sendGAEvent(SILENT_GA_EVENT, { kind: res.email?.toLowerCase() === hint.toLowerCase() ? 'offer_accept' : 'offer_other', reason: 'login_first' }).catch(() => {});
-        sendResponse({ success: true, email: res.email, name: res.name });
-      } catch (e) {
-        // launchWebAuthFlow rejects when the user closes the window — not an error worth surfacing
-        // as a failure message beyond "cancelled".
-        const msg = String(e?.message || e);
-        sendResponse({ success: false, error: /closed|canceled|cancelled/i.test(msg) ? 'cancelled' : msg });
-      }
-    })();
+    googleSignIn(message.hint, 'login_first').then(sendResponse);
     return true;
   }
 
@@ -2424,6 +2471,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   // #2997: the click-free Google re-login, for every login-needing state (the module decides; a
   // storage read when there is nothing to do, ~1 attempt/day otherwise).
   trySilentRelogin();
+  // #3070 step 2: an offer whose notification was deferred (quiet hours, budget, user away on macOS).
+  maybeNotifyLoginOffer();
   // Stages 2..4. Runs on every service-worker wake, which is what gives the ladder its clock —
   // there is no alarm for it, and it must keep advancing for a user who never opens the popup.
   await checkAuthBlockedLadder();
@@ -2484,6 +2533,9 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
   // category — the wrong number is worse than none, because it reads as "nobody engages".
   bumpNotifCounter(notifCategoryFromId(notifId), 'clk');
   if (debateNotifier.handleClick(notifId)) return; // a debate card: its tab comes forward (#1971)
+  { const offerEmail = loginOfferEmailFromId(notifId);   // #3070 step 2: the card names its account
+    if (offerEmail) { acceptLoginOffer(offerEmail, notifId).catch(() => {}); return; } }
+  if (notifId === LOGIN_OFFER_DONE_NOTIF_ID) { chrome.notifications.clear(notifId); return; }
   if (notifId === SKILL_NOTIF_DONE || notifId === SKILL_NOTIF_WAIT) {   // #2821: the dashboard's update card
     chrome.tabs.create({ url: SKILL_UPDATES_URL });
     chrome.notifications.clear(notifId);
@@ -2523,6 +2575,8 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
   // A button press and a body click are both "the user engaged", so they share one counter —
   // splitting them would need a dimension nobody has asked a question about yet.
   bumpNotifCounter(notifCategoryFromId(notifId), 'clk');
+  { const offerEmail = loginOfferEmailFromId(notifId);   // #3070 step 2: 「계속하기」
+    if (offerEmail) { acceptLoginOffer(offerEmail, notifId).catch(() => {}); return; } }
   // #2821 manual mode: 「모두 업데이트」 runs what is waiting NOW (re-read, never the card's list); 「보기」 opens the card.
   if (notifId === SKILL_NOTIF_WAIT) {
     chrome.notifications.clear(notifId);
