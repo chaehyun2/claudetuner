@@ -688,7 +688,10 @@ function drawSingleChart(opts) {
     if (line.value > maxY) continue;
     const ly = toY(line.value);
     ctx.font = badgeFont;
-    const tw = ctx.measureText(line.label).width;
+    // Other plans' lines say "<plan> limit": a bare plan name read as the user's own plan when
+    // their 100% line sat off-axis (AI Pro user at 18% saw only an "AI Plus" badge — inquiry #298).
+    const badgeText = line.isCurrentPlan ? line.label : t('chart_plan_limit', line.label);
+    const tw = ctx.measureText(badgeText).width;
     const bw = tw + badgePadX * 2;
     const bx = pad.left;
     let by = ly - badgeH / 2;
@@ -718,7 +721,7 @@ function drawSingleChart(opts) {
     ctx.fill();
     // White text
     ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
-    ctx.fillText(line.label, bx + bw / 2, by + badgeH - 3.5);
+    ctx.fillText(badgeText, bx + bw / 2, by + badgeH - 3.5);
   }
 }
 

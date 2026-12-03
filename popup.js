@@ -20,6 +20,7 @@ import { planDisplayName, dashboardUrl, refreshDashboardLinks, _isDark, applyGau
 import { loadFitnessMatrix, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
 import { loadCollapseState, initCollapsibles } from './ui/collapsible.js';
 import { renderPlanAutoCard, watchPlanAutoCards } from './ui/plan-auto-card.js';
+import { renderSeatCheckCards } from './ui/seat-check-card.js';
 import { buildRefuseForm } from './ui/refuse-form.js';
 import { manualRejectReasons } from './bg/plan-auto.js';
 import { loadOrgSelector, selectOrg, showMultiOrgBadges, renderAdditionalLimits } from './ui/org-selector.js';
@@ -1572,6 +1573,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // be pinned primary in the popup is unrelated.
   renderPlanAutoCard(t);
   watchPlanAutoCards(t);
+  renderSeatCheckCards(t);   // #3089 B3: an admin asks whether this Claude seat is still used
   chrome.storage.local.get({ pendingPlanOrder: null, completedPlanOrder: null }, (store) => {
     const po = store.pendingPlanOrder;
     const completed = store.completedPlanOrder;

@@ -13,7 +13,7 @@
 
 import { neutraliseQuoted, mdInlineText } from './helpers.js';
 import { CLAUDE_FAST_MODEL, CLAUDE_SONNET_MODEL, isPaidClaudePlan } from '../../vendor-ai/models.js';
-import { TURN_KIND_DEBATE, COMPARE_PROVIDERS, colIdOf, DEBATE_BALANCED_MIN_TURNS, DEBATE_MAX_ASKS, DEBATE_BUDGET_CONTINUE } from './constants.js';
+import { TURN_KIND_DEBATE, COMPARE_PROVIDERS, colIdOf, parseColId, MAX_COLUMNS, DEBATE_BALANCED_MIN_TURNS, DEBATE_MAX_ASKS, DEBATE_BUDGET_CONTINUE } from './constants.js';
 import { usagePeak } from './usage-floor.js';
 
 export const DEBATE_ALIAS_MAX = 20;
@@ -319,25 +319,67 @@ export function pickModeratorSeat({ providers, catalogs, now = Date.now() }) {
 /** The first service of `order` whose catalog offers its moderator model (pickModeratorSeat), or null. */
 function seatFrom(order, ps, cats) {
   for (const p of order) {
-    const list = catalogIds(cats[p]);
-    const tierOfRow = (m) => defaultAliasOf(p, m.id, m.label, m.role);
-    if (p === 'claude') {
-      const want = isPaidPlan(ps[p].plan, p) ? CLAUDE_MODERATOR_PAID : CLAUDE_MODERATOR_FREE;
-      if (list.some((m) => m.id === want)) return { provider: p, model: want, debaterModel: null };
-    } else if (p === 'gemini') {
-      const flash = list.find((m) => tierOfRow(m).family === 'debate_family_flash');
-      if (flash) return { provider: p, model: flash.id, debaterModel: null };
-    } else if (p === 'chatgpt') {
-      // The moderator is the fast Instant row. Its debater: Auto when the default is the Auto row (vendor-ai
-      // v0.23.0 — the site's own default slug, a model of its own, family-less); when the default IS that
-      // Instant (before v0.23.0, and whenever the site names no Auto) Auto would be the moderator's model
-      // twice, so the debater takes the first Thinking row. Any other default: skipped, as before.
-      const def = list.find((m) => m.default);
-      const fast = list.find((m) => tierOfRow(m).family === 'debate_family_instant');
-      const think = list.find((m) => tierOfRow(m).tier === TIER_REASONING);
-      if (def && fast && def.id === fast.id && think) return { provider: p, model: fast.id, debaterModel: think.id };
-      if (def && fast && def.id !== fast.id && tierOfRow(def).family === null) return { provider: p, model: fast.id, debaterModel: null };
-    }
+    const seat = seatOf(p, ps, cats);
+    if (seat) return seat;
+  }
+  return null;
+}
+/** One service's moderator seat `{ provider, model, debaterModel }` from its catalog (seatFrom), or null. */
+function seatOf(p, ps, cats) {
+  const list = catalogIds(cats[p]);
+  const tierOfRow = (m) => defaultAliasOf(p, m.id, m.label, m.role);
+  if (p === 'claude') {
+    const want = isPaidPlan(ps[p].plan, p) ? CLAUDE_MODERATOR_PAID : CLAUDE_MODERATOR_FREE;
+    if (list.some((m) => m.id === want)) return { provider: p, model: want, debaterModel: null };
+  } else if (p === 'gemini') {
+    const flash = list.find((m) => tierOfRow(m).family === 'debate_family_flash');
+    if (flash) return { provider: p, model: flash.id, debaterModel: null };
+  } else if (p === 'chatgpt') {
+    // The moderator is the fast Instant row. Its debater: Auto when the default is the Auto row (vendor-ai
+    // v0.23.0 — the site's own default slug, a model of its own, family-less); when the default IS that
+    // Instant (before v0.23.0, and whenever the site names no Auto) Auto would be the moderator's model
+    // twice, so the debater takes the first Thinking row. Any other default: skipped, as before.
+    const def = list.find((m) => m.default);
+    const fast = list.find((m) => tierOfRow(m).family === 'debate_family_instant');
+    const think = list.find((m) => tierOfRow(m).tier === TIER_REASONING);
+    if (def && fast && def.id === fast.id && think) return { provider: p, model: fast.id, debaterModel: think.id };
+    if (def && fast && def.id !== fast.id && tierOfRow(def).family === null) return { provider: p, model: fast.id, debaterModel: null };
+  }
+  return null;
+}
+/**
+ * The moderator column to ADD to a debate layout that has none (`ids` — a stored layout saved without a
+ * seat, or the default trio picked before the catalogs arrived), so all of its AIs debate instead of one
+ * of them moderating (2026-12-03 user decision: with three AIs on the page, three debate). Only for a
+ * layout of DEFAULT_MOD_MIN_TARGETS+ columns with room left — fewer columns never took a debater as
+ * moderator (defaultModerator: auto order) and a full page has no room. The services are tried in
+ * moderatorOrder like the default seat; the layout's columns are never touched, so a seat on its
+ * catalog's default row (ChatGPT whose default IS the Instant row) is skipped while a column of that
+ * service sends the default row (Auto, or a model the catalog no longer lists), and an id already in
+ * the layout is skipped.
+ * A colId, or null.
+ */
+export function seatToAdd(ids, { providers, catalogs, now = Date.now() }) {
+  const list = Array.isArray(ids) ? ids : [];
+  if (list.length < DEFAULT_MOD_MIN_TARGETS || list.length >= MAX_COLUMNS) return null;
+  const ps = providers || {};
+  const ready = (p) => ps[p] && ps[p].loggedIn === true && ps[p].permitted === true;
+  for (const p of moderatorOrder(ps, { now }).filter(ready)) {
+    const seat = seatOf(p, ps, catalogs || {});
+    if (!seat) continue;
+    const id = colIdOf(p, seat.model);
+    if (list.includes(id)) continue;
+    // A column of this service that sends the catalog's default row — Auto, or a model the catalog no longer
+    // lists (the column falls back to the default row, Codex R1) — would be the same model as a seat ON that row.
+    // The default row as the page reads it (compare.js columnChoices' autoAlias): a default Auto row (no id)
+    // is not a model a seat can twin — Claude's / Gemini's Auto never collides with their explicit seat.
+    const raw = Array.isArray((catalogs || {})[p]) ? catalogs[p].filter((m) => m && typeof m === 'object') : [];
+    const fallback = raw.find((m) => m.default === true) || raw[0];
+    const def = fallback && fallback.id != null && fallback.id !== '' ? String(fallback.id) : null;
+    const rows = catalogIds(raw);
+    const onDefault = (col) => { const c = parseColId(col); return !!c && c.provider === p && (c.model == null || !rows.some((m) => m.id === c.model)); };
+    if ((seat.debaterModel || (def !== null && seat.model === def)) && list.some(onDefault)) continue;
+    return id;
   }
   return null;
 }

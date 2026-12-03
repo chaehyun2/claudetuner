@@ -525,6 +525,19 @@
       </div>
     </div>
     <!-- 플랜 자동 변경 완료 배너 -->
+    <!-- #3089 B3 admin's seat confirmation request (ui/seat-check-card.js) -->
+    <div id="seat-check-cards"></div>
+    <template id="seat-check-card-tpl">
+      <div class="seat-check-card" style="margin:8px 12px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg-hover)">
+        <div class="sc-card-text" style="font-size:12px;line-height:1.5;color:var(--text-primary)"></div>
+        <div class="sc-card-until" style="font-size:11px;color:var(--text-secondary);margin-top:2px"></div>
+        <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">
+          <button data-answer="using" style="font-size:11px;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);cursor:pointer"></button>
+          <button data-answer="not_using" style="font-size:11px;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);cursor:pointer"></button>
+        </div>
+        <div class="sc-card-result" style="font-size:11px;color:var(--text-secondary);margin-top:4px"></div>
+      </div>
+    </template>
     <!-- #2181 U4 auto plan order card (ui/plan-auto-card.js) -->
     <!-- one card per service (#2358): a Claude and a ChatGPT order never hide each other's cancel button -->
     <div id="plan-auto-cards"></div>

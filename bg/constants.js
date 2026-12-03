@@ -111,6 +111,8 @@ export const ERR_PLAN_CHANGED_EXTERNALLY = 'Plan already changed externally';
 export const NOTIF_ID_ALERT = 'usage-alert';
 // #3088 leftover-usage card: `leftover-<provider>-<resets_at ms>` (bg/leftover.js).
 export const LEFTOVER_NOTIF_PREFIX = 'leftover-';
+// #3089 B3 seat confirmation card: `seat-check-<request id>` (bg/seat-checks.js).
+export const SEAT_CHECK_NOTIF_PREFIX = 'seat-check-';
 // #2092 P2 — the three reset-pass notification toggles (storage.sync) and their defaults. ONE literal
 // read by both the service worker (bg/notifications.js) and the options page (options.js imports this
 // module), so the two can never disagree about what an unset toggle means (#2235 is that bug for
@@ -252,6 +254,11 @@ export const BG_I18N = {
     // #3088 남은 사용량 알림(bg/leftover.js). {0} = 서비스, {1} = 남은 %, {0}(msg) = 리셋 시각(M/D HH:MM).
     leftover_title: '이번 주 {0} 사용량 {1}% 남음',
     leftover_msg: '{0}에 초기화돼요. 미뤄 둔 작업을 지금 해 보세요.',
+    // #3089 B3 좌석 확인 요청(bg/seat-checks.js). {0} = 조직 이름, {1} = 플랜.
+    seat_check_notif_title: '이 Claude 좌석, 아직 쓰시나요?',
+    seat_check_notif_msg: '{0} 관리자가 Claude {1} 좌석을 쓰고 계신지 묻고 있어요. 최근 3주 사용 기록이 보이지 않아요.',
+    seat_check_using: '쓰고 있어요',
+    seat_check_not_using: '안 써요 — 정리해도 돼요',
     // #1971 debate notifications (bg/debate-notify.js) — state only, never the topic or anyone's words.
     debate_notif_done_title: '토론 결론이 나왔어요',
     debate_notif_done_msg: '눌러서 결론을 확인하세요',
@@ -392,6 +399,10 @@ export const BG_I18N = {
     reset_soon_title: '{0} limit resetting soon',
     leftover_title: '{1}% of your {0} weekly limit is left',
     leftover_msg: 'It resets {0}. A good time for the work you have been putting off.',
+    seat_check_notif_title: 'Still using this Claude seat?',
+    seat_check_notif_msg: 'Your {0} admin is asking whether you still use your Claude {1} seat. No usage has shown up in the last 3 weeks.',
+    seat_check_using: 'I use it',
+    seat_check_not_using: "I don't. OK to remove",
     reset_soon_msg: '{0} usage will reset in ~5 minutes. Start big tasks after the reset!',
     reset_soon_usage_prefix: 'Currently at {0}%. ',
     debate_notif_done_title: 'The debate reached a conclusion',

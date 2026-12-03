@@ -1,4 +1,4 @@
-import { ACTIONABLE_ERRORS, NOTIF_ID_ALERT, LEFTOVER_NOTIF_PREFIX, NOTIF_ID_OPTIMIZE, ALARM_WEEKLY_REPORT, PROVIDER_LABELS, PROVIDER_ORDER, DEFAULT_SERVER_URL, RP_NOTIFY_DEFAULTS, USAGE_NOTIFY_DEFAULTS } from './constants.js';
+import { ACTIONABLE_ERRORS, NOTIF_ID_ALERT, LEFTOVER_NOTIF_PREFIX, SEAT_CHECK_NOTIF_PREFIX, NOTIF_ID_OPTIMIZE, ALARM_WEEKLY_REPORT, PROVIDER_LABELS, PROVIDER_ORDER, DEFAULT_SERVER_URL, RP_NOTIFY_DEFAULTS, USAGE_NOTIFY_DEFAULTS } from './constants.js';
 import { bt, bgLang } from './i18n.js';
 import { getLastStatus } from './storage.js';
 import { readHistory } from './usage-history-db.js';
@@ -72,7 +72,7 @@ export const NUDGE_QUIET_END_HOUR = 8;
 
 // The nudge class — everything here is deferrable by definition. A category that represents
 // something BROKEN does not belong in this set, because being suppressed would hide a real fault.
-export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 'dash-nudge', 'login-offer', 'leftover']);
+export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 'dash-nudge', 'login-offer', 'leftover', 'seat-check']);
 
 // The ONLY exception to "any notification spends the day" (#3088, plan competitor-gap-p1 §1.2): the
 // reset-soon / reset-done alerts do not spend it for the leftover card. They fire on every reset of
@@ -181,6 +181,7 @@ export function notifCategoryFromId(notifId) {
   if (id.startsWith('promo-push-')) return 'promo-push';
   if (id.startsWith('collect-fail')) return 'collect-fail';
   if (id.startsWith(LEFTOVER_NOTIF_PREFIX)) return 'leftover';   // #3088 (bg/leftover.js)
+  if (id.startsWith(SEAT_CHECK_NOTIF_PREFIX)) return 'seat-check';   // #3089 B3 (bg/seat-checks.js)
   if (id.startsWith('reset-soon-')) return 'reset-soon';
   if (id.startsWith('reset-done-')) return 'reset-done';
   if (id.startsWith('weekly-report-')) return 'weekly-report';

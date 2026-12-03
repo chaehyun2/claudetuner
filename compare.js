@@ -64,12 +64,14 @@ import { ATTACH_MAX_BYTES, ATTACH_MAX_FILES, ATTACH_MAX_TOTAL_BYTES, ATTACH_ERR_
 import { ATTACH_ACCEPT, ATTACH_FORMATS_LABEL, attachTypeOf, isImageType } from './ui/compare/attach-types.js';
 import { FEEDBACK_URL, FEEDBACK_SOURCE } from './ui/compare/constants.js';
 import { PROFILE_PHOTO_KEY, profilePhotoFor } from './bg/profile-photo.js';
-import { MODE_DEBATE, MODE_CROSSCHECK, pickDebateDefault, repickSeat } from './ui/compare/debate-core.js';
+import { MODE_DEBATE, MODE_CROSSCHECK, pickDebateDefault, repickSeat, seatToAdd } from './ui/compare/debate-core.js';
 // storage.sync key of each tab's column layout (see syncStorage below).
 const LAYOUT_KEYS = Object.freeze({ [MODE_CROSSCHECK]: 'compareColumns', [MODE_DEBATE]: 'debateColumns' });
 // The debate layout's moderator seat (plan §18.8/§18.9 ①): a colId written WITH `debateColumns`, so a
 // stored layout keeps the column that moderates even when the plans read later would pick another.
 const DEBATE_SEAT_KEY = 'debateSeat';
+// TRUE once the user removed the moderator seat's column: no seat is added back to the stored layout (addDebateSeat).
+const DEBATE_SEAT_OFF_KEY = 'debateSeatOff';
 import { readAttachment, pickAttachableAll, reserveAttachments, unsupportedProviders, targetsTakingFiles, providerTakesFiles, formatBytes } from './ui/compare/attachments.js';
 import { findLink, textWithoutLink, mayOfferLink, linkChipText, linkErrorText } from './ui/compare/link.js';
 import { sendMessage, localHHMM, autoGrow, bindComposer, embedHostOf, listenEmbedTheme, sendableTargets, feedbackContext, feedbackColumn, feedbackUrl, lockedInCatalog, lockedSuffix, exampleCode, answerTiming } from './ui/compare/helpers.js';
@@ -210,6 +212,8 @@ export function mountComparePage(deps) {
     columnIds: [],        // the page's columns in DOM order (colIds)
     storedLayouts: { [MODE_CROSSCHECK]: null, [MODE_DEBATE]: null }, // per tab, from storage.sync (validated colIds); null = none / not read yet
     storedSeat: null, // the stored debate layout's moderator seat (DEBATE_SEAT_KEY), a colId or null
+    seatOff: false, // DEBATE_SEAT_OFF_KEY — the user removed the seat column; addDebateSeat adds none
+    debateAdded: null, // the seat column added to a stored seatless layout for this conversation (addDebateSeat; resetSession clears it)
     debateSeat: null, // the seat of the debate layout ON THE PAGE (layoutIds) — ui/compare/debate.js reads it
     debateDefault: null, // the default debate layout `{ ids, seat }` picked for this conversation (layoutIds; resetSession clears it)
     layoutFromEntry: false, // a history entry shaped the columns (ids, models) — the next pre-session page rebuilds them (applyLayout)
@@ -2444,13 +2448,23 @@ export function mountComparePage(deps) {
     if (mode === MODE_DEBATE) {
       // A stored debate layout keeps its stored seat (never re-picked — §18.9 ①); none stored =
       // the default four, the seat picked from the plans now (a catalog without the model → three, §18.9 ⑥).
-      if (stored && stored.length) { state.debateSeat = state.storedSeat && stored.includes(state.storedSeat) ? state.storedSeat : null; return stored; }
+      if (stored && stored.length) {
+        const own = state.storedSeat && stored.includes(state.storedSeat) ? state.storedSeat : null;
+        if (!own && !state.debateAdded) state.debateAdded = seatToAddNow(stored);
+        const added = own ? null : state.debateAdded; // a seat added for this conversation (addDebateSeat), not stored
+        state.debateSeat = own || added;
+        return added ? [...stored, added] : stored;
+      }
       // Picked once per conversation (Codex U2 1R): a tab round trip must not re-pick it from a
       // catalog that arrived since — only 새 대화 (resetSession) picks again, and before the session a
       // service that becomes ready since (repickDebateSeat, #2087).
       if (!state.debateDefault) {
         const st = state.status || {};
         state.debateDefault = pickDebateDefault({ providers: st.providers, catalogs: st.models, now: clock.now() });
+      }
+      if (!state.debateDefault.seat) {
+        const add = seatToAddNow(state.debateDefault.ids);
+        if (add) state.debateDefault = { ...state.debateDefault, ids: [...state.debateDefault.ids, add], seat: add };
       }
       state.debateSeat = state.debateDefault.seat;
       return state.debateDefault.ids;
@@ -2479,6 +2493,30 @@ export function mountComparePage(deps) {
     if (!next.repicked || !untouched) { state.debateDefault = { ...prev, ready: next.ready }; return false; }
     state.debateDefault = next;
     return shown && applyLayout();
+  }
+  /**
+   * A debate layout without a moderator seat (a stored layout saved before the seat existed, or the default
+   * trio picked before the catalogs arrived) has one of its own AIs moderate — two debate (2026-12-03: ~29%
+   * of the week's AI-moderated debates). Before the session, while the moderator is still the default one,
+   * a seat column is ADDED instead (seatToAdd) so every AI on the page debates. The stored layout is not
+   * written (the added seat is this conversation's, picked again by the next — resetSession) until the user
+   * edits it; the user's removing the seat column (seatOff) ends it for good. No existing column changes its
+   * role, so this may follow a late catalog (unlike the seat re-pick, §18.9 ⑥). True when the columns were
+   * rebuilt (the caller renders).
+   */
+  function addDebateSeat() {
+    if (layoutMode() !== MODE_DEBATE || state.layoutFromEntry || !seatAddable()) return false;
+    return applyLayout(); // layoutIds adds the seat (seatToAddNow); same columns → nothing rebuilt
+  }
+  /** A seat may still be added: before the session, the user never removed one, the moderator is the default. */
+  function seatAddable() {
+    return !state.sending && !state.sessionStarted && !state.seatOff && !(state.debatePrefs && state.debatePrefs.modChosen);
+  }
+  /** The seat column to add to the seatless debate layout `ids` now (seatToAdd over the status), or null. */
+  function seatToAddNow(ids) {
+    if (!seatAddable()) return null;
+    const st = state.status || {};
+    return seatToAdd(ids, { providers: st.providers, catalogs: st.models, now: clock.now() });
   }
   /**
    * Back to the current tab's own layout (plan §17.6/§17.11 ③④): a tab switch before the session,
@@ -2720,10 +2758,14 @@ export function mountComparePage(deps) {
     state.storedLayouts[mode] = state.columnIds.slice();
     const write = { [LAYOUT_KEYS[mode]]: state.columnIds.slice() };
     if (mode === MODE_DEBATE) {
-      // The seat goes with its layout, in the same write; a removed seat column ends the default moderator.
-      if (state.debateSeat && !state.columnIds.includes(state.debateSeat)) state.debateSeat = null;
+      // The seat goes with its layout, in the same write; a removed seat column ends the default moderator
+      // and no seat is added back (addDebateSeat). An added seat still on the page is stored like any seat.
+      if (state.debateSeat && !state.columnIds.includes(state.debateSeat)) { state.debateSeat = null; state.seatOff = true; }
+      else if (state.debateSeat) state.seatOff = false;
+      state.debateAdded = null;
       state.storedSeat = state.debateSeat;
       write[DEBATE_SEAT_KEY] = state.debateSeat;
+      write[DEBATE_SEAT_OFF_KEY] = state.seatOff;
     }
     if (!syncStorage || typeof syncStorage.set !== 'function') return;
     try { const r = syncStorage.set(write, () => { void (chrome && chrome.runtime && chrome.runtime.lastError); }); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch { /* storage gone */ }
@@ -2740,9 +2782,10 @@ export function mountComparePage(deps) {
         void (chrome && chrome.runtime && chrome.runtime.lastError);
         for (const [mode, key] of Object.entries(LAYOUT_KEYS)) state.storedLayouts[mode] = valid(v && v[key]);
         state.storedSeat = v && typeof v[DEBATE_SEAT_KEY] === 'string' ? normalizeColId(v[DEBATE_SEAT_KEY]) : null;
+        state.seatOff = !!(v && v[DEBATE_SEAT_OFF_KEY] === true);
         resolve();
       };
-      try { const r = syncStorage.get([...Object.values(LAYOUT_KEYS), DEBATE_SEAT_KEY], done); if (r && typeof r.then === 'function') r.then(done, () => done(null)); } catch { done(null); }
+      try { const r = syncStorage.get([...Object.values(LAYOUT_KEYS), DEBATE_SEAT_KEY, DEBATE_SEAT_OFF_KEY], done); if (r && typeof r.then === 'function') r.then(done, () => done(null)); } catch { done(null); }
     });
   }
   /** Drops a column from the page (its node, its record, its routing box). */
@@ -3222,6 +3265,7 @@ export function mountComparePage(deps) {
     const keepTray = ctx.debateActive();
     ctx.debateReset(); // before anything re-renders: the page is the columns again
     state.debateDefault = null; // the next conversation's default layout is picked afresh (plans / catalogs may have arrived)
+    state.debateAdded = null; // and so is a seat added to a stored seatless layout (addDebateSeat)
     state.sending = false;
     state.sessionStarted = false;
     state.sessionEnded = false;
@@ -3587,7 +3631,7 @@ export function mountComparePage(deps) {
     // #1985: the map when the SW answers one (an old SW: its boolean for every provider). All or
     // nothing — a touched page is never re-seeded provider by provider (plan §4-6).
     if (!state.saveTouched && !state.sessionStarted && !state.sending) seedSaveBy();
-    if (repickDebateSeat()) syncWaitTimer();
+    if (repickDebateSeat() || addDebateSeat()) syncWaitTimer();
     renderColumns();
     // C3: only a read STARTED after the column's gate-code error speaks for it (Codex batch-1 #2):
     // sendable again → the retry comes back; still gated → cleared is revoked (a later negative

@@ -65,6 +65,7 @@ import { registerPromptsHandler, handlePromptExternal } from './bg/prompts.js';
 import { handleSkillImportExternal, SKILL_APPLY, SKILL_REMOVE } from './bg/skills-import.js';
 import { createSkillUpdater, handleSkillTrackExternal, makeSettingsOpener } from './bg/skill-update.js';
 import { skillUpdateServer } from './bg/skill-update-server.js';
+import { refreshSeatChecks, getSeatChecks, answerSeatCheck, seatCheckIdFromNotif } from './bg/seat-checks.js';
 import { SKILLS_PAGE_URL, skillOrgsCached } from './bg/prompts.js';
 import { buildWelcomeUrl, runWhatsNewOnUpdate, reportWhatsNewLogin, accountAppeared, WN_OPTOUT_KEY } from './bg/whats-new.js';
 import { REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './bg/review-nudge.js';
@@ -1715,6 +1716,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === ALARM_REC) {
     const config = await getConfig();
     await fetchRecommendations(config);
+    // #3089 B3: an admin's seat-confirmation request — the same slow timer, never the collection hot path.
+    await refreshSeatChecks().catch(() => {});
     return;
   }
   if (alarm.name === ALARM_SKILL_UPDATE) {
@@ -1949,6 +1952,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       : message.op === 'req_dismiss' ? skillUpdater.reqDismiss(message.team_id)
       : skillUpdater.state();
     run.then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+  // #3089 B3 the popup's seat-confirmation card — extension pages only (same check as ct_skill_update above).
+  if ((message?.type === 'SEAT_CHECKS_GET' || message?.type === 'SEAT_CHECKS_REFRESH' || message?.type === 'SEAT_CHECK_ANSWER')
+    && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
+    const run = message.type === 'SEAT_CHECKS_GET' ? getSeatChecks().then((checks) => ({ checks }))
+      : message.type === 'SEAT_CHECKS_REFRESH' ? refreshSeatChecks().then((checks) => (checks ? { checks } : null))
+      : answerSeatCheck(message.id, message.answer);
+    run.then(sendResponse, () => sendResponse(null));
     return true;
   }
   // COMPARE_FLAG / COMPARE_STATUS / OPEN_COMPARE — answered asynchronously by the controller.
@@ -2542,6 +2554,11 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
     chrome.notifications.clear(notifId);
     return;
   }
+  if (seatCheckIdFromNotif(notifId)) {   // #3089 B3: the body opens the popup page, where the card answers
+    chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
+    chrome.notifications.clear(notifId);
+    return;
+  }
   if (notifId === SKILL_NOTIF_REQ) {   // #3016: the body = 「자세히」
     skillReqDetails(await skillUpdater.reqNotifIds());
     skillReqTrack('click');
@@ -2592,6 +2609,13 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
     else chrome.tabs.create({ url: SKILL_UPDATES_URL });
     return;
   }
+  // #3089 B3: [쓰고 있어요] [안 써요]. A failed send leaves the request open — the popup card asks again.
+  { const seatCheckId = seatCheckIdFromNotif(notifId);
+    if (seatCheckId) {
+      chrome.notifications.clear(notifId);
+      answerSeatCheck(seatCheckId, btnIdx === 0 ? 'using' : 'not_using').catch(() => {});
+      return;
+    } }
   // #3016 one added skill: [삭제] [자세히]; several: [자세히]. 「삭제」 removes that tracked copy through the queue.
   if (notifId === SKILL_NOTIF_REQ) {
     chrome.notifications.clear(notifId);

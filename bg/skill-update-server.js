@@ -10,7 +10,8 @@ const ZIP_MAX_BYTES = 10 * 1024 * 1024;   // the team-skills upload cap (SKILL_L
 const VERSION_HEADER = 'X-Skill-Version';
 const REQ_STATE_PATH = '/api/ext/team-skills/req-state';
 
-async function tokenEmail() {
+/** The account of the stored ext_token when it is login-proven, else null (also used by bg/seat-checks.js). */
+export async function loginProvenTokenEmail() {
   const config = await getConfig().catch(() => null);
   if (!config?.serverUrl) return null;
   const auth = await getAuthHeaders(config).catch(() => ({}));
@@ -26,6 +27,8 @@ async function get(path, email) {
   if (!resp) return null;
   return resp;
 }
+
+const tokenEmail = loginProvenTokenEmail;
 
 export const skillUpdateServer = {
   tokenEmail,
