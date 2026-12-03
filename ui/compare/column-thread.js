@@ -159,7 +159,10 @@ export function installColumnThread(ctx) {
   function fillFollowUp(col, question) {
     ctx.noteActivity();
     track('followup_chip', { provider: col.provider }); // the SW prefixes `cmp_` (COMPARE_EVENT_PREFIX)
-    const askable = columnAskable(col);
+    // A debate session hides the columns grid by CSS (`is-debate`), not by `hidden`, so columnAskable
+    // still says yes there — the question went into an invisible column composer (문의 #297). In a
+    // debate the dock is the one box: its send joins the timeline and resumes a finished debate.
+    const askable = !(ctx.debateActive && ctx.debateActive()) && columnAskable(col);
     if (askable) setColumnAsk(col, true);
     const input = askable ? col.askInput : doc.getElementById('cmp-followup-input');
     if (!input) return;

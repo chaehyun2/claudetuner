@@ -786,6 +786,9 @@ const TRANSLATIONS = {
     // Notification settings
     'notify_settings': '알림 설정',
     'notify_blocked': '⚠️ 시스템 설정에서 Chrome 알림이 차단되어 있습니다. 알림을 받으려면 시스템 설정 → 알림 → Google Chrome에서 허용해주세요.',
+    'notify_leftover': '남은 사용량 알림',
+    'notify_leftover_desc': '주간 한도 초기화 24~3시간 전, 절반 넘게 남아 있으면 주마다 한 번(유료 플랜)',
+    'notify_leftover_ex': '"이번 주 Claude 사용량 62% 남음 — 12/4 09:00에 초기화돼요"',
     'notify_reset_soon': '리셋 예고',
     'notify_reset_soon_desc': '5시간/7일 한도 리셋 약 5분 전에 알림',
     'notify_reset_soon_ex': '"5시간 한도 곧 리셋 — 큰 작업은 리셋 후에 시작하세요!"',
@@ -1609,6 +1612,9 @@ const TRANSLATIONS = {
     // Notification settings
     'notify_settings': 'Notifications',
     'notify_blocked': '⚠️ System notifications for Chrome are blocked. To receive alerts, go to System Settings → Notifications → Google Chrome and enable them.',
+    'notify_leftover': 'Leftover usage',
+    'notify_leftover_desc': 'Once a week, 24 to 3 hours before your weekly limit resets, if more than half is left (paid plans)',
+    'notify_leftover_ex': '"62% of your Claude weekly limit is left. It resets 12/4 09:00."',
     'notify_reset_soon': 'Reset Warning',
     'notify_reset_soon_desc': 'Alert ~5 min before 5h/7d limit reset',
     'notify_reset_soon_ex': '"5-hour limit resetting soon — start big tasks after the reset!"',

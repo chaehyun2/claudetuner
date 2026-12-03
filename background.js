@@ -42,6 +42,7 @@ import { getProviderState, displayableProviderError, snoozeProviderError, report
 import { collectGemini } from './bg/collect-gemini.js';
 import { fetchRecommendations } from './bg/rec-fetch.js';
 import { maybeSendInstallBeacon, maybeSendFirstGatedBeacon, beaconJitterMinutes } from './bg/install-beacon.js';
+import { leftoverNotifUrl } from './bg/leftover.js';
 import { hasProviderPermission, registerChatGPTScripts, unregisterChatGPTScripts, injectChatGPTOpenTabs, registerGeminiScripts, unregisterGeminiScripts, injectGeminiOpenTabs, injectPanels, CLAUDE_REINJECT, revivePanelsInTab, hasClaudeSession, mergeChatGPTOrgs, mergeGeminiOrgs, maybeCollectGeminiForTab, onChatGPTAccountCookieChanged } from './bg/providers.js';
 import { getResetNotifContext, resolveResetWindow, scheduleExpireAlarms } from './bg/reset-alarms.js';
 import { buildSidebarUsageData, pushSidebarUsage } from './bg/sidebar-usage.js';
@@ -2559,6 +2560,13 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
   const rpUrl = resetPassNotifUrl(notifId);
   if (rpUrl) {
     chrome.tabs.create({ url: rpUrl });
+    chrome.notifications.clear(notifId);
+    return;
+  }
+  // #3088: a leftover-usage card opens the service it is about — the point is to use what is left.
+  const leftoverUrl = leftoverNotifUrl(notifId);
+  if (leftoverUrl) {
+    chrome.tabs.create({ url: leftoverUrl });
     chrome.notifications.clear(notifId);
     return;
   }

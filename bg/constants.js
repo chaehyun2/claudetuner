@@ -109,6 +109,8 @@ export const NOTIF_ID_OPTIMIZE = 'claude-plan-optimize';
 // a value that crosses module boundaries, so it is not a literal repeated at each end.
 export const ERR_PLAN_CHANGED_EXTERNALLY = 'Plan already changed externally';
 export const NOTIF_ID_ALERT = 'usage-alert';
+// #3088 leftover-usage card: `leftover-<provider>-<resets_at ms>` (bg/leftover.js).
+export const LEFTOVER_NOTIF_PREFIX = 'leftover-';
 // #2092 P2 — the three reset-pass notification toggles (storage.sync) and their defaults. ONE literal
 // read by both the service worker (bg/notifications.js) and the options page (options.js imports this
 // module), so the two can never disagree about what an unset toggle means (#2235 is that bug for
@@ -247,6 +249,9 @@ export const BG_I18N = {
     reset_soon_title: '{0} 한도 곧 리셋',
     reset_soon_msg: '약 5분 후 {0} 사용량이 리셋됩니다. 큰 작업은 리셋 후에 시작하세요!',
     reset_soon_usage_prefix: '현재 {0}% 사용 중. ',
+    // #3088 남은 사용량 알림(bg/leftover.js). {0} = 서비스, {1} = 남은 %, {0}(msg) = 리셋 시각(M/D HH:MM).
+    leftover_title: '이번 주 {0} 사용량 {1}% 남음',
+    leftover_msg: '{0}에 초기화돼요. 미뤄 둔 작업을 지금 해 보세요.',
     // #1971 debate notifications (bg/debate-notify.js) — state only, never the topic or anyone's words.
     debate_notif_done_title: '토론 결론이 나왔어요',
     debate_notif_done_msg: '눌러서 결론을 확인하세요',
@@ -385,6 +390,8 @@ export const BG_I18N = {
     tip_order: 'Changing from {0} to {1}…',
     tip_blocked: 'Your usage is not reaching the server — open the extension to fix it',
     reset_soon_title: '{0} limit resetting soon',
+    leftover_title: '{1}% of your {0} weekly limit is left',
+    leftover_msg: 'It resets {0}. A good time for the work you have been putting off.',
     reset_soon_msg: '{0} usage will reset in ~5 minutes. Start big tasks after the reset!',
     reset_soon_usage_prefix: 'Currently at {0}%. ',
     debate_notif_done_title: 'The debate reached a conclusion',

@@ -1,4 +1,4 @@
-import { ACTIONABLE_ERRORS, NOTIF_ID_ALERT, NOTIF_ID_OPTIMIZE, ALARM_WEEKLY_REPORT, PROVIDER_LABELS, PROVIDER_ORDER, DEFAULT_SERVER_URL, RP_NOTIFY_DEFAULTS, USAGE_NOTIFY_DEFAULTS } from './constants.js';
+import { ACTIONABLE_ERRORS, NOTIF_ID_ALERT, LEFTOVER_NOTIF_PREFIX, NOTIF_ID_OPTIMIZE, ALARM_WEEKLY_REPORT, PROVIDER_LABELS, PROVIDER_ORDER, DEFAULT_SERVER_URL, RP_NOTIFY_DEFAULTS, USAGE_NOTIFY_DEFAULTS } from './constants.js';
 import { bt, bgLang } from './i18n.js';
 import { getLastStatus } from './storage.js';
 import { readHistory } from './usage-history-db.js';
@@ -72,7 +72,14 @@ export const NUDGE_QUIET_END_HOUR = 8;
 
 // The nudge class — everything here is deferrable by definition. A category that represents
 // something BROKEN does not belong in this set, because being suppressed would hide a real fault.
-export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 'dash-nudge', 'login-offer']);
+export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 'dash-nudge', 'login-offer', 'leftover']);
+
+// The ONLY exception to "any notification spends the day" (#3088, plan competitor-gap-p1 §1.2): the
+// reset-soon / reset-done alerts do not spend it for the leftover card. They fire on every reset of
+// every window (several a day), so counting them would starve the leftover card almost always — and
+// the leftover card is the useful version of the same message, a day earlier. Scoped to the claiming
+// category: every other nudge still yields to them, and urgent alerts never pass through here.
+export const NUDGE_BUDGET_IGNORES = Object.freeze({ leftover: Object.freeze(['reset-soon', 'reset-done']) });
 
 // Serialises read-modify-write on `_notifLog`. Without this the log loses entries: every producer
 // calls logNotification() without awaiting it, so two notifications a tick apart both read the old
@@ -173,6 +180,7 @@ export function notifCategoryFromId(notifId) {
   if (id.startsWith('plan-auto-')) return 'plan-auto';
   if (id.startsWith('promo-push-')) return 'promo-push';
   if (id.startsWith('collect-fail')) return 'collect-fail';
+  if (id.startsWith(LEFTOVER_NOTIF_PREFIX)) return 'leftover';   // #3088 (bg/leftover.js)
   if (id.startsWith('reset-soon-')) return 'reset-soon';
   if (id.startsWith('reset-done-')) return 'reset-done';
   if (id.startsWith('weekly-report-')) return 'weekly-report';
@@ -354,7 +362,10 @@ export async function claimNudgeSlot(category, now = Date.now()) {
     if (inNudgeQuietHours(now)) return { granted: false, reason: 'quiet-hours' };
     const log = await readNotifLog(now);
     // ANY category spends the day, not just nudges — that is the one-directional rule.
-    if (log.some((e) => e.ts > now - NOTIF_BUDGET_WINDOW_MS)) return { granted: false, reason: 'budget-spent' };
+    const ignored = Object.hasOwn(NUDGE_BUDGET_IGNORES, category) ? NUDGE_BUDGET_IGNORES[category] : null;
+    if (log.some((e) => e.ts > now - NOTIF_BUDGET_WINDOW_MS && !(ignored && ignored.includes(e.c)))) {
+      return { granted: false, reason: 'budget-spent' };
+    }
     log.push({ c: category, ts: now });
     await chrome.storage.local.set({ _notifLog: log });
     // The SECOND telemetry chokepoint. Nudge-class notifications (promo-push,

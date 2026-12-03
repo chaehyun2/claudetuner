@@ -16,6 +16,7 @@ import { bgLang, bt } from './i18n.js';
 import { fetchClaudeApi, fetchWithCookies, normalizeResetTime } from './api.js';
 import { updateBadgeForSelectedOrg, getSelectedOrgUsage, paintClaudeFailureBadge, refreshRecNotice } from './badge.js';
 import { checkCollectFailNotification, checkUsageAlerts, checkPromoPush, logNotification, createCountedNotification } from './notifications.js';
+import { checkLeftoverNotifications, claudeLeftoverObservation } from './leftover.js';
 import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,
   acceptPlanOrder, reportPlanOrderResult,
@@ -1106,6 +1107,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // email-bearing URL and its uninstall would lose users.uninstalled_at (Codex 1R).
       // (Before noteClaudeCollected: claim-disclosure-guard anchors that call to this return.)
       if (blockServerNewUser) await setUninstallUrl({ lang: uninstallLang(snapshot) });
+      // #3088: the primary org's weekly reading from THIS response (never a cached value).
+      await checkLeftoverNotifications([claudeLeftoverObservation(bestOrg?.uuid, plan, snapshot.seven_day?.utilization ?? null, snapshot.seven_day?.resets_at ?? null, bestOrg?.name, snapshot.five_hour?.utilization ?? null)]);
       await noteClaudeCollected(claudeProviderEmail);
       return { success: true, snapshot, localOnly: true };
     }
@@ -1567,6 +1570,11 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // that stopped existing the moment collection worked again.
     chrome.storage.local.remove(['lastHeartbeatAt', HEARTBEAT_RETRY_KEY, 'collectFailState']);
 
+    // #3088 leftover card: this cycle's FRESH weekly readings only — the primary now, each extra org
+    // below as it is actually read. An extra org skipped by adaptive polling carries cached values and
+    // is deliberately NOT added (plan competitor-gap-p1 §1.2 ⑤: never judge a stored value).
+    const leftoverObs = [claudeLeftoverObservation(bestOrg?.uuid, plan, snapshot.seven_day?.utilization ?? null, snapshot.seven_day?.resets_at ?? null, bestOrg?.name, snapshot.five_hour?.utilization ?? null)];
+
     // === Multi-org collection: send all monitorable orgs; server-side 3-org cap
     // drops snapshots for orgs the user hasn't selected as active.
     if (!skipServer) {
@@ -1781,6 +1789,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             additionalLimits: extraScopedLimits,
             resetPasses: extraResetPasses,
           };
+          leftoverObs.push(claudeLeftoverObservation(extraOrg.uuid, extraPlan, extraUsage.seven_day?.utilization ?? null, normalizeResetTime(extraUsage.seven_day?.resets_at) || null, extraOrg.name, extraUsage.five_hour?.utilization ?? null));
           // Save extra org history too (for per-org view)
           await appendUsageHistory(buildHistoryPoint(extraSnapshot, extraPlan));
           const tierTag = orgPollState[extraOrg.uuid].tier !== 'active' ? ` [${orgPollState[extraOrg.uuid].tier}]` : '';
@@ -1955,6 +1964,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
 
     _timings['TOTAL'] = Math.round(performance.now() - _t0);
     console.log(`[Claude Tuner] ⏱️ Timing (ms):`, JSON.stringify(_timings));
+    await checkLeftoverNotifications(leftoverObs); // never throws
     await noteClaudeCollected(claudeProviderEmail);
     return { success: true, snapshot };
 

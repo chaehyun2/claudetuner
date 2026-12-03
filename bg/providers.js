@@ -11,6 +11,7 @@ async function repaintAfterProviderMerge() {
   if (lastStatus?.error) await paintClaudeFailureBadge();
 }
 import { collectChatGPT } from './collect-chatgpt.js';
+import { checkLeftoverNotifications, chatgptLeftoverObservation } from './leftover.js';
 import { isChatGPTAccountSwitch } from './parse-chatgpt.js';
 import { collectGemini } from './collect-gemini.js';
 import { appendUsageHistory, isAccountDeleted, reconcileProviderRecs } from './storage.js';
@@ -223,6 +224,8 @@ export async function mergeChatGPTOrgs(force = false, userManual = false) {
       // read) are where a switch could still land after the first check (Codex R2: R1-B1 not fixed).
       if (gen !== _chatgptAccountGen) return;
       await chrome.storage.local.set({ collectedOrgs: [...nonChatGPT, ...merged] });
+      // #3088: the leftover card judges only accounts READ this cycle (a localOnly org was not).
+      await checkLeftoverNotifications(result.orgs.filter(o => !o.localOnly).map(chatgptLeftoverObservation), Date.now(), { isCurrent: () => gen === _chatgptAccountGen });
       // Save history for chart display. A local-only org was not read this cycle — no point.
       for (const org of result.orgs.filter(o => !o.localOnly)) {
         await appendUsageHistory({
