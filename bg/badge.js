@@ -22,6 +22,7 @@ export async function getSelectedOrgUsage() {
     resetsAt5h: org.resetsAt5h ?? null,
     resetsAt7d: org.resetsAt7d ?? null,
     provider: org.provider || 'claude',
+    account: org.uuid ?? null,   // Slack dedup identity (#3142)
   };
 }
 

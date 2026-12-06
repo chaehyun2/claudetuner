@@ -1553,8 +1553,10 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     const selectedUsage = await getSelectedOrgUsage();
     if (selectedUsage) {
       await checkUsageAlerts({
-        five_hour: { utilization: selectedUsage.h5 },
-        seven_day: { utilization: selectedUsage.d7 },
+        five_hour: { utilization: selectedUsage.h5, resets_at: selectedUsage.resetsAt5h },
+        seven_day: { utilization: selectedUsage.d7, resets_at: selectedUsage.resetsAt7d },
+        provider: selectedUsage.provider,   // Slack mirror only (#3142)
+        account: selectedUsage.account,
       });
     } else {
       await checkUsageAlerts(snapshot);

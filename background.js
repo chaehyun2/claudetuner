@@ -1808,6 +1808,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
           priority: 1,
         };
         if (ctxLabel) opts.contextMessage = ctxLabel;
+        // Not mirrored to Slack (#3142 deploy review): the alarm cannot prove which account's reset
+        // it stands for once the pinned account changes, so a DM could name the wrong one.
         createCountedNotification(`reset-done-${resetKey}`, opts, 'reset-done');
         logNotification('reset-done');
       }

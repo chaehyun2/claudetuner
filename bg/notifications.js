@@ -4,6 +4,7 @@ import { getLastStatus } from './storage.js';
 import { readHistory } from './usage-history-db.js';
 import { blockedSlotsOf, clearNowCall, holdsAny, isPassCount, orgHistory, pastWeeklyBlocks, resetPassLiveView, resetPassSiteUrl, RESET_PASS_TICKETS_MAX } from './reset-pass-model.js';
 import { SITE_ORIGINS } from '../vendor-ai/sites.js';
+import { forwardToSlack, slackDedupKey, slackMs, slackDay } from './slack-forward.js';
 import { SILENT_RECOVERED_KEY, SILENT_OFFER_KEY, SILENT_OFFER_NOTIFIED_KEY, SILENT_OPT_OUT_KEY, readSilentOffer, declinedReason } from './silent-relogin.js';
 
 /**
@@ -232,8 +233,13 @@ export function notifCategoryFromId(notifId) {
  * window leaves the notification shown but unmarked, re-firing it next cycle. Adding duplicate
  * notifications while measuring notification volume would be its own punchline. The returned
  * promise is for tests, not for sequencing.
+ *
+ * `slack` ({ category, dedupKey, data }, optional) mirrors the card to the user's Slack DM (#3142
+ * Unit 3) — forwarded HERE, only after the browser confirmed the card, so Slack never says more
+ * than Chrome showed. forwardToSlack never rejects and is not awaited: it cannot delay or fail
+ * the card, the counter or the superseding below.
  */
-export function createCountedNotification(notifId, opts, category, supersedes) {
+export function createCountedNotification(notifId, opts, category, supersedes, slack) {
   return new Promise((resolve) => {
     chrome.notifications.create(notifId, opts, (id) => {
       if (chrome.runtime.lastError || !id) { resolve(null); return; }
@@ -248,6 +254,7 @@ export function createCountedNotification(notifId, opts, category, supersedes) {
       // It lives HERE rather than at the call sites so the ordering cannot be got wrong by the
       // next person to add a family: passing the list is the only way to express superseding.
       if (supersedes && supersedes.length) clearSupersededNotifications(supersedes);
+      if (slack) forwardToSlack(slack.category, slack.dedupKey, slack.data);
       resolve(id);
     });
   });
@@ -781,6 +788,13 @@ export function authBlockRecoveryParams(st = {}) {
   };
 }
 
+// Slack mirror of a collect-fail card (#3142): Claude collection only, one DM per reason per day —
+// the escalation stages of one episode are the same news to Slack.
+function collectFailSlack(actionable) {
+  const reason = actionable ? 'login' : 'error';
+  return { category: 'collect_fail', dedupKey: slackDedupKey('claude', 'primary', reason, slackDay()), data: { provider: 'claude', reason } };
+}
+
 // === Collection failure notification (3-stage escalation) ===
 export async function checkCollectFailNotification(errorMsg) {
   const { notifyCollectFail = true } = await chrome.storage.sync.get({ notifyCollectFail: true });
@@ -822,7 +836,7 @@ export async function checkCollectFailNotification(errorMsg) {
         message: await bt('cf_firstrun_msg'),
         priority: 2,
         buttons: [{ title: await bt('cf_btn_open') }],
-      }, 'collect-fail');
+      }, 'collect-fail', undefined, collectFailSlack(collectFailState.hasActionableError));
       logNotification('collect-fail');
       collectFailState.stage = 'first-run';
       collectFailState.lastErrorCode = errorMsg;
@@ -894,7 +908,7 @@ export async function checkCollectFailNotification(errorMsg) {
   // therefore never retries.
   createCountedNotification(notifId, opts, 'collect-fail',
     ['collect-fail-firstrun', 'collect-fail-first', 'collect-fail-reminder', 'collect-fail-final']
-      .filter((id) => id !== notifId));
+      .filter((id) => id !== notifId), collectFailSlack(isActionable));
   logNotification('collect-fail');
 
   collectFailState.stage = targetStage;
@@ -918,11 +932,15 @@ export async function checkUsageAlerts(snapshot) {
 
   // Check 5h and 7d separately
   const checks = [
-    { key: '5h', util: snapshot.five_hour.utilization, i18nKey: 'alert_5h' },
-    { key: '7d', util: snapshot.seven_day.utilization, i18nKey: 'alert_7d' },
+    { key: '5h', util: snapshot.five_hour.utilization, resetsAt: snapshot.five_hour.resets_at, i18nKey: 'alert_5h' },
+    { key: '7d', util: snapshot.seven_day.utilization, resetsAt: snapshot.seven_day.resets_at, i18nKey: 'alert_7d' },
   ];
+  // Slack mirror (#3142): the provider/account the gauge is about. The per-window resets_at makes
+  // the dedup key one event per window cycle; without it the day stands in.
+  const slackProvider = snapshot.provider || 'claude';
+  const slackAccount = snapshot.account || snapshot.claude_org_uuid || 'primary';
 
-  for (const { key, util, i18nKey } of checks) {
+  for (const { key, util, resetsAt, i18nKey } of checks) {
     if (util === null) continue;
 
     for (const threshold of alertThresholds) {
@@ -956,7 +974,11 @@ export async function checkUsageAlerts(snapshot) {
           message: await bt(i18nKey, util.toFixed(1)) + '\n' + await bt('notif_settings_hint'),
           buttons: [{ title: await bt('notif_settings_btn') }],
           priority: threshold >= thresholdDanger ? 2 : 1,
-        }, `usage-${severity}`, supersedes);
+        }, `usage-${severity}`, supersedes, {
+          category: `usage_${severity}`,
+          dedupKey: slackDedupKey(slackProvider, slackAccount, key, slackMs(resetsAt) ?? slackDay()),
+          data: { provider: slackProvider, window: key, util: Math.round(util), resets_at_ms: slackMs(resetsAt) },
+        });
         logNotification(`usage-${severity}`);
         usageAlertState[stateKey] = true;
       } else if (util < threshold - 10 && alreadyNotified) {
@@ -1266,7 +1288,7 @@ export async function checkResetPassNotifications(now = Date.now()) {
         title: await bt(c.step === '1d' ? 'rp_notif_expiry1_title' : 'rp_notif_expiry3_title', c.label),
         message: await bt('rp_notif_expiry_msg', c.count, rpDate(c.earliest)) + scope,
         priority: c.step === '1d' ? 2 : 1,
-      }, 'rp-expiry').then((id) => { if (!id) rpUndoCard(c); });
+      }, 'rp-expiry', undefined, rpSlack(c, c.earliest)).then((id) => { if (!id) rpUndoCard(c); });
       logNotification('rp-expiry');
     } else if (c.fam === 'limit') {
       createCountedNotification(`rp-limit-${c.tail}`, {
@@ -1274,7 +1296,7 @@ export async function checkResetPassNotifications(now = Date.now()) {
         title: await bt('rp_notif_limit_title', c.label),
         message: await bt('rp_notif_limit_msg') + scope,
         priority: 2,
-      }, 'rp-limit').then((id) => { if (!id) rpUndoCard(c); });
+      }, 'rp-limit').then((id) => { if (!id) rpUndoCard(c); });  // not mirrored: §9 pass ∈ expiring·new
       logNotification('rp-limit');
     } else {
       createCountedNotification(`rp-new-${c.tail}`, {
@@ -1282,10 +1304,19 @@ export async function checkResetPassNotifications(now = Date.now()) {
         title: await bt('rp_notif_new_title', c.label),
         message: await bt('rp_notif_new_msg', c.fresh, c.held) + scope,
         priority: 0,
-      }, 'rp-new').then((id) => { if (!id) rpUndoCard(c); });
+      }, 'rp-new').then((id) => { if (!id) rpUndoCard(c); });  // not mirrored: no cross-device grant identity (#3142)
       logNotification('rp-new');
     }
   }
+}
+
+// Slack mirror of an rp-expiry card (#3142) — the only reset-pass card mirrored. `tail` =
+// `<provider>-<org uuid>`; the earliest expiry makes one expiry one DM on every device.
+function rpSlack(c, earliest) {
+  const account = String(c.tail).slice(String(c.provider).length + 1);
+  const data = { provider: c.provider, pass: 'expiring' };
+  if (Number.isFinite(earliest)) data.expires_at_ms = earliest;
+  return { category: 'reset_pass', dedupKey: slackDedupKey(c.provider, account, 'expiring', earliest), data };
 }
 
 // === Server-signaled push (e.g. Product Hunt launch) ===
@@ -1489,6 +1520,13 @@ export async function scheduleWeeklyReport() {
   console.log(`[Claude Tuner] Weekly report scheduled for ${nextMonday.toISOString()}`);
 }
 
+// Monday (local) of the current week, `YYYY-MM-DD` — the weekly_report dedup key (#3142).
+function weekStartDay(now = Date.now()) {
+  const d = new Date(now);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return slackDay(d.getTime());
+}
+
 export async function sendWeeklyReport() {
   const { notifyWeeklyReport = true } = await chrome.storage.sync.get({ notifyWeeklyReport: true });
   if (!notifyWeeklyReport) return;
@@ -1519,6 +1557,6 @@ export async function sendWeeklyReport() {
     message: `7d avg ${avg7d.toFixed(1)}% (peak ${peak7d.toFixed(0)}%) · 5h avg ${avg5h.toFixed(1)}% (peak ${peak5h.toFixed(0)}%)\n${await bt('notif_settings_hint')}`,
     buttons: [{ title: await bt('notif_settings_btn') }],
     priority: 0,
-  }, 'weekly-report');
+  }, 'weekly-report', undefined, { category: 'weekly_report', dedupKey: slackDedupKey('weekly', weekStartDay()), data: {} });
   logNotification('weekly-report');
 }
