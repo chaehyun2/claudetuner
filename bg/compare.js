@@ -486,7 +486,9 @@ export const OUTCOME_CODE_MAX = 32;
 // column — the tab was accepted while still `loading` because it already answered (`tab_loaded` answered).
 // 2026-10-01 (late Stop): `ls` 0/1 on a row the send itself answered — 1 = the answer came off a Stop that landed
 // after it was complete (the package's `aborted` carrying `answered`, answeredFromAbort), 0 = the client resolved.
-export const OUTCOME_INT_KEYS = Object.freeze(['ttft_ms', 'total_ms', 'chars', 'ib', 'env', 'sr', 'ka', 'stg', 'st', 'c', 'rl', 'nr', 'wt', 'rdy', 'fst']);
+// 2026-12-06 (#3129): `hs` on a failure row — the provider's HTTP status the vendored client put on its error
+// (ClientError.status, httpStatusOf). `http_error` alone cannot tell a provider 5xx from a 4xx our request caused.
+export const OUTCOME_INT_KEYS = Object.freeze(['ttft_ms', 'total_ms', 'chars', 'ib', 'env', 'sr', 'ka', 'stg', 'st', 'c', 'rl', 'nr', 'wt', 'rdy', 'fst', 'hs']);
 export const OUTCOME_FLAG_KEYS = Object.freeze(['end', 'fz', 'act', 'pre', 'pin', 'own', 'nw', 'gs', 'la', 'ls']);
 // 🔴 Append only — the index is what D1 stores (like OUTCOME_STAGES). `st` = Chrome's `tab.status`.
 export const OUTCOME_TAB_STATUSES = Object.freeze(['loading', 'complete', 'unloaded']);
@@ -1837,9 +1839,17 @@ export function createStreamOutcome() {
     answered() { return { ...counts(), ...(waitedCode !== null ? { ib: waitedCode } : {}) }; },
     failed(e) {
       const ib = fields.ib ?? inBandCodeOf(e);
-      return { ...counts(), ...(ib !== null && ib !== undefined ? { ib } : {}) };
+      const hs = httpStatusOf(e);
+      return { ...counts(), ...(ib !== null && ib !== undefined ? { ib } : {}), ...(hs !== null ? { hs } : {}) };
     },
   };
+}
+// A real HTTP status from a client error, or null (no status, a network failure, anything off-range).
+const HTTP_STATUS_MIN = 100;
+const HTTP_STATUS_MAX = 599;
+export function httpStatusOf(e) {
+  const s = e?.status;
+  return Number.isSafeInteger(s) && s >= HTTP_STATUS_MIN && s <= HTTP_STATUS_MAX ? s : null;
 }
 // Every failure row has the same base: a failed column produced no answer, so `chars` is 0 — for a
 // client's ERROR, a Stop right after consume, and a column the round settled without asking alike.

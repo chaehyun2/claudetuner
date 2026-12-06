@@ -1,4 +1,5 @@
-// ui/skills-banner.js — claude.ai's own Skills page (Customize → Skills) gets one slim 「팀 스킬」 band (#2771 entry
+// ui/skills-banner.js — claude.ai's own Skills page (since 2026-12-03 the 「플러그인」 page, /plugins — #3115; before, Customize →
+// Skills) gets one slim 「팀 스킬」 band (#2771 entry
 // points): 「팀 스킬 둘러보기 ↗」 · 「내 스킬 팀에 공유 ↗」 · ✕. The place people think about skills is where the team's are.
 //
 // Shown only when the signed-in account's org has team skills (background `skill_orgs`, cached there), and closable for
@@ -7,7 +8,15 @@
 (() => {
   const HOST_ID = 'ct-skills-banner-host';
   const MSG = 'ct_prompts';                          // bg/prompts.js PROMPTS_MSG
-  const PATH_RE = /^\/customize\/skills(\/|$)/;      // 탐색 · 내 항목 · a skill's page
+  const PATH_RE = /^\/customize\/skills(\/|$)/;      // the OLD Skills page (탐색 · 내 항목 · a skill's page) — kept in case it returns
+  // 2026-12-03 (#3115): claude.ai folded Skills into one 「플러그인」 page — /customize/skills now redirects to /plugins, whose
+  // filters are 전체 (no query) · 커넥터 (?filter=connectors-only) · Skills (?filter=skills-only). The band shows on that
+  // page itself (not a plugin's own page under /plugins/…), except the connectors-only view, which lists no skills.
+  const PLUGINS_PATH_RE = /^\/plugins\/?$/;
+  const FILTER_PARAM = 'filter';
+  const CONNECTORS_ONLY = 'connectors-only';
+  /** How far above the page title the sticky page header may sit (h1 → header → … → sticky block, 3 levels on 2026-12-03). */
+  const STICKY_SEARCH_DEPTH = 6;
   const HIDDEN_KEY = 'skillsBannerHidden';           // chrome.storage.local: closed with ✕
   const CHECK_MS = 1500;                             // SPA navigation / re-render check
   const REASK_TICKS = 20;                            // on the Skills page, ask the background again every ~30s (cached there)
@@ -41,17 +50,42 @@
   });
   const track = (src) => { send({ op: 'track', event: 'skills_entry', params: { site: 'claude', src } }); };
 
-  /** Where the band goes: the Skills page's content column (the parent of its hidden 「Skills」 heading). */
-  function anchorHeading() {
-    return [...document.querySelectorAll('main h2')].find((h) => h.textContent.trim() === ANCHOR_TEXT) || null;
+  const onPluginsPage = () => PLUGINS_PATH_RE.test(location.pathname)
+    && new URLSearchParams(location.search).get(FILTER_PARAM) !== CONNECTORS_ONLY;
+  const onSkillsPage = () => PATH_RE.test(location.pathname) || onPluginsPage();
+
+  /**
+   * The element the band goes right after, and whether it spans the page (needs its own width) — null while not rendered.
+   * Old page: its hidden 「Skills」 heading, inside the content column. Plugins page: the page header block. That block is
+   * sticky (it stays on screen while the list scrolls), so the band goes AFTER the sticky block, not into it — a band inside
+   * would follow every scroll. The title is found by tag, not text: 「플러그인」/「Plugins」 changes with the UI language.
+   */
+  function placement() {
+    if (PATH_RE.test(location.pathname)) {
+      const h = [...document.querySelectorAll('main h2')].find((x) => x.textContent.trim() === ANCHOR_TEXT) || null;
+      return h ? { ref: h, wide: false } : null;
+    }
+    const header = document.querySelector('main h1')?.closest('header');
+    if (!header) return null;
+    let ref = header;
+    for (let el = header, i = 0; el && el !== document.body && i < STICKY_SEARCH_DEPTH; el = el.parentElement, i++) {
+      if (getComputedStyle(el).position === 'sticky') { ref = el; break; }
+    }
+    return { ref, wide: ref !== header };
   }
 
-  function build() {
+  function build(wide) {
     const host = document.createElement('div');
     host.id = HOST_ID;
+    if (wide) host.dataset.wide = '1';
     const root = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
+    // `wide`: the band sits between full-width blocks of the plugins page — keep it in the page's content width
+    // (the site's column: max-w-5xl = 64rem, px-4 → md:px-8, 2026-12-03). On a wrapper INSIDE the shadow root: a `:host`
+    // rule loses to the site's own CSS on the host element (measured: the band ran edge to edge).
     style.textContent = `
+      .w { max-width: 64rem; margin: 0 auto; padding: 0 1rem; box-sizing: border-box; }
+      @media (min-width: 768px) { .w { padding: 0 2rem; } }
       .b { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 4px; padding: 10px 12px;
            border: 1px solid rgba(13,148,136,.35); border-radius: 12px; background: rgba(13,148,136,.10); color: inherit;
            font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; }
@@ -93,13 +127,15 @@
     close.setAttribute('aria-label', t('close'));
     close.title = t('close');
     box.append(txt, browse, share, close);
-    root.append(style, box);
+    let outer = box;
+    if (wide) { outer = document.createElement('div'); outer.className = 'w'; outer.appendChild(box); }
+    root.append(style, outer);
     return host;
   }
 
   function tick() {
     if (!alive()) { clearInterval(timer); document.querySelectorAll('#' + HOST_ID).forEach((h) => h.remove()); return; }
-    const here = PATH_RE.test(location.pathname);
+    const here = onSkillsPage();
     const host = document.getElementById(HOST_ID);
     // Leaving the page forgets the answer: the next visit asks again (an account switch / logout is followed — Codex R1-B2).
     if (!here) { orgs = null; shownSent = false; if (host) host.remove(); return; }
@@ -111,12 +147,12 @@
     }
     if (orgs === null) return;
     if (!orgs.length) { if (host) host.remove(); return; }
-    const h = anchorHeading();
-    if (!h || !h.parentElement) return;   // not rendered yet (or the page changed shape): try again next tick
+    const spot = placement();
+    if (!spot || !spot.ref.parentElement) return;   // not rendered yet (or the page changed shape): try again next tick
     const key = orgsKey(orgs);
-    if (host && host.isConnected && host.previousElementSibling === h && shownKey === key) return;
+    if (host && host.isConnected && host.previousElementSibling === spot.ref && shownKey === key) return;
     if (host) host.remove();
-    h.after(build());
+    spot.ref.after(build(spot.wide));
     shownKey = key;
     if (!shownSent) { shownSent = true; track('banner_shown'); }
   }
