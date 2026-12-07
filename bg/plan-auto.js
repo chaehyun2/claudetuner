@@ -191,9 +191,13 @@ export function planAutoPrecheck(po, org, sub, ours = null) {
     if (!scheduled) return { final: { result: 'completed', outcome: AUTO_OUTCOME.alreadySatisfied } };
     // Only the reservation an auto order made (server: `cancel_of_plan` = that order's to_plan). One the
     // member made themselves — e.g. after cancelling ours — is theirs and is never touched.
-    if (!po.cancel_of_plan || scheduled.plan_type !== PLAN_API_MAP[po.cancel_of_plan] || !ours || ours.plan_type !== scheduled.plan_type) {
-      return { final: { result: 'failed', outcome: AUTO_OUTCOME.reservationPresent } };
-    }
+    // Proof it is ours: this browser's record of the order that made it, or — when there is no record here
+    // (another browser of the member ran the order, or the record was lost, #3166) — the server's word that
+    // every snapshot since that order shows exactly this reservation (`cancel_attested`).
+    const refuse = (why) => ({ final: { result: 'failed', outcome: AUTO_OUTCOME.reservationPresent, diag_keys: [why] } });
+    if (!po.cancel_of_plan) return refuse('no_cancel_of');
+    if (scheduled.plan_type !== PLAN_API_MAP[po.cancel_of_plan]) return refuse('plan_mismatch');
+    if (ours ? ours.plan_type !== scheduled.plan_type : po.cancel_attested !== true) return refuse(ours ? 'record_mismatch' : 'no_record');
     return { call: { path: `${CLAUDE_ORGS_PATH}/${org.uuid}/cancel_subscription_downgrade`, method: 'PUT', body: null } };
   }
   const isUp = rank(po.to_plan) > rank(po.from_plan);
