@@ -409,6 +409,9 @@ button.ct-cg-subhead[aria-expanded="true"] .ct-cg-subhead-chev { transform: rota
   gap: 6px;
   margin-left: 6px;
 }
+/* The shared ui/cmp-msg-rows.js now puts an icon in the ask button for claude.ai's narrow-bubble
+   collapse (#3185). ChatGPT keeps the full label at every width, so the icon stays hidden here. */
+.ct-cmp-msg .ct-cmp-msg-ic { display: none; }
 .ct-cmp-msg .ct-cmp-msg-btn {
   display: inline-flex; align-items: center; height: 22px; padding: 0 9px; margin-left: 0;
   border: 1px solid color-mix(in srgb, var(--text-secondary, var(--ct-cg-text-muted)) 30%, transparent);

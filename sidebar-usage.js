@@ -249,25 +249,38 @@
   }
 
   // ── Sidebar anchor detection (following competitor pattern) ──
+  // claude.ai now ships two surfaces that both use the `dframe-*` sidebar but lay it out differently
+  // (verified on the live DOM 2026-12-07, #3185):
+  //  • Code (claude.ai/code): `.dframe-sidebar-body` is a DIV and `.dframe-nav-scroll` is a NESTED
+  //    descendant whose direct child `.dframe-recents-by-mode` holds pinned/recents.
+  //  • classic Claude (/new, /chat): ONE <nav> carries `.dframe-sidebar-body`, `.dframe-nav-scroll`
+  //    AND `.dframe-recents-by-mode` at once; the pinned/recents list is a direct child `[data-lists]`.
+  // The old code did `.dframe-sidebar-body`.querySelector('.dframe-nav-scroll') — a DESCENDANT lookup
+  // that returns null on classic (the class is on the element itself), so the whole dframe branch fell
+  // through and the panel never mounted on the classic chat surface. Query the scroll element directly
+  // (self on classic, nested on Code) and then pick the list block to sit above.
   function findSidebarAnchor() {
-    // Desktop app
-    const dframeSidebar = document.querySelector('.dframe-sidebar-body');
-    if (dframeSidebar) {
-      const navScroll = dframeSidebar.querySelector('.dframe-nav-scroll');
-      if (navScroll) {
-        // claude.ai web moved to this layout in 2026-10 (it used to be desktop-only): inside the nav
-        // scroll come [new chat · search] [projects … customize] [pinned · recents]. Mount just above
-        // pinned/recents — under the nav rows, scrolling with the list, where the panel sat on the old
-        // web layout. Without that section, fall back to the top of the scroll box.
-        const recents = navScroll.querySelector(':scope > .dframe-recents-by-mode');
-        if (recents) {
-          // Usage sits above the folders tree (claude-folders.js mounts right after us); when the
-          // panel is turned on after the tree is already there, go in front of it (Codex R1).
-          const folders = navScroll.querySelector(':scope > #ct-folders-panel');
-          return { parent: navScroll, ref: folders || recents, type: 'dframe' };
-        }
-        return { parent: navScroll.parentElement, ref: navScroll, type: 'desktop' };
+    const navScroll = document.querySelector('.dframe-nav-scroll');
+    if (navScroll) {
+      // Usage sits above the folders tree (claude-folders.js mounts right after us); when the panel is
+      // turned on after the tree is already there, go in front of it (Codex R1).
+      const folders = navScroll.querySelector(':scope > #ct-folders-panel');
+      // The pinned/recents block to mount above: Code exposes it as a direct `.dframe-recents-by-mode`
+      // child, classic marks it `[data-lists]`. Either way we land under the nav rows, scrolling with
+      // the list, where the panel sat on the old web layout.
+      const listBlock = navScroll.querySelector(':scope > .dframe-recents-by-mode')
+        || navScroll.querySelector(':scope > [data-lists]');
+      if (listBlock) {
+        return { parent: navScroll, ref: folders || listBlock, type: 'dframe' };
       }
+      // Scroll box without a recognizable list block: sit at the top, scrolling with the list.
+      return { parent: navScroll, ref: folders || navScroll.firstChild || null, type: 'dframe' };
+    }
+
+    // Older desktop layout: `.dframe-sidebar-body` without an inner `.dframe-nav-scroll`.
+    const dframeSidebar = document.querySelector('.dframe-sidebar-body');
+    if (dframeSidebar && dframeSidebar.parentElement) {
+      return { parent: dframeSidebar.parentElement, ref: dframeSidebar, type: 'desktop' };
     }
 
     // Web — find the nav sidebar

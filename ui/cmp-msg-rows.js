@@ -43,11 +43,17 @@
   // keep a local copy only as the #1421 fallback), so the glyphs never drift.
   const GEAR_ICON_PATH = 'M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z';
 
+  // Ask-others glyph (Feather "message-circle"), shown alone when the per-site CSS collapses the
+  // button to its icon on a bubble too narrow for the full label (#3185).
+  const ASK_ICON_PATH = 'M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z';
+
   // Class names are shared with input-usage.css / chatgpt-usage.css and the guards — keep them.
   const ROW_CLASS = 'ct-cmp-msg';
   const BTN_CLASS = 'ct-cmp-msg-btn';
   const STRIP_BTN_CLASS = 'ct-cmp-btn'; // the row button shares the strip button's base class
   const GEAR_CLASS = 'ct-cmp-msg-gear';
+  const LABEL_CLASS = 'ct-cmp-msg-lb';  // the button's text; hidden by the per-site CSS when too narrow
+  const ICON_CLASS = 'ct-cmp-msg-ic';   // shown in its place then (default display:none per-site)
   // Which instance built a row: a row from an older injection carries a click handler bound to a
   // runtime that may be dead (Codex 1R #1) — the newest instance rebuilds it instead of reusing it.
   const GEN_ATTR = 'data-ct-cmp-gen';
@@ -93,6 +99,24 @@
       return gear;
     }
 
+    /** The ask button's icon: a 13px SVG (no innerHTML — the row is light DOM), hidden by default and
+     *  shown alone when the per-site container query collapses the button on a narrow bubble (#3185). */
+    function buildAskIcon() {
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('class', ICON_CLASS);
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', ASK_ICON_PATH);
+      svg.appendChild(path);
+      return svg;
+    }
+
     function buildRow(label, tip, settingsLabel, ask) {
       const row = document.createElement('div');
       row.className = ROW_CLASS;
@@ -105,8 +129,15 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = STRIP_BTN_CLASS + ' ' + BTN_CLASS;
-      btn.textContent = label;
       btn.title = tip;
+      // Icon + label span (not plain textContent): the per-site CSS collapses the button to its icon
+      // alone when the bubble is too narrow for the full label, so a short question's row no longer
+      // spills past the bubble (#3185). btn.textContent still reads as the label (the icon carries no text).
+      btn.appendChild(buildAskIcon());
+      const labelSpan = document.createElement('span');
+      labelSpan.className = LABEL_CLASS;
+      labelSpan.textContent = label;
+      btn.appendChild(labelSpan);
       btn.addEventListener('click', (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -127,7 +158,8 @@
      *  produces no DOM mutation (the caller's observer would tick again) (Codex 1R #2 / 2R). */
     function relabel(row, label, tip, settingsLabel) {
       const b = row.querySelector('.' + BTN_CLASS);
-      if (b && b.textContent !== label) b.textContent = label;
+      const labelSpan = b && b.querySelector('.' + LABEL_CLASS);
+      if (labelSpan && labelSpan.textContent !== label) labelSpan.textContent = label;
       if (b && b.title !== tip) b.title = tip;
       const g = row.querySelector('.' + GEAR_CLASS);
       if (g && g.title !== settingsLabel) { g.title = settingsLabel; g.setAttribute('aria-label', settingsLabel); }

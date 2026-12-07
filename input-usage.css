@@ -242,6 +242,19 @@
   align-items: center;
   gap: 6px;
   margin: 4px 0 0;
+  /* Size container (#3185): the row width follows the user-message bubble column. When that column is
+     too narrow for the full label, the @container rule below collapses the ask button to its icon so a
+     short question's row no longer spills past the bubble. */
+  container-type: inline-size;
+}
+/* The ask button's icon: hidden until the row collapses (see @container). */
+.ct-cmp-msg-ic { display: none; width: 13px; height: 13px; flex: none; }
+/* ~232px ≈ full bar (label ~168 + ☆/⚙ + gaps). Narrower bubble → icon-only button; the title still
+   carries the full text on hover. */
+@container (max-width: 232px) {
+  .ct-cmp-msg .ct-cmp-msg-lb { display: none; }
+  .ct-cmp-msg .ct-cmp-msg-ic { display: inline-flex; }
+  .ct-cmp-msg .ct-cmp-msg-btn { padding: 0 7px; }
 }
 /* claude.ai's --text-* variables are HSL TRIPLES, not colours (verified 2026-09-21: --text-100 light
    `0 0% 7.451%` / dark `60 14.2857% 97.2549%`), so they must be wrapped in hsl(); a bare

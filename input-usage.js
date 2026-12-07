@@ -364,10 +364,24 @@
   // Never stop retrying — React may remove our host at any time during
   // reconciliation, and the MutationObserver alone isn't reliable enough
   // on initial page load when React is still hydrating.
+  // claude.ai's Code surface (claude.ai/code/*) already shows usage in the left sidebar, and its
+  // composer is a different subtree where findComposerWrapper lands on a hidden wrapper — the strip
+  // then mounts 0×0 and invisible (#3185). Keep the strip off that surface entirely; the per-message
+  // cross-check rows (syncMessageButtons) are unaffected and stay.
+  function isCodeSurface() {
+    return /^\/code(\/|$)/.test(location.pathname);
+  }
+
   function ensureMounted() {
     if (!_enabled) return;
 
     const existing = document.getElementById(HOST_ID);
+    // SPA navigation chat → code: tear down a strip we mounted on the chat surface, then stay off.
+    if (isCodeSurface()) {
+      if (existing) existing.remove();
+      return;
+    }
+
     if (existing && document.body.contains(existing)) return;
     if (existing) existing.remove();
 
