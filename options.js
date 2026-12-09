@@ -230,7 +230,7 @@ function _loadAutoOptConsent(config) {
   // #3281 §10.4: the personal boxes write through the personal API only (the one writer of the personal stamp).
   [['pap-p-rec', 'claude'], ['pap-p-cg', 'chatgpt']].forEach(([id, provider]) => {
     const box = document.getElementById(id);
-    box?.addEventListener('change', () => _papSavePersonal(provider, box.checked));
+    box?.addEventListener('change', () => { _papSavePersonal(provider, box.checked); _papRenderPreview(); });
   });
   _fetchAdminOrderSetting(config);
 }
@@ -339,6 +339,57 @@ function _applyConsentSplit(data) {
     const box = document.getElementById(id);
     if (box) { box.checked = v === true; box.disabled = false; }
   }
+  _papPreview = { list: Array.isArray(data.personal_preview) ? data.personal_preview : [],
+    reserved: (Array.isArray(data.personal_reservations) ? data.personal_reservations : []).map((r) => r.provider) };
+  _papRenderPreview();
+}
+
+// --- #3359 "based on your usage today": what turning it on would do, per service (worker plan-auto/preview.ts) ---
+// DISPLAY ONLY — the providers' current names (twin of site/dashboard/settings/settings-prefs.js PAP_PLAN_NAMES).
+const PAP_PLAN_NAMES = { claude: { 'Max 5x': 'Max', 'Max 20x': 'Ultra' }, chatgpt: { 'Pro 5x': 'Pro 100', 'Pro 20x': 'Pro 200', 'Pro 25x': 'Pro 500' } };
+const PAP_SERVICE = { claude: 'Claude', chatgpt: 'ChatGPT' };
+let _papPreview = { list: [], reserved: [] };
+const _papPlan = (p, provider) => (PAP_PLAN_NAMES[provider] || {})[p] || p || '';
+function _papDay(s) {
+  const d = s ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00:00Z` : s) : null;
+  if (!d || isNaN(d.getTime())) return null;
+  return d.toLocaleDateString(getLang() === 'ko' ? 'ko-KR' : 'en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+}
+const _papUsd = (n) => (Number.isInteger(n) ? String(n) : n.toFixed(2));
+/** One line (+ an optional muted second line) per service. textContent only — plan names come from the server. */
+function _papRenderPreview() {
+  const box = document.getElementById('pap-preview');
+  if (!box) return;
+  box.textContent = '';
+  // A service with a reservation already shows it in the popup card; any preview line would repeat or contradict it (deploy-1.56.46 R1-B1).
+  const list = _papPersonal ? _papPreview.list.filter((p) => !_papPreview.reserved.includes(p.provider)) : [];
+  box.style.display = list.length ? '' : 'none';
+  if (!list.length) return;
+  const el = (cls, text) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; return e; };
+  box.appendChild(el('radio-label', t('pap_pv_title')));
+  let basis = null;
+  for (const p of list) {
+    const svc = PAP_SERVICE[p.provider] || '';
+    const cur = _papPlan(p.current_plan, p.provider);
+    const to = _papPlan(p.target_plan, p.provider);
+    let line;
+    if (p.state === 'down') line = typeof p.saving_usd === 'number' && p.saving_usd > 0
+      ? t('pap_pv_down', svc, cur, to, _papUsd(p.saving_usd)) : t('pap_pv_down_nosave', svc, cur, to);
+    else if (p.state === 'keep') line = t('pap_pv_keep', svc, cur);
+    else if (p.state === 'up') line = t('pap_pv_up', svc, to);
+    else if (p.state === 'need_data') line = typeof p.coverage_days === 'number' && typeof p.coverage_needed === 'number'
+      ? t('pap_pv_need', svc, String(p.coverage_days), String(p.coverage_needed)) : t('pap_pv_need_nodays', svc);
+    else continue;
+    const row = el('pap-pv-row', '');
+    row.appendChild(el('pap-pv-line', line));
+    if (p.state === 'down') {
+      const on = document.getElementById(PAP_PERSONAL_BOX[p.provider])?.checked === true;
+      row.appendChild(el('pap-pv-sub', t(on ? 'pap_pv_when_on' : 'pap_pv_when_off', _papDay(p.effective_date) || t('pap_pv_next_renewal'))));
+    }
+    box.appendChild(row);
+    if (!basis || p.decision_date > basis) basis = p.decision_date;
+  }
+  if (basis) box.appendChild(el('pap-pv-sub', t('pap_pv_basis', _papDay(basis) || basis)));
 }
 
 /** One personal box per save through PATCH /api/snapshots/plan-auto-personal (#3281 §10.4). Same queue,
@@ -680,6 +731,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (key) el.textContent = t(key);
     });
     updateBadgePreview();
+    _papRenderPreview();   // JS-rendered, no data-i18n (#3359 R1-B4)
     loadStatus();
   });
   await initI18n();

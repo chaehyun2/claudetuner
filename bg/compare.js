@@ -4265,7 +4265,12 @@ export function createCompareController({
         }
         const columns = resolved.columns;
         // The badge's denominator: the columns this round really asks (#3275).
-        if (cseJob) { cseAsked = columns.length; cseProgress(); }
+        if (cseJob) {
+          cseAsked = columns.length;
+          cseProgress();
+          // Every asked column up front, so the Slack status message can name one that has not written a word yet.
+          try { cseJob.onColumns?.(columns.map((c) => ({ col: c.id, provider: c.provider }))); } catch { /* cosmetic */ }
+        }
         if (!text.trim() || !columns.length) {
           post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.NO_TARGETS });
           return;

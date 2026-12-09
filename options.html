@@ -60,6 +60,12 @@
     .form-label { display: block; font-size: 12px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
     .form-hint { font-size: 11px; color: var(--text-secondary); margin-top: 4px; padding: 6px 8px; background: var(--bg-hover); border-radius: 6px; line-height: 1.4; }
     .form-hint a { color: var(--accent); }
+    /* #3359 personal auto-optimization preview */
+    .pap-preview { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+    .pap-preview .radio-label { display: block; }
+    .pap-pv-row { margin-top: 6px; }
+    .pap-pv-line { font-size: 13px; color: var(--text); line-height: 1.4; }
+    .pap-pv-sub { font-size: 11px; color: var(--text-secondary); margin-top: 2px; line-height: 1.4; }
     .check-label { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; cursor: pointer; }
     .check-label input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent); }
     .check-label span { font-size: 12px; color: var(--text-primary); }
@@ -719,6 +725,8 @@
           <input type="checkbox" id="pap-p-cg" disabled>
           <div style="flex:1"><span class="radio-label" data-i18n="pap_p_cg_label"></span></div>
         </label>
+        <!-- #3359: what turning it on would do with today's data (rendered by options.js _papRenderPreview). -->
+        <div id="pap-preview" class="pap-preview" style="display:none" aria-live="polite"></div>
         <div class="form-hint" data-i18n="pap_p_note"></div>
       </div>
       <div class="form-hint" id="pap-org-note" style="display:none" data-i18n="pap_personal_kept"></div>

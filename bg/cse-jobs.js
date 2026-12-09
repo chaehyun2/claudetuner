@@ -55,6 +55,9 @@ const WAKE_PATH = '/api/cse-ws';
 export const CSE_PREVIEW_INTERVAL_MS = 4000;
 /** worker/src/utils/cse-chunk.ts CSE_PREVIEW_TEXT_MAX — only the end of each answer is sent. */
 export const CSE_PREVIEW_TEXT_MAX = 500;
+/** While some answers are finished and another is still coming, a preview is resent this often even with nothing new,
+ * so the status line's 「still waiting for X — 1m 30s」 keeps counting (the silent column sends no chunks). */
+export const CSE_PREVIEW_WAIT_TICK_MS = 15_000;
 /** #3336 — how long the page stays after the answers for the comparison summary (bg/compare.js CSE_SUMMARY_TIMEOUT_MS + slack). */
 export const CSE_SUMMARY_WAIT_MS = 180_000;
 /** worker/src/routes/ext-cse.ts CSE_SUMMARY_TEXT_MAX — the summary is clipped to this before it is sent. */
@@ -376,6 +379,8 @@ export function createCseJobs({
       onSettled: (outcome) => { settle(a, outcome); },
       onProgress: (done, total) => { if (active === a && !a.settled) busy({ done, total }); },
       onChunk: (col, provider, delta) => previewNote(a, col, provider, delta, false, null, false),
+      // The columns the send asks, before any of them writes: a silent one still shows up as 「waiting」.
+      onColumns: (cols) => { for (const c of Array.isArray(cols) ? cols : []) previewNote(a, c?.col, c?.provider, '', false, null, false); },
       // text = the final answer, or null for a column that ended in an error (shown as 「no answer」, never 「finished」).
       onSummary: (out) => { if (active === a) a.summaryResolve?.(out); },
       summaryReady: () => a.ready,
@@ -398,6 +403,9 @@ export function createCseJobs({
     if (p.text.length > CSE_PREVIEW_TEXT_MAX * 2) { p.text = p.text.slice(-CSE_PREVIEW_TEXT_MAX * 2); p.cut = true; }
     a.preview.set(col, p);
     a.previewDirty = true;
+    // A pending wait tick (15 s) must not hold back real news: the normal 4 s cadence takes its place.
+    if (a.previewTimer && a.previewTick) { clearTimeoutImpl(a.previewTimer); a.previewTimer = null; }
+    a.previewTick = false;
     if (a.previewTimer || a.previewInflight) return;
     const wait = Math.max(0, (a.previewSentAt || 0) + CSE_PREVIEW_INTERVAL_MS - now());
     a.previewTimer = setTimeoutImpl(() => { a.previewTimer = null; previewFlush(a); }, wait);
@@ -418,10 +426,21 @@ export function createCseJobs({
       if (!resp || (!resp.ok && resp.status < 500 && resp.status !== 429)) a.previewOff = true;
     } catch { /* offline for a moment — the next tick tries again */ }
     a.previewInflight = false;
-    if (a.previewDirty && !a.previewOff && !a.settled && active === a && !a.previewTimer) {
+    if (a.previewOff || a.settled || active !== a || a.previewTimer) return;
+    if (a.previewDirty) {
+      a.previewTick = false;
       const wait = Math.max(0, a.previewSentAt + CSE_PREVIEW_INTERVAL_MS - now());
       a.previewTimer = setTimeoutImpl(() => { a.previewTimer = null; previewFlush(a); }, wait);
+    } else if (previewWaiting(a)) {
+      a.previewTick = true;
+      a.previewTimer = setTimeoutImpl(() => { a.previewTimer = null; a.previewTick = false; a.previewDirty = true; previewFlush(a); }, CSE_PREVIEW_WAIT_TICK_MS);
     }
+  }
+
+  /** Some answers finished, at least one still coming — the case the status line counts the wait for. */
+  function previewWaiting(a) {
+    const cols = [...(a.preview?.values() || [])];
+    return cols.some((p) => p.done) && cols.some((p) => !p.done);
   }
 
   async function postJson(a, path, body) {
