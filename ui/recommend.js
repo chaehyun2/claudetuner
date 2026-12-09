@@ -500,6 +500,9 @@ export async function maybeShowDashNudge() {
     const gap = DASH_NUDGE_GAP_MS[(st.shows || 0) - 1];
     if (st.lastShownAt && gap && now - st.lastShownAt < gap) return;    // not due yet
 
+    // #3370: never next to the personal auto-optimization banner, even when this callback lands after it showed.
+    const pap = document.getElementById('pap-nudge');
+    if (pap && !pap.classList.contains('hidden')) return;
     const label = el.querySelector('[data-i18n]');
     if (label) {
       const key = DASH_NUDGE_KEYS[Math.min(shows, DASH_NUDGE_KEYS.length) - 1];

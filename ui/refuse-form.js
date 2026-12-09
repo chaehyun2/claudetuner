@@ -4,6 +4,7 @@
 import { PA_LONG_TERM_REASONS, PA_NOTE_MAX, PA_PAUSE_DAYS } from '../bg/plan-auto.js';
 
 let _seq = 0;
+const REFUSE_SETTINGS_URL = 'https://claudetuner.com/dashboard/settings/#plan-auto-personal-card';
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -42,9 +43,12 @@ export function buildRefuseForm(t, opts) {
 
   const longHint = el('div', 'rf-long hidden');
   longHint.appendChild(el('span', null, t(opts.personal ? 'pa_refuse_long_hint_personal' : 'pa_refuse_long_hint') + ' '));
+  // The switch is on the dashboard's settings card — the extension options page only summarizes it (#3369). With the
+  // consent split on (PLAN_AUTO_CONSENT_SPLIT, live since 12-09) both the org consents and the personal ones are there.
   const settings = el('a', null, t('pa_refuse_open_settings'));
-  settings.href = '#';
-  settings.onclick = (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); };
+  settings.href = REFUSE_SETTINGS_URL;
+  settings.target = '_blank';
+  settings.rel = 'noopener';
   longHint.appendChild(settings);
   root.appendChild(longHint);
 

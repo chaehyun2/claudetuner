@@ -520,6 +520,10 @@
     .dash-nudge-arrow { margin-left: auto; }
     .dash-nudge-close { flex: none; background: none; border: none; color: var(--text-muted); font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px; }
     .dash-nudge-close:hover { color: var(--text-primary); }
+    .pap-nudge-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; color: var(--text-primary); font-size: 12px; line-height: 1.4; }
+    .pap-nudge-title { font-weight: 700; }
+    .pap-nudge-desc { color: var(--text-secondary); font-size: 11.5px; }
+    .pap-nudge-on { flex: none; border: none; border-radius: 6px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
     /* #2821 team skills waiting / held — a plain link line under the header; before `.hidden` so the class hides it. */
     .skill-update-line { display: block; margin-bottom: 8px; padding: 8px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; }
     .skill-update-line:hover { border-color: var(--accent); }

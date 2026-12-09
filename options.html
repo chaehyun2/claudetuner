@@ -42,6 +42,14 @@
     .header { margin: 8px 0 8px; }
     .header h1 { font-size: 18px; font-weight: 700; color: var(--text-primary); }
     .header .sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+    /* Settings switcher (#3369) — same three items as the dashboard's site/shared/settings-switch.js */
+    .ct-sw { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 12px; }
+    .ct-sw-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); text-decoration: none; }
+    a.ct-sw-item:hover { border-color: var(--accent); }
+    a.ct-sw-item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .ct-sw-item[aria-current="page"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    .ct-sw-name { font-size: 13px; font-weight: 600; }
+    .ct-sw-hint { font-size: 11px; color: var(--text-secondary); }
 
     /* 그룹 */
     .group-title { font-size: 12px; font-weight: 700; color: var(--text-secondary); letter-spacing: .2px; margin: 24px 0 8px 2px; }
@@ -61,11 +69,6 @@
     .form-hint { font-size: 11px; color: var(--text-secondary); margin-top: 4px; padding: 6px 8px; background: var(--bg-hover); border-radius: 6px; line-height: 1.4; }
     .form-hint a { color: var(--accent); }
     /* #3359 personal auto-optimization preview */
-    .pap-preview { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
-    .pap-preview .radio-label { display: block; }
-    .pap-pv-row { margin-top: 6px; }
-    .pap-pv-line { font-size: 13px; color: var(--text); line-height: 1.4; }
-    .pap-pv-sub { font-size: 11px; color: var(--text-secondary); margin-top: 2px; line-height: 1.4; }
     .check-label { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; cursor: pointer; }
     .check-label input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent); }
     .check-label span { font-size: 12px; color: var(--text-primary); }
@@ -85,11 +88,9 @@
     .radio-item.active { border-color: var(--accent); background: var(--bg-hover); }
     .radio-item input[type="radio"] { width: auto; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
     .radio-item .radio-label { font-size: 12px; font-weight: 600; color: var(--text-primary); flex: 1; }
-    .radio-sub { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0 0 24px; padding: 7px 10px; border: 1px dashed var(--border); border-radius: 8px; cursor: pointer; }
-    .radio-sub input[type="checkbox"] { width: auto; margin: 2px 0 0; accent-color: var(--accent); flex-shrink: 0; }
-    .radio-sub .radio-label { font-size: 12px; font-weight: 600; color: var(--text-primary); }
-    .radio-sub .radio-desc { white-space: pre-line; font-size: 11px; color: var(--text-secondary); }
-    .radio-sub.is-disabled { opacity: .5; cursor: default; }
+    .plan-summary { margin: 10px 0 8px; padding-left: 18px; font-size: 13px; color: var(--text-primary); line-height: 1.6; }
+    .plan-settings-link { display: inline-block; margin-top: 4px; font-size: 13px; font-weight: 600; color: var(--accent); text-decoration: none; }
+    .plan-settings-link:hover { text-decoration: underline; }
     .radio-item .radio-desc { font-size: 11px; color: var(--text-secondary); }
     /* Segmented control — one look for every 2~3-way choice (theme buttons and the language /
        display-mode / badge radios alike). Radio options keep `.radio-item` for initRadioGroup. */
@@ -205,6 +206,18 @@
     <h1>Claude Tuner</h1>
     <div class="sub" id="version"></div>
   </div>
+  <!-- #3369: 내 설정(대시보드) · 이 브라우저(여기) · 팀 설정 -->
+  <nav class="ct-sw" id="settings-switch">
+    <a class="ct-sw-item" href="https://claudetuner.com/dashboard/settings/" target="_blank" rel="noopener">
+      <span class="ct-sw-name" data-i18n="sw_me"></span><span class="ct-sw-hint" data-i18n="sw_me_hint"></span>
+    </a>
+    <span class="ct-sw-item" aria-current="page">
+      <span class="ct-sw-name" data-i18n="sw_ext"></span><span class="ct-sw-hint" data-i18n="sw_ext_hint"></span>
+    </span>
+    <a class="ct-sw-item" href="https://claudetuner.com/dashboard/team/?tab=settings" target="_blank" rel="noopener">
+      <span class="ct-sw-name" data-i18n="sw_team"></span><span class="ct-sw-hint" data-i18n="sw_team_hint"></span>
+    </a>
+  </nav>
 
   <!-- 리뷰 배너 -->
   <div class="review-banner" id="review-banner" style="display:none">
@@ -664,72 +677,13 @@
   <!-- ⑥ 고급 -->
   <section class="group" id="grp-advanced">
     <h2 class="group-title" data-i18n="grp_advanced"></h2>
-    <!-- 플랜 최적화 -->
-    <div class="card" id="plan-order-card">
-      <div class="card-title" data-i18n="plan_optimization"></div>
-      <div class="form-group">
-        <div class="radio-group" id="optimization-group">
-          <label class="radio-item" data-val="notify_only">
-            <input type="radio" name="optimization" value="notify_only">
-            <div style="flex:1"><span class="radio-label" data-i18n="opt_notify_only"></span><div class="radio-desc" data-i18n="opt_desc_notify"></div></div>
-          </label>
-          <label class="radio-item" data-val="approval">
-            <input type="radio" name="optimization" value="approval">
-            <div style="flex:1"><span class="radio-label" data-i18n="opt_approval"></span><div class="radio-desc" data-i18n="opt_desc_approval"></div></div>
-          </label>
-          <label class="radio-item" data-val="auto">
-            <input type="radio" name="optimization" value="auto">
-            <div style="flex:1"><span class="radio-label" data-i18n="opt_auto"></span><div class="radio-desc" data-i18n="opt_desc_auto"></div></div>
-          </label>
-        </div>
-        <!-- Auto plan optimization consent (#2181) — a sub-option of `auto`; the value lives on the server -->
-        <label class="radio-sub" id="auto-opt-consent-row">
-          <input type="checkbox" id="auto-opt-consent" disabled>
-          <div style="flex:1"><span class="radio-label" data-i18n="opt_auto_rec_label"></span><div class="radio-desc" data-i18n="opt_auto_rec_desc"></div></div>
-        </label>
-        <label class="radio-sub" id="auto-opt-consent-cg-row">
-          <input type="checkbox" id="auto-opt-consent-cg" disabled>
-          <div style="flex:1"><span class="radio-label" data-i18n="opt_auto_cg_label"></span><div class="radio-desc" data-i18n="opt_auto_cg_desc"></div></div>
-        </label>
-        <div class="form-hint" id="auto-opt-consent-note" style="margin:6px 0 0 24px" data-i18n="opt_auto_consent_note"></div>
-        <div class="form-hint" style="margin-top:4px;color:var(--accent)" data-i18n="opt_sync_note"></div>
-      </div>
-    </div>
-    <!-- #3281 plan §9.5 — shown only when GET /admin-order-setting says split === true: the consents live
-         here, apart from the radio above; with no org, only a waitlist sign-up. -->
-    <div class="card" id="plan-auto-personal-card" style="display:none">
-      <div class="card-title" data-i18n="pap_title"></div>
-      <div class="form-hint" id="pap-status"></div>
-      <div id="pap-consents" style="display:none">
-        <label class="radio-sub" style="margin-left:0">
-          <input type="checkbox" id="pap-rec" disabled>
-          <div style="flex:1"><span class="radio-label" data-i18n="opt_auto_rec_label"></span><div class="radio-desc" data-i18n="opt_auto_rec_desc"></div></div>
-        </label>
-        <label class="radio-sub" style="margin-left:0">
-          <input type="checkbox" id="pap-cg" disabled>
-          <div style="flex:1"><span class="radio-label" data-i18n="opt_auto_cg_label"></span><div class="radio-desc" data-i18n="opt_auto_cg_desc"></div></div>
-        </label>
-      </div>
-      <label class="radio-sub" id="pap-waitlist-row" style="margin-left:0;display:none">
-        <input type="checkbox" id="pap-waitlist" disabled>
-        <div style="flex:1"><span class="radio-label" data-i18n="pap_waitlist_label"></span><div class="radio-desc" data-i18n="pap_waitlist_desc"></div></div>
-      </label>
-      <!-- #3281 §10.10: the personal path, live — the member turns it on for their own subscription. -->
-      <div id="pap-personal" style="display:none">
-        <div class="form-hint" data-i18n="pap_personal_desc"></div>
-        <label class="radio-sub" style="margin-left:0">
-          <input type="checkbox" id="pap-p-rec" disabled>
-          <div style="flex:1"><span class="radio-label" data-i18n="pap_p_rec_label"></span></div>
-        </label>
-        <label class="radio-sub" style="margin-left:0">
-          <input type="checkbox" id="pap-p-cg" disabled>
-          <div style="flex:1"><span class="radio-label" data-i18n="pap_p_cg_label"></span></div>
-        </label>
-        <!-- #3359: what turning it on would do with today's data (rendered by options.js _papRenderPreview). -->
-        <div id="pap-preview" class="pap-preview" style="display:none" aria-live="polite"></div>
-        <div class="form-hint" data-i18n="pap_p_note"></div>
-      </div>
-      <div class="form-hint" id="pap-org-note" style="display:none" data-i18n="pap_personal_kept"></div>
+    <!-- #3369: 관리자 플랜 변경 요청·내 플랜 자동 최적화 are account settings, changed on the dashboard's 「내 설정」 only.
+         This card shows their current values (options.js _loadPlanSummary) and links there. -->
+    <div class="card" id="plan-settings-card">
+      <div class="card-title" data-i18n="plan_settings_title"></div>
+      <div class="form-hint" data-i18n="plan_settings_desc"></div>
+      <ul class="plan-summary" id="plan-summary" hidden></ul>
+      <a class="plan-settings-link" id="plan-settings-link" href="https://claudetuner.com/dashboard/settings/#plan-order-card" target="_blank" rel="noopener" data-i18n="plan_settings_open"></a>
     </div>
 
     <!-- 데이터 초기화 — danger zone, always last -->

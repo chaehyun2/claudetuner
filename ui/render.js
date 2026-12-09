@@ -9,6 +9,7 @@ import { state, _filteredHistory, isDetailHidden } from './state.js';
 import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderPeakBanner, _restoreGaugeHTML } from './prediction.js';
 import { renderResetPassChip } from './reset-pass-ui.js';
 import { _shouldSuppressRec, _renderRecommendation, maybeShowDashNudge } from './recommend.js';
+import { maybeShowPapNudge } from './pap-nudge.js';
 import { _providerOrgLabel, renderAdditionalLimits } from './org-selector.js';
 import { _authedFetch } from './auth.js';
 import { getUpgradeBlock } from '../bg/upgrade-gate.js';
@@ -198,6 +199,9 @@ export function _updateUICore(status) {
     const footerEmail = state.independentEmail || provEmail || '';
     const userInfoEl = document.getElementById('user-info');
     if (userInfoEl) _setFooterText(userInfoEl, footerEmail, 'v' + chrome.runtime.getManifest().version);
+    // #3376: ChatGPT-only installs are personal auto-optimization targets too (ChatGPT Pro 5x/20x). This branch
+    // returns before the Claude path's banner call, so judge it here (no dashboard nudge on this path, as before).
+    if (provOrg) maybeShowPapNudge().catch(() => {});
     return;
   }
 
@@ -335,7 +339,8 @@ export function _updateUICore(status) {
   if (state.onboardOrgName) { state.onboardOrgName = null; chrome.storage.local.remove('onboardOrgName'); }
   // async now (it consults isServerSyncStalled); nothing awaits it, so catch here or a storage
   // hiccup becomes an unhandled rejection with the evaluation already claimed.
-  maybeShowDashNudge().catch(() => {});
+  // #3370: the personal auto-optimization banner goes first; the dashboard nudge only when it is not shown.
+  maybeShowPapNudge().then((shown) => (shown ? null : maybeShowDashNudge())).catch(() => {});
 
   // Claude recovered — reset the dismissed-notice flag so a future disconnection
   // surfaces the notice again.

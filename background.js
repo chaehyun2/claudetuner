@@ -1016,6 +1016,18 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     return true;
   }
 
+  // Dashboard settings switcher's 「이 브라우저」 (#3369, site/shared/settings-switch.js): open this options page.
+  // Same origin rule as OPEN_PERMISSION_PAGE. openOptionsPage focuses an open options tab instead of adding one.
+  if (message && message.type === 'OPEN_OPTIONS_PAGE') {
+    if (!isProdSiteSenderOrDevBuild(sender)) {
+      sendResponse({ ok: false, error: 'origin_not_allowed' });
+      return false;
+    }
+    chrome.runtime.openOptionsPage()
+      .then(() => sendResponse({ ok: true }), (e) => sendResponse({ ok: false, error: e && e.message }));
+    return true;
+  }
+
   // What's-new page's "don't open this on updates" (#2427). Same origin rule as
   // OPEN_PERMISSION_PAGE: a PR preview must not be able to switch the page off for store users.
   if (message && message.type === 'whats_new_optout') {

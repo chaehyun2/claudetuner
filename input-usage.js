@@ -256,13 +256,16 @@
   `;
 
   // ── Composer detection ──
+  const COMPOSER_EDITOR_SELECTOR = 'div[contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"]';
   // Find the inner content area (flex-col with gap) inside the visual input box.
   // This is where the editor and toolbar live — inserting here places the strip
   // right below the toolbar row, inside the visual box.
   function findComposerWrapper() {
-    const editor = document.querySelector(
-      'div[contenteditable="true"][role="textbox"], div.ProseMirror[contenteditable="true"]'
-    );
+    // The first RENDERED editor, not merely the first in the DOM: on the Code surface a hidden
+    // composer can precede the live one, and mounting into it left the strip 0×0 and invisible
+    // (#3185). A hidden-only page answers null and the 800ms ensureMounted tick retries later.
+    const editor = Array.from(document.querySelectorAll(COMPOSER_EDITOR_SELECTOR))
+      .find((el) => !el.getClientRects || el.getClientRects().length > 0);
     if (!editor) return null;
 
     // Find the inner content area (flex-col with gap-*)
@@ -364,25 +367,41 @@
   // Never stop retrying — React may remove our host at any time during
   // reconciliation, and the MutationObserver alone isn't reliable enough
   // on initial page load when React is still hydrating.
-  // claude.ai's Code surface (claude.ai/code/*) already shows usage in the left sidebar, and its
-  // composer is a different subtree where findComposerWrapper lands on a hidden wrapper — the strip
-  // then mounts 0×0 and invisible (#3185). Keep the strip off that surface entirely; the per-message
-  // cross-check rows (syncMessageButtons) are unaffected and stay.
+  // claude.ai's Code surface (claude.ai/code/*): the strip shows usage ONLY there — gauges, the
+  // prediction and the reset countdown that Code's own usage ring lacks (it shows the current % and
+  // the reset time on hover). The prompt chip and the cross-check button are kept off: they do not
+  // fit a coding-agent composer (2026-12-09 user decision, reverting #3185's full hide). The
+  // per-message cross-check rows (syncMessageButtons) are unaffected.
   function isCodeSurface() {
     return /^\/code(\/|$)/.test(location.pathname);
   }
 
+  let _lastCodeSurface = null;
   function ensureMounted() {
     if (!_enabled) return;
 
     const existing = document.getElementById(HOST_ID);
-    // SPA navigation chat → code: tear down a strip we mounted on the chat surface, then stay off.
-    if (isCodeSurface()) {
-      if (existing) existing.remove();
+    // SPA navigation between chat and code can keep our host alive; re-render once on the switch so
+    // the chip and the cross-check button follow the surface now, not at the next 30s tick.
+    const code = isCodeSurface();
+    const switched = _lastCodeSurface !== null && code !== _lastCodeSurface;
+    _lastCodeSurface = code;
+    if (existing && document.body.contains(existing)) {
+      // Only the newest instance re-renders or moves a live host: a superseded one (re-injection
+      // after an update) rebuilds the strip markup but may not re-attach the chip/button (_cmpGen
+      // gate), so its render would wipe them on the chat surface (Codex R1-B1).
+      const current = _cmpGen === globalThis.__ctCmpInputGen;
+      // Chat → code SPA navigation keeps the chat composer in the DOM but hidden, with our host still
+      // inside it: 0×0 while the visible code composer has none (#3185, reproduced 2026-12-09). Move
+      // to the rendered composer. findComposerWrapper only answers a RENDERED one, so a page with no
+      // visible composer leaves the host where it is — no remount churn on the 800ms tick.
+      if (current && existing.getClientRects().length === 0) {
+        const wrapper = findComposerWrapper();
+        if (wrapper && !wrapper.contains(existing)) { existing.remove(); mountWidget(); return; }
+      }
+      if (switched && current) renderStrip();
       return;
     }
-
-    if (existing && document.body.contains(existing)) return;
     if (existing) existing.remove();
 
     mountWidget();
@@ -546,7 +565,7 @@
 
   /** Plain text of the claude.ai composer (ProseMirror contenteditable); '' when empty/absent. */
   function readComposerText() {
-    const editor = document.querySelector('div.ProseMirror[contenteditable="true"], div[contenteditable="true"][role="textbox"]');
+    const editor = document.querySelector(COMPOSER_EDITOR_SELECTOR);
     if (!editor) return '';
     return String(editor.innerText || editor.textContent || '').trim();
   }
@@ -556,7 +575,7 @@
     // neither add nor remove the button — the newest instance owns it (Codex 2R #26).
     if (_cmpGen !== globalThis.__ctCmpInputGen) return;
     const existing = strip.querySelector('.' + CMP_BTN_CLASS);
-    if (!cmpAllowed()) { if (existing) existing.remove(); return; }
+    if (!cmpAllowed() || isCodeSurface()) { if (existing) existing.remove(); return; }
     if (existing) return;
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -620,7 +639,7 @@
   const PROMPT_BTN_CLASS = 'ct-prompt-btn';
   const _picker = globalThis.__ctPromptPicker ? globalThis.__ctPromptPicker.create({
     document, chrome, site: CMP_PROVIDER,
-    getEditor: () => document.querySelector('div.ProseMirror[contenteditable="true"], div[contenteditable="true"][role="textbox"]'),
+    getEditor: () => document.querySelector(COMPOSER_EDITOR_SELECTOR),
     // The whole input box (editor + toolbar + our strip): the popover opens above it, never over the text.
     anchor: () => findComposerWrapper() || document.getElementById(HOST_ID),
     lang: () => _lang,
@@ -632,7 +651,7 @@
   function mountPromptButton(strip) {
     if (_cmpGen !== globalThis.__ctCmpInputGen) return;
     const chip = strip.querySelector('.' + PROMPT_BTN_CLASS);
-    if (_picker && !_picker.enabled()) { if (chip) chip.remove(); return; }   // renderStrip re-fits after this
+    if (isCodeSurface() || (_picker && !_picker.enabled())) { if (chip) chip.remove(); return; }   // renderStrip re-fits after this
     if (!_picker || chip) return;
     const right = strip.querySelector('.ct-right') || strip;
     right.insertBefore(_picker.button(PROMPT_BTN_CLASS), right.firstChild);

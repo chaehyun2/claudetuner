@@ -191,6 +191,14 @@
     <button class="runner-pause" id="runner-pause" style="display:none"></button>
   </div>
 
+  <!-- #3370: personal auto plan optimization banner — only when the server preview would downgrade a service the user
+       has not turned it on for (ui/pap-nudge.js). Above the view tabs so it shows in the overview and the detail view. -->
+  <div id="pap-nudge" class="dash-nudge hidden">
+    <span class="pap-nudge-text"><strong id="pap-nudge-title" class="pap-nudge-title"></strong><span id="pap-nudge-desc" class="pap-nudge-desc"></span></span>
+    <button id="pap-nudge-on" type="button" class="btn-primary pap-nudge-on" data-i18n="pap_nudge_on"></button>
+    <button id="pap-nudge-close" type="button" class="dash-nudge-close" data-i18n-title="dash_nudge_dismiss" title="Dismiss" aria-label="Dismiss">&times;</button>
+  </div>
+
   <!-- Top tab switcher between Overview ("모아 보기") and detail ("자세히").
        Always visible for multi-org/multi-provider users (shown via popup.js). It sits ABOVE
        #overview-section so it stays in the same spot in both views (#1719 ①) — below it, the
