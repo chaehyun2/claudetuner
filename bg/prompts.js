@@ -93,6 +93,118 @@ export function prefsOp(message) {
   return run;
 }
 
+/**
+ * 「새로 올라온 것」 알림 (#3305): the newest 추천 prompt / 팀 스킬 this browser has already been told about, and when
+ * the last bubble was shown (any source). 🔴 **One writer, serialized — the same rule as introOp and prefsOp above**:
+ * two tabs asking at once must not both get a yes, and storage has no compare-and-set (#3266 R1-B1).
+ * The 추천 list's dates are cached HERE, not in the page: the bubble has to know what is new before the picker is
+ * ever opened, and asking from every page we run in would be one more request per tab.
+ */
+const NEWS_SEEN_KEY = 'promptNewsSeen';     // { store, skills } — created_at (ms) of the newest item already announced
+const NEWS_AT_KEY = 'promptNewsAt';         // when the last bubble was claimed, whichever source it was for
+const NEWS_STORE_KEY = 'promptNewsStore';   // { at, lang, created: [ms] } — the 추천 dates, re-asked at most every TTL
+/**
+ * { source, max, at, token } — a claim in flight. 🔴 **Nothing is spent until the bubble is really on screen**
+ * (R1-B1): a claim only takes this lease, `news_shown` writes the mark and the cooldown, and a tab that dies in
+ * between leaves a lease that expires on its own. A rollback kept in memory could not survive a worker restart.
+ * 🔴 The `token` says WHOSE lease it is (R2-B2): a late release or show from a tab whose lease already expired
+ * must not clear — or spend — the lease another tab holds now.
+ */
+const NEWS_LEASE_KEY = 'promptNewsLease';
+const NEWS_LEASE_MS = 60 * 1000;
+const NEWS_SOURCES = ['store', 'skills'];
+const NEWS_MIN = 3;                         // fewer new items than this is not worth interrupting anyone for
+const NEWS_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
+const NEWS_STORE_TTL_MS = 12 * 60 * 60 * 1000;
+/** No mark yet (a new browser): only items from this window count, so a first visit never says 「160 new」. */
+const NEWS_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+/**
+ * { store, skills } — the oldest item each source still counts, FIXED the first time that source is read and moved
+ * only by `news_shown`. 🔴 It cannot be 「now minus the window」 computed afresh each time (R1-B1): the two sources
+ * share one cooldown, so a batch that loses to the other one waits, and a sliding floor would let it age out of the
+ * window and vanish unannounced. Anchored, the loser is simply announced on the next turn with everything since.
+ */
+const NEWS_FLOOR_KEY = 'promptNewsFloor';
+let newsChain = Promise.resolve();
+
+const newsTs = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? t : 0; };
+
+/** The 추천 dates: the cached copy while it is young enough and in the same language, else one fetch. */
+async function storeNews(cached, lang, floorMs, now) {
+  const want = STORE_LANGS.includes(lang) ? lang : 'en';
+  let facts = cached && typeof cached === 'object' && cached.lang === want && Array.isArray(cached.created)
+    && Number(cached.at) > now - NEWS_STORE_TTL_MS ? cached : null;
+  if (!facts) {
+    const r = await callOp({ op: 'store', lang: want });
+    if (!r.ok || !Array.isArray(r.data?.prompts)) return null;   // signed out, offline, an error: no bubble this time
+    const created = r.data.prompts.map((p) => newsTs(p && p.created_at)).filter((t) => t > 0);
+    facts = { at: now, lang: want, created };
+    await chrome.storage.local.set({ [NEWS_STORE_KEY]: facts });
+  }
+  return { lang: want, max: facts.created.reduce((a, b) => (b > a ? b : a), 0), n: facts.created.filter((t) => t > floorMs).length };
+}
+
+export function newsOp(message) {
+  const run = newsChain.then(async () => {
+    const got = await chrome.storage.local.get([NEWS_SEEN_KEY, NEWS_AT_KEY, NEWS_STORE_KEY, NEWS_LEASE_KEY, NEWS_FLOOR_KEY]);
+    const raw = got[NEWS_SEEN_KEY];
+    const seen = {};
+    for (const s of NEWS_SOURCES) seen[s] = Number(raw && raw[s]) || 0;
+    const at = Number(got[NEWS_AT_KEY]) || 0;
+    const now = Date.now();
+    const cooldownOk = now - at >= NEWS_COOLDOWN_MS;
+    if (message.op === 'news') {
+      // The anchor per source: the mark once something has been announced, else the floor stored on the first read
+      // (written here, once, so that nothing counted now can slip out of the window while it waits — R1-B1).
+      const stored = got[NEWS_FLOOR_KEY];
+      const floor = {}, added = {};
+      for (const s of NEWS_SOURCES) {
+        const anchor = Number(stored && stored[s]) || 0;
+        if (!anchor) added[s] = now - NEWS_WINDOW_MS;
+        floor[s] = seen[s] || anchor || added[s];
+      }
+      if (Object.keys(added).length) {
+        await chrome.storage.local.set({ [NEWS_FLOOR_KEY]: { ...(stored && typeof stored === 'object' ? stored : {}), ...added } });
+      }
+      // `floor` goes to the page because the 팀 스킬 count is taken there (the list lives in the picker) and must
+      // use the same anchor this writer keeps.
+      return { ok: true, seen, min: NEWS_MIN, cooldownOk, floor, leaseMs: NEWS_LEASE_MS,
+        store: await storeNews(got[NEWS_STORE_KEY], message.lang, floor.store, now) };
+    }
+    const source = NEWS_SOURCES.includes(message.source) ? message.source : null;
+    if (!source) return { ok: false };
+    const lease = got[NEWS_LEASE_KEY];
+    const held = lease && typeof lease === 'object' && Number(lease.at) > now - NEWS_LEASE_MS ? lease : null;
+    // Ours only: same source AND same token. Without the token a tab whose lease timed out would speak for the
+    // tab that holds one now (R2-B2).
+    const mine = held && held.source === source && held.token && held.token === message.token ? held : null;
+    const max = Number(message.max) || 0;
+    if (message.op === 'news_release') {
+      // Nothing was spent, so there is nothing to roll back: the lease simply goes, and only if it is ours.
+      if (mine) await chrome.storage.local.remove(NEWS_LEASE_KEY);
+      return { ok: true };
+    }
+    if (message.op === 'news_shown') {
+      // The bubble IS on screen: now the batch is spent — but only on the lease we were granted, and never
+      // backwards (a newer mark from another tab stands).
+      if (!mine) return { ok: false };
+      if (max > seen[source]) await chrome.storage.local.set({ [NEWS_SEEN_KEY]: { ...seen, [source]: max }, [NEWS_AT_KEY]: now });
+      await chrome.storage.local.remove(NEWS_LEASE_KEY);
+      return { ok: true };
+    }
+    if (message.op !== 'news_claim') return { ok: false };
+    const n = Number(message.n) || 0;
+    // Everything the bubble needs to be true is decided here, in one place: enough new items, something newer
+    // than the mark, the cooldown past, and no other tab already on its way to showing one.
+    if (!max || n < NEWS_MIN || max <= seen[source] || !cooldownOk || held) return { ok: false };
+    const token = `${now}-${Math.random().toString(36).slice(2, 10)}`;
+    await chrome.storage.local.set({ [NEWS_LEASE_KEY]: { source, max, at: now, token } });
+    return { ok: true, token, leaseMs: NEWS_LEASE_MS };
+  });
+  newsChain = run.catch(() => {});
+  return run;
+}
+
 /** GA events the picker may ask us to send, with the only params each may carry. */
 const TRACK_EVENTS = {
   prompt_picker_open: ['site', 'src'],
@@ -104,6 +216,7 @@ const TRACK_EVENTS = {
   skills_entry: ['site', 'src'],   // 「팀 스킬」 entries: src = banner_shown · banner_browse · banner_share · banner_close · picker · picker_empty
   skill_add_picker: ['site', 'result'],   // #2905 the picker's 「스킬」 row: added · already · pick_org · exists · <reason>
   skills_nudge: ['site', 'action'],       // #2905 the one-time 「팀 스킬」 bubble: shown · clicked · closed · timeout · typed · opened
+  prompt_news: ['site', 'source', 'action'],   // #3305 「새로 올라온 것」 bubble: source = store · skills
 };
 
 /** op → [method, path, needsId, sendsBody]. */
@@ -338,6 +451,10 @@ export function registerPromptsHandler(deps = {}) {
     }
     if (message.op === 'intro_claim' || message.op === 'intro_release') {
       introOp(message).then(sendResponse, () => sendResponse({ ok: false }));
+      return true;
+    }
+    if (message.op === 'news' || message.op === 'news_claim' || message.op === 'news_shown' || message.op === 'news_release') {
+      newsOp(message).then(sendResponse, () => sendResponse({ ok: false }));
       return true;
     }
     if (message.op === 'prefs' || message.op === 'prefs_sort' || message.op === 'prefs_use') {

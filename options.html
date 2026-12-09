@@ -141,6 +141,10 @@
     .status-table td { padding: 6px 0; border-top: 1px solid var(--bg-hover); font-weight: 600; color: var(--text-primary); }
     .status-table td:first-child { color: var(--text-secondary); font-weight: 400; }
     .status-table th:last-child, .status-table td:last-child { text-align: right; }
+    .app-qr { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+    .app-qr img { flex: none; border-radius: 4px; background: #fff; }
+    .app-qr p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-primary); }
+    .app-qr p.app-qr-hint { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
     .dash-link { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--bg-hover); text-decoration: none; color: var(--accent); font-size: 13px; font-weight: 600; }
 
     /* 배지 미리보기 */
@@ -241,6 +245,14 @@
         <span data-i18n="btn_android_app_link"></span>
         <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
       </a>
+      <!-- #3317 QR for the same Play URL (static asset, regenerate with scripts/gen-android-qr.py). -->
+      <div class="app-qr">
+        <img src="icons/android-app-qr.svg" width="96" height="96" alt="Google Play QR">
+        <div>
+          <p data-i18n="app_promo_benefit"></p>
+          <p class="app-qr-hint" data-i18n="app_promo_scan"></p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -696,6 +708,20 @@
         <input type="checkbox" id="pap-waitlist" disabled>
         <div style="flex:1"><span class="radio-label" data-i18n="pap_waitlist_label"></span><div class="radio-desc" data-i18n="pap_waitlist_desc"></div></div>
       </label>
+      <!-- #3281 §10.10: the personal path, live — the member turns it on for their own subscription. -->
+      <div id="pap-personal" style="display:none">
+        <div class="form-hint" data-i18n="pap_personal_desc"></div>
+        <label class="radio-sub" style="margin-left:0">
+          <input type="checkbox" id="pap-p-rec" disabled>
+          <div style="flex:1"><span class="radio-label" data-i18n="pap_p_rec_label"></span></div>
+        </label>
+        <label class="radio-sub" style="margin-left:0">
+          <input type="checkbox" id="pap-p-cg" disabled>
+          <div style="flex:1"><span class="radio-label" data-i18n="pap_p_cg_label"></span></div>
+        </label>
+        <div class="form-hint" data-i18n="pap_p_note"></div>
+      </div>
+      <div class="form-hint" id="pap-org-note" style="display:none" data-i18n="pap_personal_kept"></div>
     </div>
 
     <!-- 데이터 초기화 — danger zone, always last -->

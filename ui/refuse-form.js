@@ -16,6 +16,7 @@ const el = (tag, cls, text) => {
  * Build the form. `opts`:
  *   reasons   — reason codes to offer (labels: t('pa_fb_' + code))
  *   withPause — show the 7/14-day pause choice (auto orders only)
+ *   personal  — a personal auto order (#3281): no admin reads the note, and the switch is the personal card
  *   hint      — optional line under the title (e.g. "an applied upgrade is not undone")
  *   submitText
  *   onSubmit({ reason, note, pauseDays }) → Promise<string | null>  (an error message to show, or null = done)
@@ -40,7 +41,7 @@ export function buildRefuseForm(t, opts) {
   root.appendChild(list);
 
   const longHint = el('div', 'rf-long hidden');
-  longHint.appendChild(el('span', null, t('pa_refuse_long_hint') + ' '));
+  longHint.appendChild(el('span', null, t(opts.personal ? 'pa_refuse_long_hint_personal' : 'pa_refuse_long_hint') + ' '));
   const settings = el('a', null, t('pa_refuse_open_settings'));
   settings.href = '#';
   settings.onclick = (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); };
@@ -51,7 +52,7 @@ export function buildRefuseForm(t, opts) {
   note.className = 'rf-note';
   note.maxLength = PA_NOTE_MAX;
   note.rows = 2;
-  note.placeholder = t('pa_refuse_note_ph');
+  note.placeholder = t(opts.personal ? 'pa_refuse_note_ph_personal' : 'pa_refuse_note_ph');
   root.appendChild(note);
 
   let pause = null;

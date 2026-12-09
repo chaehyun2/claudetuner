@@ -77,6 +77,8 @@
       store_empty: '아직 추천 프롬프트가 없어요.', no_match: '검색 결과가 없어요.',
       mine_empty_short: '아직 저장한 프롬프트가 없어요 · 보낸 메시지 아래 책갈피로 저장', fill_head: '인기 프롬프트',
       intro_title: '새 기능 · 프롬프트', intro_body: '자주 쓰는 프롬프트를 저장해 두면 Claude·ChatGPT·Gemini 어디서든 바로 꺼내 쓸 수 있어요.',
+      news_title: '새 프롬프트 {n}개', news_body: '추천에 새 프롬프트가 올라왔어요. 눌러서 최신순으로 바로 보세요.',
+      news_skills_title: '새 팀 스킬 {n}개', news_skills_body: '팀에 새 스킬이 올라왔어요. 눌러서 바로 확인해 보세요.',
       hint_keys: '↑↓ 이동 · Enter 넣기', del: '삭제', deleted: '삭제했어요', undo: '되돌리기', delete_failed: '삭제하지 못했어요', users_short: '{n}명',
       login_text: 'Claude Tuner에 로그인하면 프롬프트를 저장하고 Claude·ChatGPT·Gemini 어디서든 꺼내 쓸 수 있어요.',
       login_btn: '로그인하기', inactive: '이 계정은 삭제 처리됐어요. 대시보드에 다시 로그인하면 복구돼요.',
@@ -115,6 +117,8 @@
       store_empty: 'No recommended prompts yet.', no_match: 'No matches.',
       mine_empty_short: 'No saved prompts yet · save one with the bookmark under a sent message', fill_head: 'Popular prompts',
       intro_title: 'New · Prompts', intro_body: 'Save the prompts you use often and drop them into Claude, ChatGPT or Gemini.',
+      news_title: '{n} new prompts', news_body: 'New prompts just landed in Recommended. Tap to see the newest first.',
+      news_skills_title: '{n} new team skills', news_skills_body: 'Your team just added new skills. Tap to take a look.',
       hint_keys: '↑↓ move · Enter insert', del: 'Delete', deleted: 'Deleted', undo: 'Undo', delete_failed: 'Could not delete', users_short: '{n} users',
       login_text: 'Sign in to Claude Tuner to save prompts and use them in Claude, ChatGPT and Gemini.',
       login_btn: 'Sign in', inactive: 'This account was deleted. Sign in to the dashboard again to restore it.',
@@ -332,6 +336,9 @@
     let autoSkillsTab = false;   // the open put 「팀 스킬」 first on its own (not the member's choice) — see adoptMine
     const sortChosen = new Set();   // tabs the member has picked a sort on: the first storage read must not undo it (R1-B2)
     let sortSel = null;             // the sort <select> of the head drawn now (hidden, never dropped — R1-B3)
+    // #3305: the 「새로 올라온 것」 bubble opens a tab in 최신순 for THAT visit only — { tab, sort }. The member's own
+    // choice is never overwritten by it: nothing here is ever written to the background's prefs.
+    let sortOnce = null;
     // The empty case stands on the list answer's own `orgs` (the teams I read skills in, batch R1-B2) — never on the
     // background's 30-minute membership cache, which can outlive leaving the last team. An older worker sends none: no tab.
     const teamIds = () => (Array.isArray(state.skillsOrgs) ? state.skillsOrgs : []);
@@ -426,6 +433,7 @@
       if (state.tab === 'skills' && !skillsTabOn()) state.tab = 'mine';
       render();
       maybeNudge();
+      if (news) maybeNews();   // #3305: the 팀 스킬 batch is counted from THIS list, which can answer after the news op
     }
 
     let loadingTeam = false;
@@ -729,7 +737,7 @@
 
     // ── sorting ────────────────────────────────────────────────────────────────────────────────
     const ts = (v) => { const n = Date.parse(v || ''); return Number.isFinite(n) ? n : 0; };
-    const sortKey = () => (SORT_KEYS[state.tab] ? state.sort[state.tab] : '');
+    const sortKey = () => (SORT_KEYS[state.tab] ? (sortOnce && sortOnce.tab === state.tab ? sortOnce.sort : state.sort[state.tab]) : '');
     const usedAt = (p) => (p && p.id && state.uses[p.id]) || 0;
     const isNewRow = (p) => ts(p && p.created_at) > Date.now() - NEW_DAYS * 24 * 60 * 60 * 1000;
 
@@ -1255,6 +1263,7 @@
         sel.addEventListener('change', () => {
           if (!sortKeys.includes(sel.value)) return;
           autoSkillsTab = false;                 // sorting = working in this tab (R1-B2)
+          sortOnce = null;                       // #3305: their own pick replaces the bubble's one-visit order
           const tab = state.tab;
           sortChosen.add(tab);                   // a late first read must not undo this (R1-B2)
           state.sort[tab] = sel.value;
@@ -1283,7 +1292,14 @@
         const b = el('button', cls + (on ? ' on' : ''), label);
         b.type = 'button';
         b.addEventListener('mousedown', (e) => e.preventDefault());   // keep the search box focused
-        b.addEventListener('click', () => { autoSkillsTab = false; pick(); state.active = 0; render(); });   // a chip = the member's choice
+        b.addEventListener('click', () => {
+          autoSkillsTab = false;
+          const was = state.tab;
+          pick();
+          if (state.tab !== was) sortOnce = null;   // #3305: leaving the tab the bubble opened ends its one-visit order
+          state.active = 0;
+          render();
+        });   // a chip = the member's choice
         chips.appendChild(b);
         return b;
       };
@@ -1448,6 +1464,7 @@
 
     function close() {
       state.newId = null; state.saveNote = null; state.sharingId = null;
+      sortOnce = null;                           // #3305: the bubble's order lasts for the visit it opened, no longer
       dropDeleted();
       const pp = shadow && shadow.querySelector('.pp');
       if (pp) pp.remove();
@@ -1558,6 +1575,120 @@
       });
     }
 
+    // ── 새로 올라온 것 (#3305) ────────────────────────────────────────────────────────────────
+    // A batch of new 추천 prompts gets ONE bubble — the same ring and bubble as the two above. It is the only way
+    // the prompt library reaches someone who never opens the picker (2026-12-09 user ask; GA 2026-12-08: of 928
+    // yearly users 57 had saved a prompt). What counts as new, how many are enough and how long since the last
+    // bubble are all decided in the background (bg/prompts.js newsOp) — one writer, one copy of the rule. Here we
+    // re-check only what the background cannot see: the chip on screen, a bubble already up, the picker open.
+    let news = null;                  // the background's answer: { seen, min, cooldownOk, store: { max, n } }
+    let newsAsked = false;
+    let newsPhase = 'idle', newsTries = 0, newsTimer = null;
+
+    function loadNews() {
+      send({ op: 'news', lang: storeLang() }).then((r) => {
+        if (destroyed || !r || !r.ok) return;
+        news = r;
+        maybeNews();
+      });
+    }
+
+    /**
+     * The 추천 batch to announce, or null: enough rows, newer than the mark this browser has — and counted in the
+     * language shown NOW (R1-B2: 「5 new」 taken in Korean must never open the English list).
+     */
+    function storeNews() {
+      const st = news.store;
+      if (!st || st.lang !== storeLang()) return null;
+      return st.n >= news.min && st.max > (Number(news.seen && news.seen.store) || 0)
+        ? { source: 'store', max: st.max, n: st.n, lang: st.lang } : null;
+    }
+
+    /**
+     * The 팀 스킬 batch (#3305) — counted HERE and not in the background, because the list this account reads lives
+     * in this instance (the background's news op only ever fetches the 추천 dates). The rule stays the background's
+     * all the same: it owns the floor (`news.floor.skills`, anchored there and never recomputed from the clock —
+     * R1-B1), `max`/`n` go back with the claim, and it alone decides the cooldown, the mark and the lease.
+     * `created_at` is when the skill was FIRST registered — an edit must never re-announce an old skill. An older
+     * worker sends none, which is counted as 「not new」: a silent bubble beats announcing the whole list.
+     */
+    function skillsNews() {
+      const floor = Number(news.floor && news.floor.skills) || 0;
+      if (site !== 'claude' || !floor || !Array.isArray(state.skills) || !state.skills.length) return null;
+      let max = 0, n = 0;
+      for (const sk of state.skills) {
+        const ts = Date.parse(sk && sk.created_at);
+        if (!Number.isFinite(ts) || ts <= floor) continue;
+        n += 1;
+        if (ts > max) max = ts;
+      }
+      return n >= news.min ? { source: 'skills', max, n } : null;
+    }
+
+    /**
+     * The one batch to announce, or null. Team skills win over 추천: a colleague's skill is rarer and closer to this
+     * account than a curated row, and the cooldown is shared — whichever is picked here is the only bubble either
+     * source gets for the next two weeks.
+     */
+    function newsBatch() {
+      if (!news || !news.cooldownOk || !enabledOpt || destroyed) return null;
+      return skillsNews() || storeNews();
+    }
+
+    function maybeNews() {
+      if (newsPhase !== 'idle' || !newsBatch()) return;
+      newsPhase = 'waiting';
+      newsTimer = setTimeout(newsWait, INTRO_DELAY_MS);
+    }
+
+    function newsWait() {
+      newsTimer = null;
+      if (destroyed) { newsPhase = 'done'; return; }
+      if (!newsBatch()) { newsPhase = 'idle'; newsTries = 0; return; }
+      // After the chip's own intro and never over another bubble: introPhase is 'showing' for whichever one is up.
+      if (!enabledKnown || introPhase !== 'done' || nudgePhase === 'waiting' || !chipOnScreen() || isOpen()) {
+        if (++newsTries < INTRO_WAIT_TRIES) newsTimer = setTimeout(newsWait, INTRO_DELAY_MS);
+        else { newsPhase = 'idle'; newsTries = 0; }
+        return;
+      }
+      const batch = newsBatch();
+      const sentAt = Date.now();
+      send({ op: 'news_claim', source: batch.source, max: batch.max, n: batch.n }).then((r) => {
+        if (!r || !r.ok) { newsPhase = 'done'; return; }   // another tab took this batch, or the background says no
+        const token = r.token;
+        const back = () => { send({ op: 'news_release', source: batch.source, token }); };
+        if (destroyed) { back(); return; }
+        // The lease we were granted may be gone by the time the yes gets here — a tab frozen or asleep through
+        // its whole life. Another tab may have shown this batch meanwhile, so the yes says nothing any more
+        // (R2-B1): hand it back and look again, which re-reads the mark and the cooldown.
+        const stale = Date.now() - sentAt >= (Number(news && news.leaseMs) || 60000);
+        // And it must still be the SAME batch: a language switch, another source winning or a list that answered
+        // again during the round trip leaves a candidate with other numbers, which must never be announced with
+        // the ones we claimed (R1-B2) — `n` included, since that is the number the bubble says (unit B R1-B2).
+        const nowBatch = newsBatch();
+        if (stale || !nowBatch || nowBatch.source !== batch.source || nowBatch.max !== batch.max
+          || nowBatch.n !== batch.n || nowBatch.lang !== batch.lang
+          || introPhase !== 'done' || !chipOnScreen() || isOpen()) {
+          // Hidden, opened, stale or interrupted during the round trip: give the batch back, never spent unseen.
+          back(); newsPhase = 'waiting'; newsTimer = setTimeout(newsWait, INTRO_DELAY_MS); return;
+        }
+        newsPhase = 'done';
+        const skills = batch.source === 'skills';
+        showIntro({ title: t(skills ? 'news_skills_title' : 'news_title', { n: batch.n }), body: t(skills ? 'news_skills_body' : 'news_body'),
+          by: false, event: 'prompt_news', params: { source: batch.source },
+          // 팀 스킬 needs no sort: the list already comes newest-updated first, so a just-registered skill is at the top.
+          onClick: () => {
+            state.category = '';
+            if (skills) state.tab = 'skills';
+            else { state.tab = 'store'; sortOnce = { tab: 'store', sort: 'new' }; }
+            open('news');
+          } });
+        // Shown — only now does the batch count as spent (the claim held a lease, nothing more: R1-B1), and
+        // only on our own lease (R2-B2).
+        send({ op: 'news_shown', source: batch.source, max: batch.max, token });
+      });
+    }
+
     // 「Once per site」 across tabs and windows is decided in ONE place: the background (bg/prompts.js intro_claim)
     // checks-and-marks per site in a serialized queue, so of two tabs asking at once exactly one gets yes — per-tab
     // storage reads and writes kept leaving gaps (Codex R1-B1, R2-B1/B2). Asked only while the chip is on screen.
@@ -1595,7 +1726,7 @@
       introTrack = setInterval(placeIntro, INTRO_TRACK_MS);
       bindIntroEditor();
       introTimer = setTimeout(() => endIntro('timeout'), INTRO_SHOW_MS);
-      track(introCfg.event, { action: 'shown' });
+      track(introCfg.event, { ...(introCfg.params || {}), action: 'shown' });
     }
 
     /** Ring on the chip, bubble above it (below when there is no room), its arrow pointing at the chip. */
@@ -1634,7 +1765,7 @@
       if (introRing) introRing.remove();
       if (introBubble) introBubble.remove();
       introRing = introBubble = null;
-      if (!destroyed) track(introCfg ? introCfg.event : 'prompt_intro', { action });
+      if (!destroyed) track(introCfg ? introCfg.event : 'prompt_intro', { ...((introCfg && introCfg.params) || {}), action });
       introCfg = null;
     }
 
@@ -1649,6 +1780,7 @@
       b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); endIntro('clicked'); if (isOpen()) close(); else open('button'); });
       lastChip = b;
       maybeIntro();
+      if (!newsAsked) { newsAsked = true; loadNews(); } else if (news) maybeNews();
       return b;
     }
 
@@ -1723,6 +1855,13 @@
     function onStorageChanged(changes, area) {
       if (!destroyed && area === 'sync' && changes.promptButtonEnabled) { enabledChangeSeen = true; enabledKnown = true; setEnabled(changes.promptButtonEnabled.newValue !== false); }
       if (!destroyed && area === 'sync' && changes.lang && isOpen()) setTimeout(() => { if (!destroyed && isOpen()) { load(); render(); } }, 0);
+      // #3305 R1-B2: the counts were taken in the old language — drop them and ask again, open or not.
+      if (!destroyed && area === 'sync' && changes.lang) {
+        news = null;
+        clearTimeout(newsTimer); newsTimer = null;
+        newsPhase = 'idle'; newsTries = 0;
+        setTimeout(() => { if (!destroyed && newsAsked) loadNews(); }, 0);
+      }
     }
     try { chrome.storage.onChanged.addListener(onStorageChanged); } catch { /* context dead */ }
 
@@ -1751,6 +1890,7 @@
       tail = null;
       endIntro('destroyed');
       clearTimeout(introTimer);
+      clearTimeout(newsTimer);
       close();
       try { chrome.runtime.onMessage.removeListener(onRuntimeMessage); } catch { /* context dead */ }
       try { chrome.storage.onChanged.removeListener(onStorageChanged); } catch { /* context dead */ }

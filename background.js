@@ -22,7 +22,7 @@ import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, s
 import { fetchClaudeApi } from './bg/api.js';
 import { CWS_EXT_ID } from './ui/compare/constants.js';
 import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from './bg/grantable.js';
-import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip } from './bg/badge.js';
+import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip, setCseBadgeProgress, repaintCseBadge, isCseBadgeText } from './bg/badge.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-notice.js';
 import { REC_SEEN_KEY, REC_NOTICE_KEY, recNoticeKey } from './bg/rec-notice.js';
 import { clearUpgradeBlocked } from './bg/upgrade-gate.js';
@@ -33,7 +33,7 @@ import {
   acceptPlanOrder, reportPlanOrderResult, dismissRecommendationServer, muteRecommendationServer,
   setCollectAndSendRef,
 } from './bg/plan.js';
-import { PLAN_AUTO_NOTIF_PREFIX, findPlanAutoCard, planChangeUrl, cancelAutoDowngrade, reportAutoRevert, sendAutoRefusal, patchPlanAutoCard } from './bg/plan-auto.js';
+import { PLAN_AUTO_NOTIF_PREFIX, findPlanAutoCard, planChangeUrl, cardOrgId, cancelAutoDowngrade, reportAutoRevert, sendAutoRefusal, patchPlanAutoCard } from './bg/plan-auto.js';
 import { cancelAutoDowngradeChatgpt } from './bg/plan-auto-chatgpt.js';
 import { collectAndSend as _collectAndSend, getLastActiveOrgId, reportSyncPauseState } from './bg/collect.js';
 import { withCollectLock } from './bg/collect-lock.js';
@@ -1914,9 +1914,12 @@ const cseJobs = createCseJobs({
   authedFetch, getConfig, getExtToken, extTokenEmailRaw, getOrCreateInstallId,
   isEnabled: () => compareController.fetchCompareSlackFlag(),
   tabs: chrome.tabs, windows: chrome.windows, runtime: chrome.runtime, alarms: chrome.alarms,
+  onBusy: (p) => { setCseBadgeProgress(p); repaintCseBadge().catch(() => {}); },
 });
 // Every SW start, not only install/startup: an SW that died mid-job may have consumed the single-shot alarm (R1-B1).
 cseJobs.ensureScheduled();
+// A fresh SW has no job in flight: a progress badge still showing is a dead run's (R1-B2) — repaint from storage.
+Promise.resolve().then(() => chrome.action.getBadgeText({})).then((t) => (isCseBadgeText(t) ? repaintCseBadge() : null)).catch(() => {});
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === COMPARE_PORT_NAME) compareController.onConnect(port);
 });
@@ -2588,7 +2591,9 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
   if (notifId.startsWith(PLAN_AUTO_NOTIF_PREFIX)) {
     const orderId = Number(notifId.slice(PLAN_AUTO_NOTIF_PREFIX.length));
     const card = await findPlanAutoCard(orderId);
-    if (card && card.org_id != null) chrome.tabs.create({ url: planChangeUrl(card.org_id, orderId) });
+    // Deploy batch R1-B2: a personal order (org_id null + personal) opens its org-0 explanation page too.
+    const cardOrg = cardOrgId(card);
+    if (card && cardOrg != null) chrome.tabs.create({ url: planChangeUrl(cardOrg, orderId) });
     chrome.notifications.clear(notifId);
     return;
   }

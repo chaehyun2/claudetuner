@@ -172,6 +172,21 @@ let _optLoadedEmail = null;
 // A GET is in flight — a held-back radio choice retries the load only when none is (U3 R1-B3).
 let _adminOrderLoading = false;
 const PAP_ORG_STATUSES = ['live', 'org', 'none'];
+// #3281 §10.10: the personal boxes are on screen (personal mode live, no live org).
+let _papPersonal = false;
+const PAP_PERSONAL_BOX = { claude: 'pap-p-rec', chatgpt: 'pap-p-cg' };
+// #3281 Codex P4 redesign (R8/R9/R10-B1). Invariant: an ENABLED split box shows what the server confirmed after
+// the last write. `_papEpoch` moves before and after every split PATCH; a GET that started in another epoch is
+// dropped (and read once more) — so a slow re-read can never overwrite a save that landed after it began. A save
+// that did not land locks the box; only a current-epoch GET (_applyConsentSplit) enables it again.
+let _papEpoch = 0;
+// Codex P4 C2 R1 (R11-B1): a GET that both began and answered while a split PATCH was in flight sees no epoch
+// change yet predates the write — so an answer is also dropped while any PATCH is in flight, and the PATCH re-reads
+// when it settles.
+let _papPatchInFlight = 0;
+let _papRereadAfterPatch = false;
+/** The ack the personal API requires (worker settings.ts PERSONAL_ACK). */
+const PAP_PERSONAL_ACK = 'personal_v1';
 
 function _autoOptConsentChecked() {
   const cb = document.getElementById('auto-opt-consent');
@@ -212,12 +227,19 @@ function _loadAutoOptConsent(config) {
     // queued save runs, and reading it then would turn a revoke into a grant (U3 R1-B2).
     box?.addEventListener('change', () => _papSave(field, box.checked));
   });
+  // #3281 §10.4: the personal boxes write through the personal API only (the one writer of the personal stamp).
+  [['pap-p-rec', 'claude'], ['pap-p-cg', 'chatgpt']].forEach(([id, provider]) => {
+    const box = document.getElementById(id);
+    box?.addEventListener('change', () => _papSavePersonal(provider, box.checked));
+  });
   _fetchAdminOrderSetting(config);
 }
 
 /** GET /admin-order-setting → render. Also the re-read after a refused split save. */
-function _fetchAdminOrderSetting(config) {
+function _fetchAdminOrderSetting(config, retried = false) {
   _adminOrderLoading = true;
+  const epoch = _papEpoch;
+  let again = false;
   chrome.storage.local.get({ lastStatus: null }, async (status) => {
     const email = status.lastStatus?.snapshot?.user_email;
     if (!email) { _adminOrderLoading = false; return; }
@@ -226,6 +248,9 @@ function _fetchAdminOrderSetting(config) {
       if (!res.ok) return;
       const data = await res.json();
       if (typeof data.allow_auto_rec !== 'boolean' || typeof data.admin_order_auto_approve !== 'boolean') return;
+      // A split save went out or settled while this was in flight: the answer may predate it — drop it, read once more.
+      if (_papPatchInFlight > 0) { _papRereadAfterPatch = true; return; }
+      if (_papEpoch !== epoch) { again = !retried; return; }
       // Another account than the one on screen: every edit made on this page was made against the old
       // account's card — drop them, so the re-read neither keeps its radio nor re-sends it (U3 R2 B6).
       if (_optLoadedEmail && email !== _optLoadedEmail) {
@@ -266,7 +291,10 @@ function _fetchAdminOrderSetting(config) {
       if (keepEntered && (!data.allow_auto_rec || data.allow_auto_chatgpt === false)) _markAdminOrderDirtyAndSave();
       else if (_adminOrderDirty) autoSave();   // a radio choice held back until this answer
     } catch { /* offline/old server: the box stays disabled and the PATCH omits allow_auto_rec */ }
-    finally { _adminOrderLoading = false; }
+    finally {
+      _adminOrderLoading = false;
+      if (again) _fetchAdminOrderSetting(config, true);
+    }
   });
 }
 
@@ -292,13 +320,49 @@ function _applyConsentSplit(data) {
   status.setAttribute('data-i18n', `pap_status_${org}`);
   status.textContent = t(`pap_status_${org}`);
   const member = org !== 'none';
-  document.getElementById('pap-consents').style.display = member ? '' : 'none';
-  document.getElementById('pap-waitlist-row').style.display = member ? 'none' : '';
-  const boxes = { 'pap-rec': data.allow_auto_rec, 'pap-cg': data.allow_auto_chatgpt, 'pap-waitlist': data.personal_waitlist };
+  // #3281 §10.10: with the personal path live, a person outside a live org turns it on for themselves
+  // (personal API only). A live org keeps the org-path boxes — the org path wins (§10.5).
+  _papPersonal = data.personal_mode === 'live' && org !== 'live';
+  if (_papPersonal) {
+    status.setAttribute('data-i18n', 'pap_status_personal');
+    status.textContent = t('pap_status_personal');
+  }
+  document.getElementById('pap-consents').style.display = member && !_papPersonal ? '' : 'none';
+  document.getElementById('pap-waitlist-row').style.display = member || _papPersonal ? 'none' : '';
+  const personalBox = document.getElementById('pap-personal');
+  if (personalBox) personalBox.style.display = _papPersonal ? '' : 'none';
+  const orgNote = document.getElementById('pap-org-note');
+  if (orgNote) orgNote.style.display = org === 'live' && (data.personal_rec === true || data.personal_chatgpt === true) ? '' : 'none';
+  const boxes = { 'pap-rec': data.allow_auto_rec, 'pap-cg': data.allow_auto_chatgpt, 'pap-waitlist': data.personal_waitlist,
+    'pap-p-rec': data.personal_rec, 'pap-p-cg': data.personal_chatgpt };
   for (const [id, v] of Object.entries(boxes)) {
     const box = document.getElementById(id);
     if (box) { box.checked = v === true; box.disabled = false; }
   }
+}
+
+/** One personal box per save through PATCH /api/snapshots/plan-auto-personal (#3281 §10.4). Same queue,
+ *  same account check and same refusal handling as the split saves. */
+function _papSavePersonal(provider, on) {
+  const cfg = _optConfig;
+  if (!_consentSplit || !_papPersonal || !cfg) return;
+  const field = `personal_${provider}`;
+  const seq = ++_papSeq;
+  _papFieldSeq[field] = seq;
+  _adminOrderSync = _adminOrderSync.then(async () => {
+    if (_papFieldSeq[field] !== seq) return;
+    const email = await _papEmail(cfg);
+    if (email === undefined) {
+      // No account known: nothing is dropped. Lock this box (unless a newer click on it is queued) and re-read.
+      showToast(t('pap_save_failed'));
+      if (_papFieldSeq[field] === seq) _papLockPersonal(provider);
+      _fetchAdminOrderSetting(cfg);
+    }
+    if (!email) return;   // null = account switched: _papRefused already locked the boxes and re-reads
+    const ok = await _papPatch(cfg, { user_email: email, provider, on, ack: PAP_PERSONAL_ACK, ext_version: chrome.runtime.getManifest().version },
+      undefined, '/api/snapshots/plan-auto-personal');
+    if (ok) showToast(t('auto_saved'));
+  });
 }
 
 /** One field per save through PATCH /api/snapshots/personal-consent (each field writes its own column
@@ -332,24 +396,42 @@ async function _papEmail(cfg) {
 
 /** PATCH the split contract. On refusal (409 flag turned off, 404 worker rolled back) or a network error,
  *  re-read the server and show its truth. Resolves to whether it saved. */
-async function _papPatch(cfg, body, onRefused) {
+async function _papPatch(cfg, body, onRefused, path = '/api/snapshots/personal-consent') {
+  _papEpoch++;
+  _papPatchInFlight++;
   try {
-    const res = await _authedFetch(cfg, `${cfg.serverUrl.replace(/\/+$/, '')}/api/snapshots/personal-consent`, {
+    const res = await _authedFetch(cfg, `${cfg.serverUrl.replace(/\/+$/, '')}${path}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     if (res.ok) return true;
   } catch { /* fall through */ }
+  finally {
+    _papEpoch++;
+    _papPatchInFlight--;
+    if (_papPatchInFlight === 0 && _papRereadAfterPatch) { _papRereadAfterPatch = false; _fetchAdminOrderSetting(cfg); }
+  }
   onRefused?.();
   _papRefused(cfg);
   return false;
+}
+
+/** Lock the personal box(es) — only a current-epoch GET (_applyConsentSplit) enables them again. */
+function _papLockPersonal(provider) {
+  for (const [p, id] of Object.entries(PAP_PERSONAL_BOX)) {
+    if (provider && p !== provider) continue;
+    const box = document.getElementById(id);
+    if (box) box.disabled = true;
+  }
 }
 
 /** A split save did not land: drop the queued ones (they were made against what is now unknown), say so,
  *  and re-read the server's truth onto the screen. */
 function _papRefused(cfg) {
   for (const k of Object.keys(_papFieldSeq)) _papFieldSeq[k] = 0;
+  // Every queued save is dropped, so no personal box can claim to show the server — lock both until the re-read.
+  _papLockPersonal();
   _optEnteredAutoHere = false;
   showToast(t('pap_save_failed'));
   _fetchAdminOrderSetting(cfg);

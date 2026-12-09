@@ -33,6 +33,38 @@ export const CSE_RESULT_SENDS_MAX = 10;
 export const CSE_RESULT_TEXT_MAX = 2800 * 4 + 2800;
 /** Model / account labels: the server's CSE_COL_LABEL_MAX (ext-cse.ts). */
 export const CSE_RESULT_LABEL_MAX = 80;
+/**
+ * #3335 wake socket: the server pushes 「wake」 the moment a question is claimable, so the poll runs at once instead of
+ * on the next one-minute alarm. The socket carries nothing else; the alarm poll stays as the floor whenever it is down.
+ * The keepalive also keeps the service worker alive while connected (Chrome 116+: WebSocket activity extends it).
+ */
+export const CSE_WAKE_KEEPALIVE_MS = 20_000;
+/** Reconnect backoff after a drop: 5 s, then doubling, at most this. */
+export const CSE_WAKE_RETRY_MIN_MS = 5_000;
+export const CSE_WAKE_RETRY_MAX_MS = 5 * 60_000;
+/** A refused ticket (feature off, unlinked, worker without the object): do not ask again for this long. */
+export const CSE_WAKE_REFUSED_MS = 15 * 60_000;
+const WAKE_PATH = '/api/cse-ws';
+/** #3337 — at most one preview of the answers-so-far per this interval (Slack's chat.update budget is per workspace). */
+export const CSE_PREVIEW_INTERVAL_MS = 4000;
+/** worker/src/utils/cse-chunk.ts CSE_PREVIEW_TEXT_MAX — only the end of each answer is sent. */
+export const CSE_PREVIEW_TEXT_MAX = 500;
+/** #3336 — how long the page stays after the answers for the comparison summary (bg/compare.js CSE_SUMMARY_TIMEOUT_MS + slack). */
+export const CSE_SUMMARY_WAIT_MS = 180_000;
+/** worker/src/routes/ext-cse.ts CSE_SUMMARY_TEXT_MAX — the summary is clipped to this before it is sent. */
+export const CSE_SUMMARY_TEXT_MAX = 6000;
+const SUMMARY_HINT_KEY = 'cseSummaryHintShown';
+/** chrome.storage.local when there is one — the no-consent hint is shown once per browser profile. */
+function localHintStore() {
+  const area = globalThis.chrome?.storage?.local;
+  if (!area) return { shown: async () => false, mark: async () => {} };
+  return {
+    shown: async () => (await area.get(SUMMARY_HINT_KEY))?.[SUMMARY_HINT_KEY] === true,
+    mark: async () => { await area.set({ [SUMMARY_HINT_KEY]: true }); },
+  };
+}
+/** worker/src/durable/cse-wake.ts CSE_WAKE_REPLACED_CODE — the socket cap dropped this one. */
+const CSE_WAKE_REPLACED_CODE = 4000;
 const NONCE_BYTES = 32;
 const COMPARE_PAGE = 'compare.html';
 
@@ -81,6 +113,17 @@ export function cseResultColumns(columns) {
   }));
 }
 
+const WAKE_BLOCK_KEY = 'cseWakeBlockedUntil';
+/** chrome.storage.session when there is one (cleared with the browser, kept across SW restarts); otherwise memory only. */
+function sessionWakeBlockStore() {
+  const area = globalThis.chrome?.storage?.session;
+  if (!area) return { get: async () => 0, set: async () => {} };
+  return {
+    get: async () => { const v = (await area.get(WAKE_BLOCK_KEY))?.[WAKE_BLOCK_KEY]; return Number.isFinite(v) ? v : 0; },
+    set: async (until) => { await area.set({ [WAKE_BLOCK_KEY]: until }); },
+  };
+}
+
 export function createCseJobs({
   authedFetch, getConfig, getExtToken, extTokenEmailRaw, getOrCreateInstallId, isEnabled,
   tabs, windows = null, runtime, alarms,
@@ -88,6 +131,15 @@ export function createCseJobs({
   setTimeout: setTimeoutImpl = (fn, ms) => globalThis.setTimeout(fn, ms),
   randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n)),
   log = () => {},
+  /** `{done, total}` while a job runs, null when it settled — the toolbar badge (#3275). */
+  onBusy = () => {},
+  WebSocketImpl = globalThis.WebSocket,
+  setInterval: setIntervalImpl = (fn, ms) => globalThis.setInterval(fn, ms),
+  clearInterval: clearIntervalImpl = (id) => globalThis.clearInterval(id),
+  clearTimeout: clearTimeoutImpl = (id) => globalThis.clearTimeout(id),
+  /** Where the wake back-off survives a service-worker restart (R1-B1 of round 2): chrome.storage.session. */
+  wakeBlockStore = sessionWakeBlockStore(),
+  summaryHintStore = localHintStore(),
 }) {
   let lastPollAt = 0;
   let polling = null;
@@ -95,6 +147,98 @@ export function createCseJobs({
   let wakeTimer = null;
   /** The one job in flight: {job:{id,gen,question}, email, nonce, url, tabId, admitBy, admitted, settled}. */
   let active = null;
+
+  const busy = (p) => { try { onBusy(p); } catch { /* cosmetic */ } };
+
+  // ── #3335 wake socket ─────────────────────────────────────────────────────────────────────────
+  /** {ws, email, keepalive} while connecting / open. */
+  let wakeSock = null;
+  let wakeWanted = null;          // the account the last claiming poll was for; null = do not hold a socket
+  let wakeRetryMs = CSE_WAKE_RETRY_MIN_MS;
+  let wakeRetryTimer = null;
+  let wakeBlockedUntil = 0;
+  let wakeOpening = false;
+  let wakeBlockLoaded = false;
+  /** 🔴 Persisted, not just in memory: an evicted SW that restarts would otherwise reconnect at once and evict the
+   * next browser — the same endless churn the 4000 rule exists to stop (round 2 R1-B1). */
+  function blockWake() {
+    wakeBlockedUntil = now() + CSE_WAKE_REFUSED_MS;
+    Promise.resolve().then(() => wakeBlockStore.set(wakeBlockedUntil)).catch(() => {});
+  }
+
+  function closeWake() {
+    wakeWanted = null;
+    // A pending back-off belongs to the socket being given up; left armed it would block the next openWake.
+    if (wakeRetryTimer !== null) { clearTimeoutImpl(wakeRetryTimer); wakeRetryTimer = null; }
+    const s = wakeSock;
+    wakeSock = null;
+    if (s) {
+      if (s.keepalive !== null) clearIntervalImpl(s.keepalive);
+      try { s.ws.close(1000, 'off'); } catch { /* already closed */ }
+    }
+  }
+
+  function retryWakeLater() {
+    if (wakeRetryTimer !== null || !wakeWanted) return;
+    const ms = wakeRetryMs;
+    wakeRetryMs = Math.min(wakeRetryMs * 2, CSE_WAKE_RETRY_MAX_MS);
+    wakeRetryTimer = setTimeoutImpl(() => { wakeRetryTimer = null; if (wakeWanted) openWake(wakeWanted); }, ms);
+  }
+
+  /** Hold one socket for `email`. Called after every claiming poll — a no-op while one is up for the same account. */
+  async function openWake(email) {
+    if (!WebSocketImpl || !email) return;
+    if (wakeSock && wakeSock.email === email) return;
+    if (wakeSock) closeWake();
+    wakeWanted = email;
+    // A back-off already scheduled owns the next attempt: the minute poll must not jump it (R1 follow-up).
+    if (wakeOpening || wakeRetryTimer !== null || now() < wakeBlockedUntil) return;
+    wakeOpening = true;
+    try {
+      if (!wakeBlockLoaded) {
+        wakeBlockLoaded = true;
+        try { wakeBlockedUntil = Math.max(wakeBlockedUntil, Number(await wakeBlockStore.get()) || 0); } catch { /* memory only */ }
+        if (now() < wakeBlockedUntil) return;
+      }
+      const config = await getConfig();
+      const resp = await authedFetch(config, `${config.serverUrl}/api/ext/cse/wake-ticket`, { method: 'POST' }, { requireTokenEmail: email });
+      if (!resp) { retryWakeLater(); return; }
+      if (!resp.ok) {
+        // 4xx = this account may not hold one (off / unlinked / no such route): back off long. 5xx: retry soon.
+        if (resp.status < 500) { blockWake(); return; }
+        retryWakeLater();
+        return;
+      }
+      const ticket = (await resp.json().catch(() => null))?.ticket;
+      if (typeof ticket !== 'string' || !ticket || wakeWanted !== email) return;
+      const url = `${config.serverUrl.replace(/^http/, 'ws')}${WAKE_PATH}?t=${encodeURIComponent(ticket)}`;
+      const ws = new WebSocketImpl(url);
+      const sock = { ws, email, keepalive: null };
+      wakeSock = sock;
+      ws.onopen = () => {
+        if (wakeSock !== sock) return;
+        wakeRetryMs = CSE_WAKE_RETRY_MIN_MS;
+        sock.keepalive = setIntervalImpl(() => { try { ws.send('ping'); } catch { /* closing */ } }, CSE_WAKE_KEEPALIVE_MS);
+        // A question may have arrived while the socket was down: look now.
+        wake();
+      };
+      ws.onmessage = (ev) => { if (wakeSock === sock && ev?.data === 'wake') wake(); };
+      ws.onclose = (ev) => {
+        if (sock.keepalive !== null) clearIntervalImpl(sock.keepalive);
+        if (wakeSock !== sock) return;
+        wakeSock = null;
+        // 🔴 Dropped by the per-account cap: another browser took the slot. Reconnecting would evict that one, and
+        // so on forever (R1-B2) — wait out the long back-off and stay on the poll meanwhile.
+        if (ev?.code === CSE_WAKE_REPLACED_CODE) { blockWake(); return; }
+        retryWakeLater();
+      };
+      ws.onerror = () => { try { ws.close(); } catch { /* onclose follows */ } };
+    } catch {
+      retryWakeLater();
+    } finally {
+      wakeOpening = false;
+    }
+  }
 
   const schedule = async (minutes) => {
     try { await alarms.create(CSE_POLL_ALARM, { delayInMinutes: Math.max(1, minutes) }); } catch { /* best effort */ }
@@ -115,9 +259,9 @@ export function createCseJobs({
     lastPollAt = now();
     polling = (async () => {
       try {
-        if (!await isEnabled()) { await schedule(CSE_POLL_SLOW_MIN); return null; }
+        if (!await isEnabled()) { closeWake(); await schedule(CSE_POLL_SLOW_MIN); return null; }
         const email = extTokenEmailRaw(await getExtToken());
-        if (!email) { await schedule(CSE_POLL_SLOW_MIN); return null; }
+        if (!email) { closeWake(); await schedule(CSE_POLL_SLOW_MIN); return null; }
         const config = await getConfig();
         const install = await getOrCreateInstallId();
         const resp = await authedFetch(config, `${config.serverUrl}/api/ext/cse/jobs?install=${encodeURIComponent(install)}`,
@@ -128,6 +272,8 @@ export function createCseJobs({
         const body = await resp.json().catch(() => null);
         const after = Number(body?.poll_after_s);
         await schedule(Number.isFinite(after) && after > 0 ? after / 60 : CSE_POLL_BACKOFF_MIN);
+        // #3335: a claiming poll that offers the wake socket → hold one; anything else → drop it.
+        if (body?.wake === true) openWake(email); else closeWake();
         const job = body?.job;
         if (job && Number.isInteger(job.id) && Number.isInteger(job.gen) && typeof job.question === 'string' && job.question) {
           await start({ id: job.id, gen: job.gen, question: job.question }, email);
@@ -186,6 +332,7 @@ export function createCseJobs({
     const url = runtime.getURL(`${COMPARE_PAGE}?cse=${nonce}`);
     const a = { job, email, nonce, url, tabId: null, admitBy: now() + CSE_ADMIT_WINDOW_MS, admitted: false, settled: false };
     active = a;
+    busy({ done: 0, total: 0 });
     let tab = null;
     try { tab = await openTab(url); } catch { tab = null; }
     if (!tab || !Number.isInteger(tab.id)) {
@@ -210,10 +357,61 @@ export function createCseJobs({
     if (now() > a.admitBy) return null;
     if (s?.tab?.id !== a.tabId || s?.frameId !== 0 || s?.url !== a.url) return null;
     a.admitted = true;
+    // #3336: the SW reports the summary exactly once ({kind:'summary'|'hint'|'none'}); settle waits for it (bounded).
+    a.summary = new Promise((resolve) => { a.summaryResolve = resolve; });
+    // 「the answers are in the thread」 — the SW starts a summary only after this says true (R1-B4).
+    a.ready = new Promise((resolve) => { a.readyResolve = resolve; });
     return {
       id: a.job.id, gen: a.job.gen, question: a.job.question, email: a.email,
       onSettled: (outcome) => { settle(a, outcome); },
+      onProgress: (done, total) => { if (active === a && !a.settled) busy({ done, total }); },
+      onChunk: (col, provider, delta) => previewNote(a, col, provider, delta, false, null, false),
+      // text = the final answer, or null for a column that ended in an error (shown as 「no answer」, never 「finished」).
+      onSummary: (out) => { if (active === a) a.summaryResolve?.(out); },
+      summaryReady: () => a.ready,
+      onColumnEnd: (col, provider, text) => previewNote(a, col, provider, '', true, text, text === null || text === undefined),
     };
+  }
+
+  // ── live preview (#3337) ──────────────────────────────────────────────────────────────────────
+  // The tail of each answer, sent at most every CSE_PREVIEW_INTERVAL_MS while the job runs. Lossy on purpose: a send
+  // in flight or a refused one is simply superseded by the next; nothing waits on it and the result does not use it.
+  function previewNote(a, col, provider, delta, done, finalText, failed = false) {
+    if (active !== a || a.settled || a.previewOff || typeof provider !== 'string') return;
+    if (!a.preview) a.preview = new Map();
+    const p = a.preview.get(col) || { provider, text: '', cut: false, done: false, failed: false };
+    p.text += delta;
+    if (finalText !== null && finalText !== undefined) p.text = finalText;
+    if (done) p.done = true;
+    if (failed) p.failed = true;
+    // Keep only what can be shown: the end, with a marker that the start was dropped.
+    if (p.text.length > CSE_PREVIEW_TEXT_MAX * 2) { p.text = p.text.slice(-CSE_PREVIEW_TEXT_MAX * 2); p.cut = true; }
+    a.preview.set(col, p);
+    a.previewDirty = true;
+    if (a.previewTimer || a.previewInflight) return;
+    const wait = Math.max(0, (a.previewSentAt || 0) + CSE_PREVIEW_INTERVAL_MS - now());
+    a.previewTimer = setTimeoutImpl(() => { a.previewTimer = null; previewFlush(a); }, wait);
+  }
+
+  async function previewFlush(a) {
+    if (active !== a || a.settled || a.previewOff || !a.previewDirty) return;
+    a.previewDirty = false;
+    a.previewInflight = true;
+    a.previewSentAt = now();
+    const columns = [...a.preview.values()].map((p) => {
+      const chars = Array.from(p.text);
+      return { provider: p.provider, text: chars.slice(-CSE_PREVIEW_TEXT_MAX).join(''), done: p.done, failed: p.failed, cut: p.cut || chars.length > CSE_PREVIEW_TEXT_MAX };
+    });
+    try {
+      const resp = await postJson(a, 'progress', { gen: a.job.gen, columns });
+      // Refused for good (another account, a route the server does not have, a bad body): stop sending previews.
+      if (!resp || (!resp.ok && resp.status < 500 && resp.status !== 429)) a.previewOff = true;
+    } catch { /* offline for a moment — the next tick tries again */ }
+    a.previewInflight = false;
+    if (a.previewDirty && !a.previewOff && !a.settled && active === a && !a.previewTimer) {
+      const wait = Math.max(0, a.previewSentAt + CSE_PREVIEW_INTERVAL_MS - now());
+      a.previewTimer = setTimeoutImpl(() => { a.previewTimer = null; previewFlush(a); }, wait);
+    }
   }
 
   async function postJson(a, path, body) {
@@ -237,11 +435,36 @@ export function createCseJobs({
       }
       if (resp === null) return;                   // the token moved to another account: not ours to report
       const body = resp.ok ? await resp.json().catch(() => null) : null;
-      if (resp.ok && body?.retry !== true) return; // done / canceled / terminal
+      if (resp.ok && body?.retry !== true) return body?.status === 'done'; // done / canceled / terminal
       if (!resp.ok && resp.status < 500 && resp.status !== 429) return;   // refused for good (409 fenced, bad body, gone)
       const waitS = Number(body?.retry_after_s) > 0 ? Number(body.retry_after_s) : CSE_RESULT_RETRY_DEFAULT_S;
       await new Promise((r) => setTimeoutImpl(r, waitS * 1000));
     }
+  }
+
+  /**
+   * #3336 — after the answers: wait (bounded) for the SW's summary, then hand it over. A summary goes as text; a
+   * missing consent sends only `{hint:true}` (the server owns that copy), once per profile. Best effort: a refusal or
+   * a timeout ends quietly — the answers are already posted.
+   */
+  async function reportSummary(a) {
+    if (!a.summary) return;
+    // ONE deadline for the whole step — the wait for the SW AND the post (a hung request must not hold the job, R1-B3).
+    const deadline = new Promise((r) => setTimeoutImpl(() => r(null), CSE_SUMMARY_WAIT_MS));
+    const out = await Promise.race([a.summary, deadline]);
+    await Promise.race([sendSummary(a, out), deadline]);
+  }
+
+  async function sendSummary(a, out) {
+    try {
+      if (out?.kind === 'summary' && typeof out.text === 'string' && out.text.trim()) {
+        await postJson(a, 'summary', { gen: a.job.gen, provider: String(out.provider || ''), text: clipCodePoints(out.text, CSE_SUMMARY_TEXT_MAX) });
+      } else if (out?.kind === 'hint' && !await summaryHintStore.shown().catch(() => true)) {
+        const resp = await postJson(a, 'summary', { gen: a.job.gen, hint: true });
+        const body = resp?.ok ? await resp.json().catch(() => null) : null;
+        if (body?.posted === true) await summaryHintStore.mark().catch(() => {});
+      }
+    } catch { /* best effort */ }
   }
 
   async function reportFailed(a, code) {
@@ -251,10 +474,15 @@ export function createCseJobs({
   async function settle(a, outcome) {
     if (a.settled) return;
     a.settled = true;
+    if (a.previewTimer) { clearTimeoutImpl(a.previewTimer); a.previewTimer = null; }   // the result supersedes any preview
     try {
-      if (outcome?.kind === 'result') await reportResult(a, outcome.columns);
-      else if (!cseServerSettled(outcome)) await reportFailed(a, cseFailCode(outcome));
+      if (outcome?.kind === 'result') {
+        const delivered = await reportResult(a, outcome.columns);
+        a.readyResolve?.(delivered === true);
+        if (delivered === true) await reportSummary(a);
+      } else if (!cseServerSettled(outcome)) await reportFailed(a, cseFailCode(outcome));
     } finally {
+      a.readyResolve?.(false);   // every other ending (a failure, a throw): the SW never waits on a summary that cannot come
       // Close the page we opened — unless the person brought it to the front to watch (§9: 사용자가 건드렸으면 남긴다).
       if (a.tabId !== null) {
         try {
@@ -262,9 +490,10 @@ export function createCseJobs({
           if (t && !t.active) await tabs.remove(a.tabId);
         } catch { /* the user closed it */ }
       }
-      if (active === a) active = null;
-      // The next question may already be waiting.
+      if (active === a) { active = null; busy(null); }
+      // The next question may already be waiting: look as soon as the floor allows (#3335), the alarm behind it.
       await schedule(1);
+      wake();
     }
   }
 
@@ -274,5 +503,5 @@ export function createCseJobs({
     return true;
   }
 
-  return { poll, wake, admit, onAlarm, ensureScheduled, get active() { return active ? { id: active.job.id, tabId: active.tabId, admitted: active.admitted } : null; } };
+  return { poll, wake, admit, onAlarm, ensureScheduled, closeWake, get wakeSocket() { return wakeSock ? { email: wakeSock.email, open: wakeSock.keepalive !== null } : null; }, get active() { return active ? { id: active.job.id, tabId: active.tabId, admitted: active.admitted } : null; } };
 }

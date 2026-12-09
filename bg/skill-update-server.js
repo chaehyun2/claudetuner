@@ -50,7 +50,10 @@ export const skillUpdateServer = {
     if ((await tokenEmail()) !== email || !data || typeof data.me !== 'string') return { ok: false };
     const skills = (Array.isArray(data.skills) ? data.skills : []).filter((x) => x && TEAM_ID_RE.test(x.id) && typeof x.name === 'string')
       .map((x) => ({ id: x.id, org_id: x.org_id, name: x.name, description: typeof x.description === 'string' ? x.description : '',
-        latest_version: Number(x.latest_version) || 0, holders: Number(x.holders) || 0 }));
+        latest_version: Number(x.latest_version) || 0, holders: Number(x.holders) || 0,
+        // #3305: when the skill was FIRST registered (ISO 8601) — what the 「새 팀 스킬」 bubble counts. An older
+        // worker sends none: the picker then announces nothing rather than treating every skill as new.
+        created_at: typeof x.created_at === 'string' ? x.created_at : '' }));
     // #3048: the teams this account reads skills in — null from an older worker (the picker then shows no empty tab).
     const orgs = Array.isArray(data.orgs) ? data.orgs.filter((o) => Number.isInteger(o) && o > 0) : null;
     return { ok: true, me: data.me, skills, orgs };

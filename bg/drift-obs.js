@@ -90,7 +90,10 @@ export function isSchemaFieldName(key) {
  * Bounded to `max` names so a provider cannot grow the payload, sorted so the same set is one
  * group in the query regardless of the order it arrived in.
  */
-export function unknownTopLevelKeys(obj, known, max = 5) {
+// Names per row; the worker restates the same cap (DRIFT_UNKNOWN_KEYS_MAX in services/ae/drift.ts).
+const DRIFT_UNKNOWN_KEYS_MAX = 5;
+
+export function unknownTopLevelKeys(obj, known, max = DRIFT_UNKNOWN_KEYS_MAX) {
   return unknownTopLevelKeyReport(obj, known, max).names;
 }
 
@@ -102,7 +105,7 @@ export function unknownTopLevelKeys(obj, known, max = 5) {
  * observation exists for, and dropping it silently would turn a heuristic's caution into blindness.
  * A count says "something new is there, we would not name it"; the next step is a human looking.
  */
-export function unknownTopLevelKeyReport(obj, known, max = 5) {
+export function unknownTopLevelKeyReport(obj, known, max = DRIFT_UNKNOWN_KEYS_MAX) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { names: [], withheld: 0 };
   const knownSet = new Set(known);
   const unknown = Object.keys(obj).filter((k) => !knownSet.has(k));
@@ -337,15 +340,46 @@ export function chatgptUsageShape(usage) {
   };
 }
 
+// Window types parseGeminiWindows reads (1 = 5-hour, 2 = weekly). Any other type is dropped by the
+// parser without a trace, so the shape reports it instead.
+const GEMINI_KNOWN_WINDOW_TYPES = new Set([1, 2]);
+const GEMINI_WINDOW_TYPE_MAX = 99;   // a bigger or non-integer type is reported as `_other`
+
+/**
+ * Window types the parser does not read, as schema-style names for the `unknownKeys` slot.
+ *
+ * WHY (#3342). Some jSf9Qc answers carry a third window (rawBuckets = 3 on ~1,600 accounts since
+ * 2026-11-09, every plan) and parseGeminiWindows skips it silently. Without this nobody can tell
+ * what the type is or whether usage lands there — e.g. an AI Ultra user whose two read windows
+ * stay full all week. `window_type_<n>` = present, `window_type_<n>_used` = its percent > 0.
+ * Only the type number and a used flag leave the browser: no amounts, no reset times.
+ */
+function geminiUnknownWindowNames(windows) {
+  if (!Array.isArray(windows)) return [];
+  const names = new Set();
+  for (const w of windows) {
+    if (!Array.isArray(w)) continue;
+    const t = w[2];
+    if (GEMINI_KNOWN_WINDOW_TYPES.has(t)) continue;
+    const name = Number.isInteger(t) && t >= 0 && t <= GEMINI_WINDOW_TYPE_MAX ? `window_type_${t}` : 'window_type_other';
+    names.add(name);
+    if (Number.isFinite(w[1]) && w[1] > 0) names.add(`${name}_used`);
+  }
+  return [...names].sort();
+}
+
 /** Gemini jSf9Qc. Positional, so there are no object keys that could carry an identifier. */
 export function geminiUsageShape(data) {
   const windows = Array.isArray(data) ? data[1] : null;
+  const unknownWindows = geminiUnknownWindowNames(windows);
+  const reported = unknownWindows.slice(0, DRIFT_UNKNOWN_KEYS_MAX);
   return {
     keyset: 'gm1',
     source: 'jSf9Qc',
     sig: shapeSig(data, DRIFT_KEYSETS.gm1),
-    unknownKeys: [],  // an array response has no field names to report
-    unknownWithheld: 0,
+    // No field names in an array response; the slot carries window types the parser skips instead.
+    unknownKeys: reported,
+    unknownWithheld: unknownWindows.length - reported.length,
     rawBuckets: Array.isArray(windows) ? windows.length : -1,
     rawModels: -1,
   };

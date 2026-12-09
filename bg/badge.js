@@ -60,6 +60,58 @@ export async function badgeLockedByAuthBlock() {
   return authBlocked === true || account_deleted === true || await isUpgradeBlocked();
 }
 
+// === Slack cross-check progress (#3275) ===
+// While the SW runs a job the person asked for from Slack, the badge says so: answered columns / asked
+// columns ("1/3"), or "…" until the question goes out. A run lasts a minute or two and the person is
+// waiting on it somewhere else (Slack) — this is the only sign on this machine that the browser is doing
+// it. It sits BELOW the hard blocks (a blocked install cannot run one anyway) and gives the slot back the
+// moment the job settles. In memory on purpose: an SW that dies mid-run forgets it, and the next paint is
+// the percentage again — a stale "1/3" must not outlive the run.
+export const CSE_BADGE_COLOR = '#4A154B';
+let cseBusy = null;
+/** `{done, total}` while a job runs, null when it settled. The caller repaints. */
+export function setCseBadgeProgress(p) {
+  cseBusy = p && Number.isInteger(p.done) && Number.isInteger(p.total) ? { done: p.done, total: p.total } : null;
+}
+/**
+ * Repaint the slot from what is stored — after the progress changes. While a run is in flight the progress
+ * shows even for an install with no usage yet (updateBadgeForSelectedOrg paints nothing then). When it ends,
+ * a failed Claude collection gets its `!` back (paintClaudeFailureBadge) and otherwise the percentage, or an
+ * empty slot when there is none — never a leftover "1/3".
+ */
+let cseRepaintChain = Promise.resolve();
+export function repaintCseBadge() {
+  // 🔴 One at a time, in call order (R2-B1): a progress repaint still waiting on storage must not finish after
+  // the settle's repaint and write the percentage over the `!` it just restored.
+  const run = cseRepaintChain.then(repaintCseBadgeNow, repaintCseBadgeNow);
+  cseRepaintChain = run.catch(() => {});
+  return run;
+}
+async function repaintCseBadgeNow() {
+  const { lastStatus } = await chrome.storage.local.get({ lastStatus: null });
+  if (lastStatus?.error && !cseBusy) return paintFailure(true);
+  const sel = await getSelectedOrgUsage();
+  if (sel) return updateBadge(sel.d7, sel.h5);
+  const s = lastStatus?.snapshot;
+  return updateBadge(s?.seven_day?.utilization ?? null, s?.five_hour?.utilization ?? null);
+}
+/** Paints the progress if a job is running; false otherwise. Synchronous — callers decide right before writing. */
+function paintCseProgress() {
+  const text = cseBadgeText(cseBusy);
+  if (!text) return false;
+  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeBackgroundColor({ color: CSE_BADGE_COLOR });
+  return true;
+}
+/** A badge text this module wrote — what an SW that died mid-run leaves behind (R1-B2). */
+export function isCseBadgeText(text) {
+  return text === '…' || /^\d+\/\d+$/.test(String(text ?? ''));
+}
+export function cseBadgeText(p) {
+  if (!p) return null;
+  return p.total > 0 ? `${Math.min(p.done, p.total)}/${p.total}` : '…';
+}
+
 // === Badge update (based on usage display mode) ===
 export async function updateBadge(util7d, util5h) {
   // #966: signal an unacknowledged ★ move through the TOOLTIP, never the badge text.
@@ -116,6 +168,14 @@ export async function updateBadge(util7d, util5h) {
   // Falls through to the usage badge below on purpose.
 
   const { usageDisplayMode = '7d', thresholdWarn = 80, thresholdDanger = 95 } = await chrome.storage.sync.get({ usageDisplayMode: '7d', thresholdWarn: 80, thresholdDanger: 95 });
+
+  // Slack cross-check in flight (#3275): its progress takes the slot for the minute it runs.
+  // 🔴 Read AFTER the last await (R1-B3): a paint that began before the job started must not write
+  // its percentage over the progress once it resumes.
+  if (paintCseProgress()) {
+    await yieldToLateBlock();
+    return;
+  }
   let util;
   if (usageDisplayMode === '5h') {
     util = util5h;
@@ -224,9 +284,21 @@ async function applyStateIcon() {
  * provider merges, or the badge would keep the provider's value from BEFORE this cycle (R1-B1).
  */
 export async function paintClaudeFailureBadge() {
+  return paintFailure(false);
+}
+// `inQueue`: called from repaintCseBadgeNow, i.e. already inside the repaint queue. A job that starts while
+// this awaits storage must then be painted HERE — queueing behind ourselves would never run (deploy-1.56.43 R1-B1).
+async function paintFailure(inQueue) {
   const { collectedOrgs = [], [CLAUDE_NOTICE_DISMISS_KEY]: dismissedAt = null } =
     await chrome.storage.local.get({ collectedOrgs: [], [CLAUDE_NOTICE_DISMISS_KEY]: null });
   const softOrg = claudeFailureDemoteOrg(collectedOrgs);
+  // A failed collection while a Slack job runs keeps the progress (R1-B1); the job's end repaints the `!`
+  // (repaintCseBadge reads lastStatus.error). The hard blocks still win inside updateBadge.
+  if (cseBusy) {
+    if (inQueue) return repaintCseBadgeNow();
+    await repaintCseBadge();   // through the queue, so it cannot finish after the settle's restore (R3 follow-up)
+    return;
+  }
   if (softOrg && isClaudeNoticeSnoozed(dismissedAt)) {
     await updateBadge(softOrg.d7 ?? null, softOrg.h5 ?? null);
     return;

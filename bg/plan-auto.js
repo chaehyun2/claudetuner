@@ -36,12 +36,15 @@ export const AUTO_PATH_CAPABILITY = 1;
  *  receive or run an order whose consent exists under the split definition alone. Must equal
  *  CONSENT_UI_SPLIT in worker/src/services/plan-auto/settings.ts. */
 export const CONSENT_UI_SPLIT = 2;
+/** #3281 §10.4: this build's options page also draws the PERSONAL card (personal API) — only such a browser
+ *  receives or runs a personal order (org 0). Must equal CONSENT_UI_PERSONAL in the worker's settings.ts. */
+export const CONSENT_UI_PERSONAL = 3;
 /** `consent_ui` for a POST made as `userEmail`: declared only when the options page (which reads the
  *  account from lastStatus.snapshot) can show that account's split card. A ChatGPT-only install, or the
  *  first cycle after an account switch, has no such card on screen — it must not claim one (U3 R1-B5). */
 export async function consentUiFor(userEmail) {
   const { lastStatus } = await chrome.storage.local.get({ lastStatus: null });
-  return userEmail && lastStatus?.snapshot?.user_email === userEmail ? CONSENT_UI_SPLIT : undefined;
+  return userEmail && lastStatus?.snapshot?.user_email === userEmail ? CONSENT_UI_PERSONAL : undefined;
 }
 
 /** Outcome codes — must match OUTCOME in worker/src/services/plan-auto/exec.ts. */
@@ -94,6 +97,12 @@ const KEEPALIVE_MS = 20_000;
 const DONE_KEEP_MS = 60 * 24 * 60 * 60 * 1000;          // a done id outlives any order's expiry
 
 /** Explanation page for an order (plan §6.2). */
+/** plan_orders.org_id of a personal auto order (#3281 §10.2); the server sends it as org_id null + personal. */
+export const PERSONAL_ORG_ID = 0;
+/** The org id the explanation page takes for a card (null = no page to link). */
+export function cardOrgId(card) {
+  return card?.personal === true ? PERSONAL_ORG_ID : (card?.org_id ?? null);
+}
 export function planChangeUrl(orgId, orderId) {
   return `${SITE_URL}/dashboard/team/plan-change/?org=${encodeURIComponent(orgId)}&id=${encodeURIComponent(orderId)}`;
 }
@@ -594,7 +603,7 @@ function cardFor(po, r, changeDate, userEmail) {
   const isUp = po.provider !== 'chatgpt' && po.kind !== 'cancel_downgrade' && rank(po.to_plan) > rank(po.from_plan);
   return {
     provider: po.provider || 'claude',
-    order_id: po.order_id, org_id: po.org_id, kind: po.kind, from_plan: po.from_plan, to_plan: po.to_plan,
+    order_id: po.order_id, org_id: po.org_id, personal: po.personal === true, kind: po.kind, from_plan: po.from_plan, to_plan: po.to_plan,
     target_org_uuid: po.target_org_uuid, result: r ? r.result : null, outcome: r ? r.outcome : null, is_up: isUp,
     change_date: changeDate || null, at: Date.now(), user_email: userEmail || null,
   };

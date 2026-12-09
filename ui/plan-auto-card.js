@@ -3,7 +3,7 @@
 // [원치 않아요] (#2435): a preset reason, an optional note and a 7/14-day pause go to the server, then a
 // scheduled downgrade is cancelled on its own site (bg REFUSE_AUTO_ORDER). There is no [accept] — an auto
 // order runs only through bg/plan-auto.js. Text goes in via textContent (plan names come from the server).
-import { PLAN_AUTO_CARD_READ_KEYS, pickPlanAutoCards, AUTO_OUTCOME, planChangeUrl, PA_REFUSE_REASONS } from '../bg/plan-auto.js';
+import { PLAN_AUTO_CARD_READ_KEYS, pickPlanAutoCards, AUTO_OUTCOME, planChangeUrl, cardOrgId, PA_REFUSE_REASONS } from '../bg/plan-auto.js';
 import { buildRefuseForm } from './refuse-form.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -25,7 +25,8 @@ export function planAutoCardView(card, now, t) {
   // #2435: the member said no — say what happens now (the pause), no more buttons.
   if (card.refused) {
     if (age > REFUSED_SHOW_MS) return null;
-    return { text: t('pa_card_refused', pauseDate(card.refused.pause_until)), cancel: false, refuse: false, why: true, tone: 'info' };
+    // #3281: a personal order has no admin to tell.
+    return { text: t(card.personal ? 'pa_card_refused_personal' : 'pa_card_refused', pauseDate(card.refused.pause_until)), cancel: false, refuse: false, why: true, tone: 'info' };
   }
   const scheduledDown = card.result === 'completed' && !card.outcome && !card.is_up && card.kind !== 'cancel_downgrade';
   if (scheduledDown) {
@@ -92,8 +93,9 @@ export function renderPlanAutoCard(t, { force = false } = {}) {
       el.querySelector('.pa-card-text').textContent = view.text;
       const why = el.querySelector('.pa-card-why');
       why.textContent = t('pa_card_why');
-      why.href = planChangeUrl(card.org_id, card.order_id);
-      why.classList.toggle('hidden', !view.why || card.org_id == null);
+      const orgId = cardOrgId(card);
+      why.href = planChangeUrl(orgId, card.order_id);
+      why.classList.toggle('hidden', !view.why || orgId == null);
       const btn = el.querySelector('.pa-card-cancel');
       btn.textContent = t('pa_card_cancel_btn');
       btn.classList.toggle('hidden', !view.cancel);
@@ -122,6 +124,7 @@ function wireRefuse(refuse, formBox, view, card, provider, t) {
         formBox.replaceChildren(buildRefuseForm(t, {
           reasons: view.refuseUp ? PA_REFUSE_REASONS.up : PA_REFUSE_REASONS.down,
           withPause: true,
+          personal: card.personal === true,
           hint: view.refuseUp ? t('pa_refuse_up_hint') : null,
           // Closing catches up with any card change skipped while the form was open (watchPlanAutoCards).
           onCancel: () => { formBox.replaceChildren(); refuse.classList.remove('hidden'); renderPlanAutoCard(t, { force: true }); },

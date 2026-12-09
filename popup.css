@@ -184,6 +184,14 @@
     .runner-char { position: absolute; top: 2px; font-size: 13px; white-space: nowrap; line-height: 18px; }
     .runner-pause { background: none; border: none; cursor: pointer; font-size: 11px; color: #d1d5db; padding: 0 2px; flex: none; line-height: 1; min-width: 24px; min-height: 24px; margin: -1px -4px -1px 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 5px; }
     .runner-pause:hover { color: #9ca3af; }
+    .app-promo-btn { font: inherit; font-size: 11px; color: var(--text-muted); background: none; border: 0; padding: 0; cursor: pointer; }
+    .app-promo-btn:hover { color: var(--text-secondary); }
+    .app-promo-pop { width: min(260px, calc(100vw - 32px)); margin: auto; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+    .app-promo-pop::backdrop { background: rgba(0,0,0,.25); }
+    .app-promo-pop img { display: block; margin: 0 auto 10px; border-radius: 4px; background: #fff; }
+    .app-promo-pop p { margin: 0 0 6px; font-size: 12px; line-height: 1.5; }
+    .app-promo-pop p.app-promo-hint { font-size: 11px; color: var(--text-muted); }
+    .app-promo-pop a { font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; }
     .footer-icon-link { font-size: 11px; color: var(--text-muted); text-decoration: none; display: flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; margin: -5px -7px; }
     .status-text { font-size: 11px; color: var(--text-secondary); flex: 1; min-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
