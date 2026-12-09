@@ -16,6 +16,12 @@ export const CSE_POLL_ALARM = 'cse-poll';
 export const CSE_WAKE_MSG = 'CSE_WAKE';
 /** Floor between polls whatever triggers them (alarm, startup, a dashboard wake) — §9 폴링. */
 export const CSE_POLL_MIN_GAP_MS = 15_000;
+/**
+ * The floor for a wake that came through the server's socket (#3335): the server sends one only when a question was
+ * just queued for this account, so waiting out the 15 s floor would only delay the answer (a question asked right
+ * after the previous one finished sat up to 15 s). A short floor still stops a burst from becoming a burst of polls.
+ */
+export const CSE_SOCKET_WAKE_MIN_GAP_MS = 2_000;
 /** After an error the saved cadence is dropped (it may be an unlink): try again this much later. */
 export const CSE_POLL_BACKOFF_MIN = 15;
 /** A worker without the route (404) or a signed-out extension: the slowest cadence. */
@@ -145,6 +151,7 @@ export function createCseJobs({
   let polling = null;
   /** A wake that came inside the floor or during a poll, waiting for the floor's end (R1-B1). */
   let wakeTimer = null;
+  let wakeTimerGap = CSE_POLL_MIN_GAP_MS;   // the floor the pending wakeTimer waits out
   /** The one job in flight: {job:{id,gen,question}, email, nonce, url, tabId, admitBy, admitted, settled}. */
   let active = null;
 
@@ -222,7 +229,7 @@ export function createCseJobs({
         // A question may have arrived while the socket was down: look now.
         wake();
       };
-      ws.onmessage = (ev) => { if (wakeSock === sock && ev?.data === 'wake') wake(); };
+      ws.onmessage = (ev) => { if (wakeSock === sock && ev?.data === 'wake') wake(CSE_SOCKET_WAKE_MIN_GAP_MS); };
       ws.onclose = (ev) => {
         if (sock.keepalive !== null) clearIntervalImpl(sock.keepalive);
         if (wakeSock !== sock) return;
@@ -250,12 +257,12 @@ export function createCseJobs({
     await schedule(1);
   }
 
-  async function poll(reason = 'alarm') {
+  async function poll(reason = 'alarm', minGap = CSE_POLL_MIN_GAP_MS) {
     if (polling) return polling;
     // 🔴 The alarm is single-shot: an early return must leave one pending, or an SW restart while a job runs
     // (in-memory `active` gone, alarm consumed) stops polling for good (R1-B1).
     if (active) { await schedule(1); return null; }   // one job at a time (the server allows one active per account)
-    if (now() - lastPollAt < CSE_POLL_MIN_GAP_MS) { await ensureScheduled(); return null; }
+    if (now() - lastPollAt < minGap) { await ensureScheduled(); return null; }
     lastPollAt = now();
     polling = (async () => {
       try {
@@ -296,17 +303,20 @@ export function createCseJobs({
    * poll is in flight (whose answer may be the slow 6-hour cadence of a moment ago) polls again at the floor's end,
    * with a one-minute alarm behind the timer in case the SW sleeps first (R1-B1). A job in flight polls when it ends.
    */
-  function wake() {
+  function wake(minGap = CSE_POLL_MIN_GAP_MS) {
     if (active) return null;
-    if (!polling && now() - lastPollAt >= CSE_POLL_MIN_GAP_MS) return poll('wake');
+    if (!polling && now() - lastPollAt >= minGap) return poll('wake', minGap);
     schedule(1);
+    // A socket wake inside a pending (longer) floor timer takes its place, so the shorter wait wins.
+    if (wakeTimer !== null && minGap < wakeTimerGap) { clearTimeoutImpl(wakeTimer); wakeTimer = null; }
     if (wakeTimer === null) {
-      const waitMs = Math.max(0, CSE_POLL_MIN_GAP_MS - (now() - lastPollAt)) + 100;
+      const waitMs = Math.max(0, minGap - (now() - lastPollAt)) + 100;
+      wakeTimerGap = minGap;
       wakeTimer = setTimeoutImpl(() => {
         wakeTimer = null;
         // Still polling (a slow answer): wait for it, then try again — the floor is measured from its start.
-        if (polling) { polling.finally(() => wake()); return; }
-        wake();
+        if (polling) { polling.finally(() => wake(minGap)); return; }
+        wake(minGap);
       }, waitMs);
     }
     return null;
