@@ -155,6 +155,9 @@ export function mountComparePage(deps) {
   const params = new URLSearchParams(location.search || '');
   const src = COMPARE_PROVIDERS.includes(params.get('src')) ? params.get('src') : null;
   const q = (params.get('q') || '').trim();
+  // #3275 U2b: opened by the Slack cross-check runner (bg/cse-jobs.js). The parameter is a one-time nonce the SW
+  // checks on connect; the page itself trusts nothing in it — the question comes over the admitted port.
+  const cseMode = params.has('cse');
 
   const state = {
     status: null,
@@ -163,7 +166,10 @@ export function mountComparePage(deps) {
     // polarity; ui/compare/save-mode.js). `saveBy` = what the NEXT SEND carries (`saveHistoryBy`): from
     // status.saveHistoryBy until the user touches the switch / the per-service popover.
     saveBy: uniformSaveBy(false),
-    saveTouched: false,   // the user changed it on this page (a status re-read no longer overrides ANY provider)
+    saveTouched: cseMode, // the user changed it on this page (a status re-read no longer overrides ANY provider); a Slack run is always off
+    // #3275 U2b: a Slack cross-check page — one SEND the SW asks for (CSE_JOB), nothing kept, no share.
+    cseMode,
+    cseJobSeen: false,
     // The map the first SEND of the current session carried, frozen — every provider's value for
     // this session (null before). 🔴 Read through keptFor(state.sessionSaveBy, provider) /
     // foldSaveBy(state.sessionSaveBy); the old one-boolean session field is gone on purpose (a name
@@ -2948,7 +2954,10 @@ export function mountComparePage(deps) {
   // unless the session can be resumed on a new one (canResume).
   // Everything a follow-up needs except being signed in — split out so a kept session opened while
   // logged out can say 「log in to continue」 instead of being treated as over (#2012).
-  const followableIfLoggedIn = () => state.sessionStarted && !state.disabled && ((!state.sessionEnded && !!state.port) || canResume());
+  // #3275 U2b (R2-B1): a Slack cross-check page takes ONE send — no follow-up of any kind (the composers, a column's
+  // retry, 요약·비교) is offered; the SW would refuse it (`busy`) with an error over the finished run. In the shared
+  // half, so both readings below (#2012) agree.
+  const followableIfLoggedIn = () => !state.cseMode && state.sessionStarted && !state.disabled && ((!state.sessionEnded && !!state.port) || canResume());
   const loggedIn = () => !!(state.status && state.status.loggedIn);
   const canFollowUp = () => loggedIn() && followableIfLoggedIn();
   ctx.canFollowUp = canFollowUp;
@@ -3860,6 +3869,39 @@ export function mountComparePage(deps) {
     state.sessionSaveBy = state.saveBy; // fixed for the session (FOLLOWUP carries no field); a frozen SaveBy
     beginSend(text, targets, 'SEND');
   }
+  /**
+   * #3275 U2b: a Slack cross-check page opens its port at once — the SW admits it (nonce · tab · frame · URL) and
+   * answers with CSE_JOB — and keeps the SW awake from then on (the keepalive starts before the SEND here).
+   * Not admitted → the SW drops the port and the page says why (settlePortLoss).
+   */
+  function openCse() {
+    if (!state.cseMode || state.port) return;
+    if (!ctx.ensurePort()) { showNotice('error', [t('cse_not_admitted')]); return; }
+    ctx.startKeepalive();
+    ctx.ping();
+  }
+  /**
+   * The question the SW sent over the admitted port, sent once as this page's first SEND. Not sendNow: that path
+   * holds a single-provider round, follows a stored 「토론」 tab and returns without a send when nothing is ready —
+   * a Slack run must always answer the SW (an empty target list → CONSUME_FAIL{no_targets} → `not_ready`).
+   * History is off whatever the stored preference (the SW enforces it too).
+   */
+  function cseSend(msg) {
+    if (!state.cseMode || state.cseJobSeen || state.sending || state.sessionStarted) return;
+    const text = typeof msg?.question === 'string' ? msg.question.trim() : '';
+    if (!text) return;
+    state.cseJobSeen = true;
+    qInput.value = text;
+    autoGrow(qInput);
+    state.question = text;
+    state.saveBy = uniformSaveBy(false);
+    state.sessionSaveBy = state.saveBy;
+    syncSaveHistory();
+    beginSend(text, currentTargets(), 'SEND');
+    // After beginSend (it clears the notice line): what this page is, until something more important replaces it.
+    if (state.sending) showNotice('info', [t('cse_running')]);
+  }
+  ctx.onCseJob = cseSend;
   ctx.sendNow = sendNow; // 「그래도 보내기」 (#2418 U4) sends past the single-provider hold, at the same boundary
   ctx.sendInitial = sendInitial; // the consent card's 「동의하고 시작」 starts again (consent.js / debate.js)
   sendBtn.addEventListener('click', sendInitial);
@@ -3938,7 +3980,8 @@ export function mountComparePage(deps) {
   // The stored layout must be known before the first status builds the columns.
   // A debate tab opened by 「🗣 토론 붙이기」 (#1976 stage 3) takes its one-shot handoff before the columns are built.
   // #2418 U5: the A/B arm too — known before the first status, so the strip never flashes in the `off` arm.
-  Promise.all([readLayout(), ctx.readDebatePrefs(), ctx.readOnboardArm()]).then(() => ctx.takeDebateHandoff()).then(() => refreshStatus(), () => refreshStatus());
+  Promise.all([readLayout(), ctx.readDebatePrefs(), ctx.readOnboardArm()]).then(() => ctx.takeDebateHandoff()).then(() => refreshStatus(), () => refreshStatus())
+    .then(openCse, openCse);
 
   // Exposed for the flow guard only.
   return { state, refreshStatus, sendableTargets: currentTargets, loadSession, snapshotSession, fitEntry, setColumnFocus };

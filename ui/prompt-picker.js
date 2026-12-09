@@ -44,6 +44,16 @@
   // so a new user's picker is not an empty box (2026-10-25 user decision — over 「open on 추천」).
   const FILL_UNDER = 5;
   const FILL_COUNT = 5;
+  // Sorting (2026-12-08 user ask). Per tab, because the lists carry different facts: 추천 arrives with the server's
+  // use and like counts, 내 프롬프트 / 팀 only with when they were last edited. `popular` (추천) and `saved` (내 것·팀)
+  // ARE the server's ORDER BY, so they sort by nothing and keep what arrived — no second copy of that rule here.
+  const SORT_KEYS = { mine: ['used', 'saved', 'title'], store: ['popular', 'new', 'title'], team: ['saved', 'title'] };
+  const SORT_DEFAULT = { mine: 'used', store: 'popular', team: 'saved' };
+  const SORT_MIN_ROWS = 2;                  // one row cannot be re-ordered: no control over it
+  // 「최근 쓴 순」 can only live in this browser: the server records the DAY a 추천 row was taken (store_prompt_uses)
+  // and nothing at all for 내 프롬프트. 🔴 The chosen sort and that use log are **owned by the background**
+  // (bg/prompts.js prefsOp, serialized) — see loadPrefs.
+  const NEW_DAYS = 14;                      // 추천 rows newer than this carry 「NEW」 — what 최신순 is there to find
   const INTRO_DELAY_MS = 1500;             // after the chip appears (and between visibility checks)
   const INTRO_WAIT_TRIES = 20;
   const INTRO_SHOW_MS = 12000;
@@ -60,6 +70,8 @@
   const I18N = {
     ko: {
       title: '프롬프트', tab_mine: '내 프롬프트', tab_store: '추천', search: '검색',
+      sort_label: '정렬', sort_used: '최근 쓴 순', sort_saved: '최근 저장순', sort_title: '이름순',
+      sort_popular: '인기순', sort_new: '최신순', badge_new: 'NEW',
       loading: '불러오는 중…', load_failed: '불러오지 못했어요. 잠시 후 다시 열어 주세요.',
       mine_empty: '아직 저장한 프롬프트가 없어요. 보낸 메시지 아래 책갈피나 아래 「지금 입력 저장」으로 모아 보세요.',
       store_empty: '아직 추천 프롬프트가 없어요.', no_match: '검색 결과가 없어요.',
@@ -96,6 +108,8 @@
     },
     en: {
       title: 'Prompts', tab_mine: 'My prompts', tab_store: 'Recommended', search: 'Search',
+      sort_label: 'Sort', sort_used: 'Recently used', sort_saved: 'Recently saved', sort_title: 'Name',
+      sort_popular: 'Popular', sort_new: 'Newest', badge_new: 'NEW',
       loading: 'Loading…', load_failed: 'Could not load. Please reopen in a moment.',
       mine_empty: 'No prompts yet. Save one with the bookmark under a sent message, or “Save current input” below.',
       store_empty: 'No recommended prompts yet.', no_match: 'No matches.',
@@ -141,6 +155,14 @@
 .pp-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 4px; }
 .pp-search { flex: 1; min-width: 0; border: 1px solid rgba(127,127,127,.3); border-radius: 8px; padding: 5px 8px; background: transparent; color: inherit; font: inherit; outline: none; }
 .pp-x { border: 0; background: none; color: inherit; opacity: .5; font-size: 16px; cursor: pointer; padding: 0 4px; }
+/* A native <select>: its open list is drawn by the browser, so it cannot be clipped by the popover (overflow: hidden)
+   the way a menu of our own was. An explicit background — a transparent one leaves the OS list unreadable in dark. */
+.pp-sort { flex-shrink: 0; max-width: 45%; border: 1px solid rgba(127,127,127,.3); border-radius: 8px; padding: 4px 4px 4px 6px;
+  background: #fff; color: inherit; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+.pp.dark .pp-sort { background: #1f1f1e; }
+.pp-badge { flex-shrink: 0; font-size: 10px; font-weight: 700; line-height: 1; padding: 2px 5px; border-radius: 4px;
+  background: rgba(37,99,235,.14); color: #1d4ed8; white-space: nowrap; }
+.pp.dark .pp-badge { background: rgba(96,165,250,.18); color: #93c5fd; }
 /* The rows keep at least ~1.5 rows; in a short box the chip row and the preview give up their height instead (a box
    too short even for that scrolls as a whole — .pp overflow-y). */
 .pp-list { overflow-y: auto; padding: 4px; flex: 1; min-height: 72px; }
@@ -247,7 +269,8 @@
     // newId: the row to highlight (just saved / found as a duplicate) · saveNote: the last 「지금 입력 저장」 outcome for its text.
     // status / loadedAt are 내 프롬프트's; the 추천 list has its own (storeStatus: 'idle' | 'loading' | 'error' | 'ready')
     // so its failure shows as a failure on its tab and is retried on the next open (#2547).
-    const state = { tab: 'mine', mine: null, store: null, status: 'idle', storeStatus: 'idle', code: null, query: '', active: 0, loadedAt: 0, storeLoadedAt: 0, storeLang: '', category: '', range: null, newId: null, saveNote: null, limit: '' };
+    const state = { tab: 'mine', mine: null, store: null, status: 'idle', storeStatus: 'idle', code: null, query: '', active: 0, loadedAt: 0, storeLoadedAt: 0, storeLang: '', category: '', range: null, newId: null, saveNote: null, limit: '',
+      sort: { ...SORT_DEFAULT }, uses: {} };
     // 팀 (#2601): every org's team prompts the account reads + those orgs. No org (or a worker without the route) → no 팀 chip.
     // sharingId: the 내 프롬프트 row showing its 「팀에 공유」 confirmation in place.
     Object.assign(state, { team: null, teamOrgs: [], teamStatus: 'idle', teamLoadedAt: 0, sharingId: null });
@@ -307,6 +330,8 @@
     // 「팀 스킬」 is a tab when the list answered and there is something to show: skills, or — for a member of a team that
     // has none yet — the 「start from a template」 note (#3048). Signed out / no team / an older worker: no tab.
     let autoSkillsTab = false;   // the open put 「팀 스킬」 first on its own (not the member's choice) — see adoptMine
+    const sortChosen = new Set();   // tabs the member has picked a sort on: the first storage read must not undo it (R1-B2)
+    let sortSel = null;             // the sort <select> of the head drawn now (hidden, never dropped — R1-B3)
     // The empty case stands on the list answer's own `orgs` (the teams I read skills in, batch R1-B2) — never on the
     // background's 30-minute membership cache, which can outlive leaving the last team. An older worker sends none: no tab.
     const teamIds = () => (Array.isArray(state.skillsOrgs) ? state.skillsOrgs : []);
@@ -560,9 +585,12 @@
       close();
       const body = item.body || '';
       if (insertText(body)) {
+        noteUse(item, kind);
         track('prompt_insert', { kind, result: 'ok' });
       } else {
         const copied = await copyText(body);
+        // Copied counts as used (the text is in hand); a failure does not — nothing reached the user.
+        if (copied) noteUse(item, kind);
         toast(t(copied ? 'inserted_fallback' : 'copy_failed'));
         track('prompt_insert', { kind, result: copied ? 'fallback_clipboard' : 'failed' });
       }
@@ -699,6 +727,79 @@
       toastTimer = setTimeout(() => box.remove(), TOAST_MS);
     }
 
+    // ── sorting ────────────────────────────────────────────────────────────────────────────────
+    const ts = (v) => { const n = Date.parse(v || ''); return Number.isFinite(n) ? n : 0; };
+    const sortKey = () => (SORT_KEYS[state.tab] ? state.sort[state.tab] : '');
+    const usedAt = (p) => (p && p.id && state.uses[p.id]) || 0;
+    const isNewRow = (p) => ts(p && p.created_at) > Date.now() - NEW_DAYS * 24 * 60 * 60 * 1000;
+
+    /**
+     * The sort chosen per tab and this browser's use log. 🔴 **The background owns both** (bg/prompts.js prefsOp):
+     * every page we run in holds its own copy, so a read-modify-write from here loses whatever another page wrote
+     * in between — storage has no compare-and-set (Codex R1-B1, twice). We only ask, and never write these keys.
+     * Asked once per strip; a picker already open re-renders with the answer.
+     */
+    function loadPrefs() {
+      send({ op: 'prefs' }).then((r) => {
+        if (destroyed || !r || !r.ok) return;
+        adoptPrefs(r, true);
+        if (isOpen()) render();
+      });
+    }
+
+    /**
+     * Takes the background's copy. `respectChosen`: this first answer can land AFTER the member picked a sort, and
+     * putting the stored one in then would undo their choice (Codex R1-B2). The use log is merged, never replaced —
+     * anything used while the answer was in flight is newer than what the answer carries.
+     */
+    function adoptPrefs(r, respectChosen) {
+      const sort = r.sort && typeof r.sort === 'object' ? r.sort : {};
+      for (const tab of Object.keys(SORT_KEYS)) {
+        if (respectChosen && sortChosen.has(tab)) continue;
+        // Only a key this tab actually offers: a stored 'used' on 추천 (an older build, a renamed key) would otherwise
+        // sort by a rule the control cannot show, and nothing in the UI could set it back.
+        if (SORT_KEYS[tab].includes(sort[tab])) state.sort[tab] = sort[tab];
+      }
+      if (r.uses && typeof r.uses === 'object') state.uses = { ...r.uses, ...state.uses };
+    }
+
+    /** Notes that this browser just used a prompt, for 「최근 쓴 순」. The background writes it (one writer). */
+    function noteUse(item, kind) {
+      const id = item && item.id;
+      if (!id || kind === 'skill') return;
+      state.uses = { ...state.uses, [id]: Date.now() };   // this picker re-orders at once
+      // Not gated on `destroyed`: a use noted by the last click must still reach the background.
+      send({ op: 'prefs_use', id }).then((r) => {
+        if (!destroyed && r && r.ok && r.uses && typeof r.uses === 'object') state.uses = { ...r.uses, ...state.uses };
+      });
+    }
+
+    /**
+     * The control is drawn wherever the tab HAS an order to choose, and only hidden while there is nothing to
+     * re-order — never dropped from the head. renderListOnly keeps the head, so a search that narrows the list to
+     * one row and is then cleared has to bring the control back (Codex R1-B3).
+     */
+    function syncSort() { if (sortSel) sortSel.hidden = visibleItems().length < SORT_MIN_ROWS; }
+
+    /**
+     * Re-orders one group of rows. `popular` (추천) and `saved` (내 것·팀) are the order the server already sent, so
+     * they sort by nothing — re-implementing `users_recent DESC, likes DESC` here would drift from it. Stable sort
+     * (ES2019+), so rows that tie keep the server's order under them.
+     */
+    function sortRows(rows) {
+      const key = sortKey();
+      if (!key || key === 'popular' || key === 'saved') return rows;
+      const lang = storeLang();
+      const by = key === 'title'
+        ? (a, b) => String(a.p.title || '').localeCompare(String(b.p.title || ''), lang, { sensitivity: 'base' })
+        : key === 'new'
+          ? (a, b) => ts(b.p.created_at) - ts(a.p.created_at)
+          // 'used': only by this browser's log. Rows it has never seen tie at 0 and keep the order they arrived in
+          // (the server's `updated_at DESC`) — sorting them by updated_at here would be that rule written twice.
+          : (a, b) => usedAt(b.p) - usedAt(a.p);
+      return rows.slice().sort(by);
+    }
+
     const matches = (p, q) => !q || [p.title, p.body, p.category].some((v) => v && String(v).toLowerCase().includes(q));
 
     /** Popular 추천 rows to lay under a short 내 프롬프트 — none already saved (by store id or same body). */
@@ -726,10 +827,13 @@
     function visibleItems() {
       if (!rowsShown()) return [];
       const q = state.query.toLowerCase();
-      if (state.tab === 'store') return (currentStore() || []).filter((p) => matches(p, q) && (!state.category || p.category === state.category)).map((p) => ({ p, kind: 'store' }));
-      if (state.tab === 'team') return (state.team || []).filter((p) => matches(p, q)).map((p) => ({ p, kind: 'team' }));
+      // The sort runs after the search and the category chip, so 「분류 × 최신순」 is just the two together.
+      if (state.tab === 'store') return sortRows((currentStore() || []).filter((p) => matches(p, q) && (!state.category || p.category === state.category)).map((p) => ({ p, kind: 'store' })));
+      if (state.tab === 'team') return sortRows((state.team || []).filter((p) => matches(p, q)).map((p) => ({ p, kind: 'team' })));
       if (state.tab === 'skills') return (state.skills || []).map((x) => ({ ...x, title: x.name, body: x.description })).filter((p) => matches(p, q)).map((p) => ({ p, kind: 'skill' }));
-      return (state.mine || []).filter((p) => matches(p, q)).map((p) => ({ p, kind: p.deleted ? 'undo' : p.id === state.sharingId && state.teamOrgs.length ? 'share' : 'mine' }))
+      // Only 내 것 is sorted: the 「인기 프롬프트」 fill rows under them are a different group with its own heading,
+      // and they stay last in the server's popular order (renderList reads that boundary to draw the heading).
+      return sortRows((state.mine || []).filter((p) => matches(p, q)).map((p) => ({ p, kind: p.deleted ? 'undo' : p.id === state.sharingId && state.teamOrgs.length ? 'share' : 'mine' })))
         .concat(fillItems().filter((p) => matches(p, q)).map((p) => ({ p, kind: 'store' })));
     }
 
@@ -805,6 +909,8 @@
         // `sourceLabel` comes from the background proxy (bg/constants.js PROVIDER_LABELS — the one copy of those names).
         const tag = kind === 'mine' ? p.sourceLabel : kind === 'team' ? (state.teamOrgs.length > 1 ? teamOrgName(p.org_id) : p.sourceLabel) : p.category;
         if (tag) th.appendChild(el('span', 'pp-tag', String(tag)));
+        // 추천 rows added in the last NEW_DAYS: what 최신순 is there to find, marked so it is visible without sorting.
+        if (kind === 'store' && isNewRow(p)) th.appendChild(el('span', 'pp-badge', t('badge_new')));
         main.appendChild(th);
         const body = el('div', 'pp-b');
         main.appendChild(body);
@@ -1131,6 +1237,37 @@
       search.addEventListener('input', () => { autoSkillsTab = false; state.query = search.value; state.active = 0; renderListOnly(); });   // R1-B2: typing = using this tab
       search.addEventListener('keydown', onKey);
       head.appendChild(search);
+      // Sorting (2026-12-08 user ask). Only a tab that has an order to choose (not 스킬); whether there is anything
+      // to re-order right now is syncSort()'s call, from both render paths.
+      const sortKeys = SORT_KEYS[state.tab];
+      sortSel = null;
+      if (sortKeys) {
+        const sel = el('select', 'pp-sort');
+        sel.setAttribute('aria-label', t('sort_label'));
+        sel.title = t('sort_label');
+        for (const k of sortKeys) {
+          const o = el('option', '', t('sort_' + k));
+          o.value = k;
+          if (k === sortKey()) o.selected = true;
+          sel.appendChild(o);
+        }
+        sel.addEventListener('mousedown', (e) => e.stopPropagation());   // the row list must not take the click
+        sel.addEventListener('change', () => {
+          if (!sortKeys.includes(sel.value)) return;
+          autoSkillsTab = false;                 // sorting = working in this tab (R1-B2)
+          const tab = state.tab;
+          sortChosen.add(tab);                   // a late first read must not undo this (R1-B2)
+          state.sort[tab] = sel.value;
+          state.active = 0;                      // the top row moved: select it, never a row that slid away
+          // Only the tab just chosen on, and the background does the writing: pushing all three from this copy would
+          // put our defaults over another page's choices (R1-B1).
+          send({ op: 'prefs_sort', tab, sort: sel.value });
+          track('prompt_sort', { tab, sort: sel.value });
+          renderListOnly();                      // head kept, so the <select> keeps focus for the next choice
+        });
+        head.appendChild(sel);
+        sortSel = sel;
+      }
       const x = el('button', 'pp-x', '×');
       x.type = 'button'; x.title = t('close');
       x.addEventListener('click', close);
@@ -1205,6 +1342,7 @@
       pp.appendChild(foot);
       if (old) old.replaceWith(pp); else shadow.appendChild(pp);
       renderList(list);   // attached first: the rows fill the preview pane through the shadow root
+      syncSort();
       position(pp);
       // The chosen chip in view when the wrapped row scrolls — after position(): the popover's width (and so where the
       // chips wrap) is set there (Codex R1).
@@ -1256,6 +1394,7 @@
       list.textContent = '';
       showPreview(null);
       renderList(list);
+      syncSort();
     }
 
     function onKey(e) {
@@ -1595,6 +1734,7 @@
       if (opts.onEnabledChange) { try { opts.onEnabledChange(); } catch { /* the strip's own problem */ } }
     }
     try {
+      loadPrefs();
       chrome.storage.sync.get({ promptButtonEnabled: true }, (cfg) => {
         void chrome.runtime.lastError;
         if (destroyed || enabledChangeSeen) return;   // a change already told us the newer value

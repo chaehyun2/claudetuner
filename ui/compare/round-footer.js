@@ -197,7 +197,9 @@ export function installRoundFooter(ctx) {
   /** chrome.storage.session, or null (an older browser / a context without it — the bridge is then not offered). */
   const sessionArea = () => (ctx.chrome && ctx.chrome.storage && ctx.chrome.storage.session && typeof ctx.chrome.storage.session.set === 'function' ? ctx.chrome.storage.session : null);
 
-  const flagOn = () => !!(state.status && state.status.roundFooterOn === true);
+  // #3275 U2b (R1-B1): never on a Slack cross-check page — the SW takes ONE send there, so the chips, the automatic
+  // summary and the debate bridge would each be refused (`busy`) and show an error over a finished run.
+  const flagOn = () => !state.cseMode && !!(state.status && state.status.roundFooterOn === true);
   /** The judge 「차이점 정리」 would use now (summary.js judgeDefault over the candidates), or null. */
   const defaultJudge = () => { const cands = ctx.judgeCandidates(); return cands.length ? ctx.judgeDefault(cands) : null; };
   const inDebate = () => !!(ctx.debateTab() || ctx.debateActive() || state.frozenDebate);

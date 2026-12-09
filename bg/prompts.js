@@ -54,6 +54,45 @@ export function introOp(message) {
   return run;
 }
 
+/**
+ * The picker's per-browser prefs (2026-12-08, #3266): the sort chosen per tab, and when each prompt was last used
+ * HERE (the server records only the day a 추천 row was taken, and nothing at all for 내 프롬프트).
+ * 🔴 **One writer, serialized — exactly like introOp above, and for the same reason.** Every page we run in holds
+ * its own copy in memory, so a read-modify-write in the page loses whatever another page wrote in between: storage
+ * has no compare-and-set (Codex R1-B1, twice). The page only asks.
+ * Which sort each TAB offers stays in the picker (a UI rule); these are flat allowlists so nothing else can land here.
+ */
+const SORT_PREF_KEY = 'promptPickerSort';
+const USES_KEY = 'promptPickerUses';
+const USES_MAX = 300;
+const PREF_TABS = ['mine', 'store', 'team'];
+const PREF_SORTS = ['used', 'saved', 'title', 'popular', 'new'];
+let prefsChain = Promise.resolve();
+export function prefsOp(message) {
+  const run = prefsChain.then(async () => {
+    const got = await chrome.storage.local.get([SORT_PREF_KEY, USES_KEY]);
+    const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : {});
+    const sort = obj(got[SORT_PREF_KEY]);
+    const uses = obj(got[USES_KEY]);
+    if (message.op === 'prefs_sort') {
+      if (!PREF_TABS.includes(message.tab) || !PREF_SORTS.includes(message.sort)) return { ok: false, sort, uses };
+      sort[message.tab] = message.sort;
+      await chrome.storage.local.set({ [SORT_PREF_KEY]: sort });
+    } else if (message.op === 'prefs_use') {
+      if (!ID_RE.test(String(message.id || ''))) return { ok: false, sort, uses };
+      uses[message.id] = Date.now();
+      const ids = Object.keys(uses);   // pruned oldest-first, on the copy we just read
+      if (ids.length > USES_MAX) {
+        ids.sort((a, b) => uses[a] - uses[b]).slice(0, ids.length - USES_MAX).forEach((k) => { delete uses[k]; });
+      }
+      await chrome.storage.local.set({ [USES_KEY]: uses });
+    }
+    return { ok: true, sort, uses };
+  });
+  prefsChain = run.catch(() => {});
+  return run;
+}
+
 /** GA events the picker may ask us to send, with the only params each may carry. */
 const TRACK_EVENTS = {
   prompt_picker_open: ['site', 'src'],
@@ -299,6 +338,10 @@ export function registerPromptsHandler(deps = {}) {
     }
     if (message.op === 'intro_claim' || message.op === 'intro_release') {
       introOp(message).then(sendResponse, () => sendResponse({ ok: false }));
+      return true;
+    }
+    if (message.op === 'prefs' || message.op === 'prefs_sort' || message.op === 'prefs_use') {
+      prefsOp(message).then(sendResponse, () => sendResponse({ ok: false }));
       return true;
     }
     if (message.op === 'open_login') { openLogin(sender).then(sendResponse, () => sendResponse({ ok: false })); return true; }

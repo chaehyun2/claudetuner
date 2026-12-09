@@ -7,7 +7,7 @@
 // (attached to ctx); `state.pickerKind` says which list it holds. ctx contract: see ui/compare/history.js.
 
 import { COMPARE_PROVIDERS, colIdOf, parseColId, PROVIDER_META, MODELS_CSV_AUTO, MODELS_CSV_ID_MAX, MODEL_ID_RE, MODEL_AUTO_VALUE } from './constants.js';
-import { CHATGPT_EFFORT_SEPARATOR, GEMINI_ROLE_AUTO, chatgptWorkLine, isChatgptWorkSlug, parseChatgptModelId } from '../../vendor-ai/models.js';
+import { CHATGPT_EFFORT_SEPARATOR, GEMINI_MODEL_NUMBERS, GEMINI_ROLE_AUTO, GEMINI_WEB_MODELS, chatgptWorkLine, isChatgptWorkSlug, parseChatgptModelId } from '../../vendor-ai/models.js';
 import { modelOptionText, lockedInCatalog, lockedSuffix } from './helpers.js';
 
 /** Installs the model-picker slice onto `ctx` (ctx contract: ui/compare/history.js header). */
@@ -124,6 +124,13 @@ export function installModelPicker(ctx) {
    * is so the user never gets as far as an error.)
    */
   const isWorkValue = (v) => v != null && v !== MODEL_AUTO_VALUE && isChatgptWorkSlug(parseChatgptModelId(String(v)).slug);
+  // A Gemini id the PACKAGE retired: gone from the offered list, but its lane number deliberately
+  // kept so a column saved with it still sends the number the site gave it (vendor-ai/models.js).
+  // That pair — no longer offered, still numbered — is how a retirement is recorded, and the only
+  // case a pre-session column may keep an id the catalog lacks (renderModelSelect, #3260).
+  const GEMINI_OFFERED = new Set(GEMINI_WEB_MODELS.map((m) => String(m.id)));
+  const isRetiredGeminiId = (v) => v != null && v !== MODEL_AUTO_VALUE
+    && Object.prototype.hasOwnProperty.call(GEMINI_MODEL_NUMBERS, String(v)) && !GEMINI_OFFERED.has(String(v));
   /**
    * The thread's mode is what ANSWERED — not the model the column asked for (Codex ext 1R): a
    * conversation continued from a link has no known mode, and a Work conversation asked with a
@@ -234,7 +241,7 @@ export function installModelPicker(ctx) {
   function renderPickerLabel(col) {
     const caret = col.pickerBtn.querySelector('.cmp-col-picker-caret');
     clear(col.pickerBtn);
-    col.pickerBtn.appendChild(el('span', 'cmp-col-picker-text', ctx.modelLabelOf(col.provider, col.model) || t('col_picker_auto')));
+    col.pickerBtn.appendChild(el('span', 'cmp-col-picker-text', ctx.modelDisplayOf(col.provider, col.model) || t('col_picker_auto')));
     if (caret) col.pickerBtn.appendChild(caret); else col.pickerBtn.appendChild(el('span', 'cmp-col-picker-caret', '▾'));
   }
   /**
@@ -422,6 +429,36 @@ export function installModelPicker(ctx) {
       kept = savedWork;
       value = kept;
     }
+    // 🔴 BEFORE the session a GEMINI column keeps its own saved id the menu no longer carries, the
+    // same way (claude-tuner #3260). Falling to the catalog default means Auto, and the sibling-collision
+    // guard above does NOT catch that: its gate is `known.has(toValue(current))`, which a retired id
+    // fails by definition. So a saved 「4 Hydrogen Thinking」 column beside a `gemini:auto` column sent
+    // ONE request twice — two debate seats answering as one model, the usage spent twice, which is the
+    // exact harm the collision guard was written for (1.40.0 batch review). Keeping the id also keeps
+    // the column's ID and the model it SENDS in agreement, so the pre-session list still marks that
+    // choice taken (the mismatch is what let `carryWorkLine` hand out a duplicate before).
+    // Only an id MEASURED into GEMINI_MODEL_NUMBERS is kept: gemini.google.com answers a retired id by
+    // substituting a model server-side instead of failing (D1 `compare_events` 11-29~12-06 — every send
+    // with `e051ce1aa80aa576` was answered, none of them by it), and the request carries that id's lane
+    // number, which the default (3 = pro) would misstate. An id nothing measured still falls to Auto.
+    // The model Google then serves MAY coincide with what Auto picks — that is its call, not ours, and
+    // every turn reports the model that actually answered.
+    // 🔴 RETIRED, not merely absent from THIS account's picker. Pre-session the account's own
+    // picker is authoritative (#1929): a model it lacks while the package still OFFERS it must resolve
+    // to a row the account can actually run — keeping it would send this account a model it cannot
+    // select. So the keep applies only to an id the PACKAGE dropped. 4 Neon missing from one account's
+    // picker is the first case; `e051ce1aa80aa576` is the second.
+    // 🔴 The column's OWN saved model only — never the provider's stored SEED. ChatGPT keeps a Work
+    // seed because losing it would leave Work MODE (a correctness need, batch review #1); Gemini has no
+    // mode, so Auto is a safe resolution for an `auto` column, and keeping the seed would quietly turn
+    // 「let Gemini pick」 into one retired lane on a stale SW record — with the column still keyed `auto`.
+    // It buys nothing here either: a seed that collides with a sibling's laid-out model is already skipped.
+    const ownGemini = current != null ? toValue(current) : null;
+    if (kept == null && !state.sessionStarted && col.provider === 'gemini' && ownGemini != null
+      && !known.has(ownGemini) && isRetiredGeminiId(ownGemini)) {
+      kept = ownGemini;
+      value = kept;
+    }
     clear(sel);
     for (const m of list) {
       // 🔴 gemini.google.com's own 「Auto mode」 row (vendor-ai v0.52.1 `role: 'auto'`) reads as a second
@@ -443,7 +480,10 @@ export function installModelPicker(ctx) {
       sel.appendChild(o);
     }
     if (kept != null && !known.has(kept)) {
-      const o = el('option', null, ctx.modelLabelOf(col.provider, kept));
+      // A kept id the menu no longer carries is NAMED (modelDisplayOf), never shown as the raw id:
+      // a Gemini id reads as a hex hash (`e051ce1aa80aa576`), and the picker list takes an option's
+      // own text (catalogOf below), so the echo would surface on the menu too (claude-tuner #3109).
+      const o = el('option', null, ctx.modelDisplayOf(col.provider, kept));
       o.value = kept;
       o.setAttribute('value', kept);
       o.setAttribute('selected', 'selected');

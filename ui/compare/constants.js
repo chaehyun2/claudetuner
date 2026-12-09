@@ -269,6 +269,11 @@ export const HTTP_UNAUTHORIZED = 401;
 export const HTTP_FORBIDDEN = 403;
 export const HTTP_NOT_FOUND = 404;
 export const HTTP_TOO_MANY = 429;
+export const HTTP_CONFLICT = 409;
+// #3275 U2b: a Slack cross-check consume the server fenced off (409, worker routes/compare.ts) and the SW's own
+// refusal (bg/compare.js CSE_CODE_CONSUME_REFUSED — an echo missing, the token moved).
+export const CODE_CSE_FENCED = 'cse_fenced';
+export const CODE_CONSUME_REFUSED = 'consume_refused';
 export const CODE_COMPARE_QUOTA = 'compare_quota';
 export const CODE_RATE_LIMITED = ERROR_CODES.RATE_LIMITED;
 export const CODE_NO_TARGETS = 'no_targets';

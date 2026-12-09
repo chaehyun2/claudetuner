@@ -14,7 +14,8 @@ import {
 } from './bg/constants.js';
 import { getActivityState, setActivityState, ACTIVITY_STATES } from './bg/activity.js';
 import { bt } from './bg/i18n.js';
-import { extTokenEmail, extTokenSrc, mayReplaceStoredToken, decodeJwtPayload } from './bg/ext-token-claims.js';
+import { extTokenEmail, extTokenEmailRaw, extTokenSrc, mayReplaceStoredToken, decodeJwtPayload } from './bg/ext-token-claims.js';
+import { createCseJobs, CSE_WAKE_MSG } from './bg/cse-jobs.js';
 import { PROFILE_PHOTO_KEY, profilePhotoRecord } from './bg/profile-photo.js';
 import { maybeSilentRelogin, declinedReason, buildSilentAuthUrl, SILENT_RECOVERED_KEY, SILENT_GA_EVENT, SILENT_OPT_OUT_KEY } from './bg/silent-relogin.js';
 import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, setStatus, getUsageHistory, authedFetch, getExtToken, setExtToken, setExtTokenIf, setExtTokenNoDowngrade, markProvenIfStored, getOrCreateInstallId, isServerSyncPaused, TOKEN_RETRY_ALARM } from './bg/storage.js';
@@ -705,6 +706,9 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     sendResponse({ success: false, error: 'origin_not_allowed' });
     return false;
   }
+  // #3275 U2c: the dashboard just turned on 「Slack에서 크로스체크 부르기」 — poll now instead of at the slow cadence.
+  // Trusted for nothing else: the message carries no data, and the runner's own 15 s floor bounds how often it polls.
+  if (message?.type === CSE_WAKE_MSG) { cseJobs.wake(); sendResponse({ ok: true }); return false; }
   // A share page's 「이어서 질문하기」 (#1784 U4) — the compare controller checks the origin itself.
   if (compareController.handleExternalMessage(message, sender, sendResponse)) return true;
   // Our prompt pages' 「Claude / ChatGPT / Gemini」: open that site with the prompt typed in (#2584, bg/prompts.js).
@@ -1266,6 +1270,7 @@ async function setupAlarm() {
   // apart): a no-op for logged-in installs, and it cannot repeat on every service-worker wake.
   await maybeSendFirstGatedBeacon();
   await updateAdFlushAlarm(); // periodic ad impression/click counter flush (design §5.4)
+  await cseJobs.ensureScheduled(); // #3275 U2 Slack cross-check poll (cadence from the server)
 }
 
 // Gated-install beacon alarm (#1122) — twice a day. Only a login-first / token-lost install ever
@@ -1655,6 +1660,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (cseJobs.onAlarm(alarm)) return;   // #3275 U2 Slack cross-check poll
   // Wake-from-sleep retries (30s / 60s alarms)
   if (alarm.name.startsWith(WAKE_RETRY_ALARM)) {
     console.log(`[Claude Tuner] Wake retry alarm: ${alarm.name}`);
@@ -1899,7 +1905,18 @@ const compareController = createCompareController({
   planLabel: planDisplayName,
   // Usage analytics (ux3 item 8): the page's COMPARE_EVENTs and the SW's own `consume`, as cmp_*.
   sendGAEvent,
+  // #3275 U2: a `?cse=` compare page is admitted only by the Slack cross-check runner (nonce + tab + frame + URL).
+  cse: { admit: (port) => cseJobs.admit(port) },
 });
+// #3275 U2: Slack cross-check runner — polls for questions asked in Slack and runs them in a background compare tab.
+// Gated by flags.json `compare_slack` (with `compare`) on this side and by the server's own switch.
+const cseJobs = createCseJobs({
+  authedFetch, getConfig, getExtToken, extTokenEmailRaw, getOrCreateInstallId,
+  isEnabled: () => compareController.fetchCompareSlackFlag(),
+  tabs: chrome.tabs, windows: chrome.windows, runtime: chrome.runtime, alarms: chrome.alarms,
+});
+// Every SW start, not only install/startup: an SW that died mid-job may have consumed the single-shot alarm (R1-B1).
+cseJobs.ensureScheduled();
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === COMPARE_PORT_NAME) compareController.onConnect(port);
 });

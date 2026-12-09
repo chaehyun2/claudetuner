@@ -8,7 +8,7 @@
 // they were in compare.js (test/mutants/compare-page.json anchors on them). The ctx contract is
 // written up in history.js.
 
-import { COMPARE_PORT_NAME, SESSION_ID_RE, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_TOO_MANY, CODE_COMPARE_QUOTA, CODE_NO_TARGETS, CODE_BUSY, CODE_NETWORK_ERROR, CODE_NO_TAB, CODE_PROVIDER_ERROR, CODE_ABORTED, CODE_SESSION_ENDED, CUT_STREAM_ERROR, CUT_RETRACTED, RETRACTION_MAX, PORT_MSG_PING, KEEPALIVE_MS, KEEPALIVE_MAX_IDLE_MS, CODE_SEND_FAILED, SEND_KIND_SUMMARY, SEND_KIND_RETRY, CROSSCHECK_SEND_KINDS, SEND_VIA_COLUMN, GATE_CODES, PROVIDER_BUSY_CODES, STAGE_SEND_START, TTFT_BADGE_STAGES, STAGE_TOOL_USE, BADGE_SEARCHING, BADGE_WAITING, BADGE_UPLOADING, STAGE_ATTACHMENT_UPLOADED } from './constants.js';
+import { COMPARE_PORT_NAME, SESSION_ID_RE, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, HTTP_TOO_MANY, CODE_COMPARE_QUOTA, CODE_NO_TARGETS, CODE_BUSY, CODE_NETWORK_ERROR, CODE_NO_TAB, CODE_PROVIDER_ERROR, CODE_ABORTED, CODE_SESSION_ENDED, HTTP_CONFLICT, CODE_CSE_FENCED, CODE_CONSUME_REFUSED, CUT_STREAM_ERROR, CUT_RETRACTED, RETRACTION_MAX, PORT_MSG_PING, KEEPALIVE_MS, KEEPALIVE_MAX_IDLE_MS, CODE_SEND_FAILED, SEND_KIND_SUMMARY, SEND_KIND_RETRY, CROSSCHECK_SEND_KINDS, SEND_VIA_COLUMN, GATE_CODES, PROVIDER_BUSY_CODES, STAGE_SEND_START, TTFT_BADGE_STAGES, STAGE_TOOL_USE, BADGE_SEARCHING, BADGE_WAITING, BADGE_UPLOADING, STAGE_ATTACHMENT_UPLOADED } from './constants.js';
 import { autoGrow, sendableTargets, answeredTurn, exampleSentCode, answerTiming } from './helpers.js';
 import { attachmentsForRound, roundOwnsTray } from './attachments.js';
 import { isImageType, attachKindOf } from './attach-types.js';
@@ -27,6 +27,11 @@ export function installPort(ctx) {
     // #2026: while the hidden 「what to ask next」 send is out, its round's messages are its own (suggest.js).
     if (state.suggestInFlight && ctx.onSuggestMessage && ctx.onSuggestMessage(msg)) return;
     switch (msg.type) {
+      // #3275 U2b: the Slack question, over the admitted port (only a ?cse= page acts on it).
+      case 'CSE_JOB': {
+        if (state.cseMode && ctx.onCseJob) ctx.onCseJob(msg);
+        return;
+      }
       // The pasted conversation was read (#1651). A RECEIPT, never the words: the worker keeps the
       // transcript for the round it composes, and what arrives here is what the chip is made of.
       case 'LINK_OK': {
@@ -457,6 +462,12 @@ export function installPort(ctx) {
 
   function renderConsumeFail(msg) {
     const status = Number(msg.status);
+    // #3275 U2b: a Slack run whose job is no longer this browser's (another generation, cancelled, re-queued) or
+    // whose consume the SW refused — not an error the person can fix here, and not a quota or login problem.
+    if (state.cseMode && (status === HTTP_CONFLICT || msg.code === CODE_CSE_FENCED || msg.code === CODE_CONSUME_REFUSED)) {
+      ctx.showNotice('warn', [t('cse_fenced')]);
+      return;
+    }
     if (status === HTTP_TOO_MANY && msg.code === CODE_COMPARE_QUOTA) {
       track('quota_exhausted', {});
       if (state.roundGen !== state.quotaGen) { ctx.refreshQuota(); return; } // a 429 decided before a beta reset (§5): the fresh read says whether it still holds — no snapshot, no notice, and NO epoch bump (a fresh status read in flight must land — 2R)
@@ -592,6 +603,9 @@ export function installPort(ctx) {
       // sent and the SW keeps no clients for it. Roll the round back completely so a retry starts
       // clean — leaving `participated` turns behind let a later FOLLOWUP name a provider the new
       // session never sent to (Codex 2R #29). A resume that dies this way stays resumable.
+      // #3275 U2b: the SW dropped a Slack page before handing it the question — not admitted (reloaded, opened by
+      // hand, or the job already went back). Nothing was sent.
+      if (state.cseMode && !state.cseJobSeen) { ctx.showNotice('warn', [t('cse_not_admitted')]); return; }
       if (!state.sessionStarted || state.resuming) {
         const wasResuming = state.resuming;
         state.resuming = false;
@@ -647,7 +661,9 @@ export function installPort(ctx) {
   let lastMessageAt = null;
   let lastMessageType = '';
   let lastPingAt = null;
-  const keepaliveWanted = () => !!state.port && state.sessionStarted && !state.sessionEnded && !state.disabled;
+  // #3275 U2b: a Slack page keeps the SW awake from the moment its port is admitted — the readiness and the consume
+  // before CONSUME_OK are where an idle SW would otherwise die (§9 heartbeat).
+  const keepaliveWanted = () => !!state.port && (state.sessionStarted || state.cseMode) && !state.sessionEnded && !state.disabled;
   function startKeepalive() {
     if (keepaliveTimer != null || !keepaliveWanted()) return;
     keepaliveTimer = clock.setInterval(tickKeepalive, KEEPALIVE_MS);

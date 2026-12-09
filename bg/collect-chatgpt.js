@@ -19,7 +19,7 @@ import { getConfig, appendUsageHistory, postSnapshot, getOrCreateInstallId, reso
 import { syncChatGPTVatStatus } from './vat.js';
 import { syncChatGPTTraining } from './training.js';
 import { syncChatGPTProModelSignal } from './pro-model-signal.js';
-import { AUTO_PATH_CAPABILITY, flushAutoReports } from './plan-auto.js';
+import { AUTO_PATH_CAPABILITY, consentUiFor, flushAutoReports } from './plan-auto.js';
 import { handleAutoChatgptOrder, checkChatgptReservation, readPlanAutoWait, clearPlanAutoWait, sweepOrphanChatgptTab } from './plan-auto-chatgpt.js';
 import { trackPendingSend } from './collect-lock.js';
 import { gateProviderSnapshot, shouldForceProviderPost } from './send-gate.js';
@@ -778,6 +778,8 @@ async function sendChatGPTSnapshot(org, chatgptEmail, plan, { forceExtraOrg = fa
   // #2332: this build executes automatic ChatGPT downgrade orders (bg/plan-auto-chatgpt.js). The server
   // delivers one only on a ChatGPT POST that declares it (and ≥ its ChatGPT version floor).
   payload.plan_auto_exec = AUTO_PATH_CAPABILITY;
+  const consentUi = await consentUiFor(payload.user_email);   // #3281 §9.2 I5 — see bg/plan-auto.js
+  if (consentUi) payload.consent_ui = consentUi;
   void sweepOrphanChatgptTab();
   // #2503: why the last automatic order run waited (no tab, session, read) — the server records it in AE only.
   const planAutoWait = await readPlanAutoWait();

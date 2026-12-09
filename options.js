@@ -158,6 +158,20 @@ function _markAdminOrderDirtyAndSave() { _adminOrderDirty = true; autoSave(); }
 // otherwise commit out of order and re-enable a consent the member just turned off (Codex R1).
 let _adminOrderSync = Promise.resolve();
 let _adminOrderSyncSeq = 0;
+// #3281 plan §9.5 — the split cards. On only while the last GET said split === true; otherwise (flag
+// off, an older worker) the coupled boxes above work exactly as before.
+let _consentSplit = false;
+let _optConfig = null;
+const _papFieldSeq = {};   // field → seq of its newest queued save (each field: newest wins)
+// Its own counter: bumping _adminOrderSyncSeq here would make a queued radio save think a newer radio
+// save exists and drop itself.
+let _papSeq = 0;
+// The account whose setting is on screen (set by the last good GET). A save made after the extension
+// switched accounts must not land on the new one with the old card's values (U3 R1-B6).
+let _optLoadedEmail = null;
+// A GET is in flight — a held-back radio choice retries the load only when none is (U3 R1-B3).
+let _adminOrderLoading = false;
+const PAP_ORG_STATUSES = ['live', 'org', 'none'];
 
 function _autoOptConsentChecked() {
   const cb = document.getElementById('auto-opt-consent');
@@ -189,16 +203,37 @@ function _autoOptCgChecked() {
 function _loadAutoOptConsent(config) {
   const cb = document.getElementById('auto-opt-consent');
   if (!cb) return;
+  _optConfig = config;
   cb.addEventListener('change', _markAdminOrderDirtyAndSave);
   document.getElementById('auto-opt-consent-cg')?.addEventListener('change', _markAdminOrderDirtyAndSave);
+  [['pap-rec', 'allow_auto_rec'], ['pap-cg', 'allow_auto_chatgpt'], ['pap-waitlist', 'personal_waitlist']].forEach(([id, field]) => {
+    const box = document.getElementById(id);
+    // The value is the click's, taken now: a refused save's re-read may redraw the box before this
+    // queued save runs, and reading it then would turn a revoke into a grant (U3 R1-B2).
+    box?.addEventListener('change', () => _papSave(field, box.checked));
+  });
+  _fetchAdminOrderSetting(config);
+}
+
+/** GET /admin-order-setting → render. Also the re-read after a refused split save. */
+function _fetchAdminOrderSetting(config) {
+  _adminOrderLoading = true;
   chrome.storage.local.get({ lastStatus: null }, async (status) => {
     const email = status.lastStatus?.snapshot?.user_email;
-    if (!email) return;
+    if (!email) { _adminOrderLoading = false; return; }
     try {
       const res = await _authedFetch(config, `${config.serverUrl.replace(/\/+$/, '')}/api/snapshots/admin-order-setting?user_email=${encodeURIComponent(email)}`);
       if (!res.ok) return;
       const data = await res.json();
       if (typeof data.allow_auto_rec !== 'boolean' || typeof data.admin_order_auto_approve !== 'boolean') return;
+      // Another account than the one on screen: every edit made on this page was made against the old
+      // account's card — drop them, so the re-read neither keeps its radio nor re-sends it (U3 R2 B6).
+      if (_optLoadedEmail && email !== _optLoadedEmail) {
+        _adminOrderDirty = false;
+        _optRadioTouched = false;
+        _optEnteredAutoHere = false;
+        for (const k of Object.keys(_papFieldSeq)) _papFieldSeq[k] = 0;
+      }
       // The server is the source of truth for both flags: a stale local `auto` flag would otherwise
       // let the next autosave overwrite (and revoke) what the server holds.
       // …unless the member already chose on this page: their choice is in flight and wins.
@@ -208,6 +243,16 @@ function _loadAutoOptConsent(config) {
         _selectRadio('optimization-group', want);
         _optModeShown = want;
         chrome.storage.local.set({ ct_admin_order_auto_approve: data.admin_order_auto_approve });
+      }
+      _optLoadedEmail = email;
+      _applyConsentSplit(data);
+      if (_consentSplit) {
+        // Split: the boxes above are hidden and the radio grants nothing. A radio choice made before
+        // this answer was held back (_syncAdminOrderSetting) — send it now, on the split contract.
+        _autoOptConsentLoaded = true;
+        _autoOptCgLoaded = true;
+        if (_adminOrderDirty) autoSave();
+        return;
       }
       const autoNow = getRadioValue('optimization-group') === 'auto';
       const keepEntered = _optEnteredAutoHere && autoNow;
@@ -219,8 +264,95 @@ function _loadAutoOptConsent(config) {
       }
       // The earlier PATCH went out without the consents; send them now that the boxes are real.
       if (keepEntered && (!data.allow_auto_rec || data.allow_auto_chatgpt === false)) _markAdminOrderDirtyAndSave();
+      else if (_adminOrderDirty) autoSave();   // a radio choice held back until this answer
     } catch { /* offline/old server: the box stays disabled and the PATCH omits allow_auto_rec */ }
+    finally { _adminOrderLoading = false; }
   });
+}
+
+/** Switch between the coupled boxes and the split card from one GET answer (#3281 plan §9.5). */
+function _applyConsentSplit(data) {
+  _consentSplit = data.split === true;
+  // The radio grants nothing in split mode, so an `auto` entered here earlier is no longer a consent
+  // choice — left set, a later fall back to the coupled contract would grant both (U3 R1-B1).
+  if (_consentSplit) _optEnteredAutoHere = false;
+  const org = PAP_ORG_STATUSES.includes(data.org_status) ? data.org_status : 'none';
+  for (const id of ['auto-opt-consent-row', 'auto-opt-consent-cg-row', 'auto-opt-consent-note']) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = _consentSplit ? 'none' : '';
+  }
+  // The admin-order radio means nothing without an org — hidden there, as on the dashboard (§9.4).
+  const poCard = document.getElementById('plan-order-card');
+  if (poCard) poCard.style.display = (_consentSplit && org === 'none') ? 'none' : '';
+  const card = document.getElementById('plan-auto-personal-card');
+  if (!card) return;
+  card.style.display = _consentSplit ? '' : 'none';
+  if (!_consentSplit) return;
+  const status = document.getElementById('pap-status');
+  status.setAttribute('data-i18n', `pap_status_${org}`);
+  status.textContent = t(`pap_status_${org}`);
+  const member = org !== 'none';
+  document.getElementById('pap-consents').style.display = member ? '' : 'none';
+  document.getElementById('pap-waitlist-row').style.display = member ? 'none' : '';
+  const boxes = { 'pap-rec': data.allow_auto_rec, 'pap-cg': data.allow_auto_chatgpt, 'pap-waitlist': data.personal_waitlist };
+  for (const [id, v] of Object.entries(boxes)) {
+    const box = document.getElementById(id);
+    if (box) { box.checked = v === true; box.disabled = false; }
+  }
+}
+
+/** One field per save through PATCH /api/snapshots/personal-consent (each field writes its own column
+ *  only). Shares the admin-order queue so saves commit in click order. */
+function _papSave(field, value) {
+  const cfg = _optConfig;
+  if (!_consentSplit || !cfg) return;
+  const seq = ++_papSeq;
+  _papFieldSeq[field] = seq;
+  _adminOrderSync = _adminOrderSync.then(async () => {
+    if (_papFieldSeq[field] !== seq) return; // a newer click on this field is queued (or a refusal dropped it)
+    const email = await _papEmail(cfg);
+    if (email === undefined) showToast(t('pap_save_failed'));
+    if (!email) return;
+    const ok = await _papPatch(cfg, { user_email: email, [field]: value, ext_version: chrome.runtime.getManifest().version });
+    if (ok) showToast(t('auto_saved'));
+  });
+}
+
+/** The account to save for — only the one whose setting is on screen. After an account switch the
+ *  card shows the old account: refuse and re-read instead of writing its values to the new one (null).
+ *  undefined = no account known right now (e.g. a failed collect replaced lastStatus) — nothing refused. */
+async function _papEmail(cfg) {
+  const { lastStatus } = await chrome.storage.local.get({ lastStatus: null });
+  const email = lastStatus?.snapshot?.user_email;
+  if (!email) return undefined;
+  if (email === _optLoadedEmail) return email;
+  _papRefused(cfg);
+  return null;
+}
+
+/** PATCH the split contract. On refusal (409 flag turned off, 404 worker rolled back) or a network error,
+ *  re-read the server and show its truth. Resolves to whether it saved. */
+async function _papPatch(cfg, body, onRefused) {
+  try {
+    const res = await _authedFetch(cfg, `${cfg.serverUrl.replace(/\/+$/, '')}/api/snapshots/personal-consent`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) return true;
+  } catch { /* fall through */ }
+  onRefused?.();
+  _papRefused(cfg);
+  return false;
+}
+
+/** A split save did not land: drop the queued ones (they were made against what is now unknown), say so,
+ *  and re-read the server's truth onto the screen. */
+function _papRefused(cfg) {
+  for (const k of Object.keys(_papFieldSeq)) _papFieldSeq[k] = 0;
+  _optEnteredAutoHere = false;
+  showToast(t('pap_save_failed'));
+  _fetchAdminOrderSetting(cfg);
 }
 
 /** Push `auto_approve` (+ the consent once loaded) to the server. Called from every autosave. */
@@ -228,14 +360,34 @@ function _syncAdminOrderSetting(cfg) {
   // Until the server's values are on screen, the radio may show a stale local flag; an autosave of
   // some unrelated setting would then send `auto_approve:false` and revoke a seeded consent the
   // member never saw. So before the load, only an explicit radio choice is sent (Codex R1).
-  if (!_autoOptConsentLoaded && !_optRadioTouched) return;
-  if (!_adminOrderDirty) return; // nothing of this setting changed here — never push stale boxes
+  // #3281: and an explicit choice too waits for the answer — until then this page cannot know whether
+  // the server runs the split contract, where the old `auto_approve:false` would revoke consents the
+  // radio no longer governs. The answer re-sends a held-back choice (_fetchAdminOrderSetting).
+  // Held back, not dropped: retry the load (whose answer re-sends it) and tell doSave it was not sent.
+  if (!_autoOptConsentLoaded) {
+    if (_adminOrderDirty && !_adminOrderLoading) _fetchAdminOrderSetting(cfg);
+    return !_adminOrderDirty;
+  }
+  if (!_adminOrderDirty) return true; // nothing of this setting changed here — never push stale boxes
   const seq = ++_adminOrderSyncSeq;
   _adminOrderSync = _adminOrderSync.then(async () => {
     if (seq !== _adminOrderSyncSeq) return; // a newer save is queued — it carries the latest state
     _adminOrderDirty = false; // a change made while this request is in flight marks it again
     // Read the controls when the request is SENT, not when it was queued.
     const autoApproveVal = getRadioValue('optimization-group') === 'auto';
+    if (_consentSplit) {
+      // Split: the radio is the admin-order setting alone — it grants and revokes nothing (§9.2 I1).
+      const email = await _papEmail(cfg);
+      // No account known: keep the change pending — the next autosave retries it (U3 R2 B1).
+      if (email === undefined) { _adminOrderDirty = true; return; }
+      if (!email) { _optRadioTouched = false; return; }
+      // Refused: let the re-read put the radio back to the server's value (not the unsaved click).
+      if (await _papPatch(cfg, { user_email: email, admin_order_auto_approve: autoApproveVal, ext_version: chrome.runtime.getManifest().version },
+        () => { _optRadioTouched = false; })) {
+        chrome.storage.local.set({ ct_admin_order_auto_approve: autoApproveVal });
+      }
+      return;
+    }
     const body = { auto_approve: autoApproveVal, ext_version: chrome.runtime.getManifest().version };
     // Omitted until loaded: an unloaded box shows nothing real, and omitting leaves the server row as is.
     if (_autoOptConsentLoaded) body.allow_auto_rec = autoApproveVal && _autoOptConsentChecked();
@@ -255,6 +407,7 @@ function _syncAdminOrderSetting(cfg) {
       chrome.storage.local.set({ ct_admin_order_auto_approve: autoApproveVal });
     } catch { _adminOrderDirty = true; /* offline: the next autosave retries with the then-current state */ }
   });
+  return true;
 }
 
 /** Select a radio without firing its onChange (initRadioGroup's click handler would autosave). */
@@ -387,8 +540,9 @@ function doSave() {
     config.notifyRpNew = document.getElementById('notify-rp-new').checked;
   }
 
-  // Sync plan change request settings to server
-  _syncAdminOrderSetting(config);
+  // Sync plan change request settings to server. false = the radio change is held until the server
+  // answers — the toast must not claim it saved (U3 R1-B3).
+  const adminOrderSent = _syncAdminOrderSetting(config);
 
   chrome.storage.sync.set(config, () => {
     // Poll alarm is owned by background.js (activity-adaptive + server cadence) — the
@@ -414,6 +568,7 @@ function doSave() {
       }
     });
 
+    if (!adminOrderSent) { showToast(t('pap_save_held')); return; }
     showToast(_lastInteractedCard ? `${_lastInteractedCard} ${t('auto_saved')}` : t('auto_saved'));
   });
 }
@@ -505,6 +660,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         _optModeShown = optMode;
         initRadioGroup('optimization-group', optMode, (v) => {
           _optRadioTouched = true;
+          if (_consentSplit) {
+            // Split: the consents live in their own card; the radio touches none of them (§9.2 I1).
+            _optModeShown = v;
+            _markAdminOrderDirtyAndSave();
+            return;
+          }
           // Choosing `auto` is the member's own act, so both consents start checked (2026-10-18
           // decision); they can uncheck either. Re-clicking `auto` keeps what they set.
           const entering = v === 'auto' && _optModeShown !== 'auto';

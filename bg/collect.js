@@ -21,7 +21,7 @@ import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,
   acceptPlanOrder, reportPlanOrderResult,
 } from './plan.js';
-import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY } from './plan-auto.js';
+import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, consentUiFor } from './plan-auto.js';
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS, isUsableTab } from '../vendor-ai/sites.js';
 import { upsertClaudeOrg, shouldKeepSkippedOrg } from './org-merge.js';
@@ -960,6 +960,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // primary Claude POST — the one whose response handles plan_order below. Without it the server
       // never delivers a source='auto' order to this browser.
       plan_auto_exec: AUTO_PATH_CAPABILITY,
+      // #3281 §9.2 I5 — see bg/plan-auto.js. undefined (dropped by JSON) unless the options page shows this account.
+      consent_ui: await consentUiFor(userEmail),
       // #1445 step B. 🔴 A CLAIM from the request BODY — the server stores it under `claimed_`
       // and never lets it overwrite what it derived from the request's own headers.
       // Spread, not assigned: an unreadable platform must be ABSENT, never `null`.

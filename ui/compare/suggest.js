@@ -171,7 +171,7 @@ export function installSuggest(ctx) {
   let prefNow = null;
   const on = () => {
     const st = state.status;
-    if (!st) return false;
+    if (!st || state.cseMode) return false; // #3275 U2b: a Slack page sends once — no hidden follow-up send
     if (prefNow === null) return st.suggestOn === true;
     return prefNow && (st.suggestAvailable === true || st.suggestOn === true);
   };

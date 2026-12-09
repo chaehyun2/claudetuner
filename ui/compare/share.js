@@ -68,7 +68,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 /** Installs the share slice onto `ctx` (ctx contract: ui/compare/history.js header). */
 export function installShare(ctx) {
   const { chrome, doc, state, t, el, clear, track, clock } = ctx;
-  const shareOn = () => !!(state.status && state.status.shareOn === true);
+  // #3275 U2b: never on a Slack cross-check page — its answers went to Slack and nothing of it is kept.
+  const shareOn = () => !state.cseMode && !!(state.status && state.status.shareOn === true);
   const storage = () => ctx.historyStorage || null;
   const oneClick = SHARE_ONE_CLICK && !(ctx.win && ctx.win.__ctShareClassic === true);
   // #1985 decision 3: a conversation with ANY incognito service is still shared (the user's own

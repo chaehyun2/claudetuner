@@ -567,6 +567,9 @@ export const COMPARE_SUGGEST_FLAG_FIELD = 'compare_suggest';
 // non-boolean = false; default OFF until the privacy statement ships). Answered as COMPARE_STATUS.historySyncOn.
 // It gates UPLOADING, listing and downloading; deleting never needs it (taking a copy down must always work).
 export const COMPARE_HISTORY_SYNC_FLAG_FIELD = 'compare_history_sync';
+// #3275 U2: the Slack cross-check runner (bg/cse-jobs.js) — same contract (needs `compare`, missing / non-boolean
+// = false). Off = the extension never claims a job, whatever the server says; it is the release-side kill switch.
+export const COMPARE_SLACK_FLAG_FIELD = 'compare_slack';
 // The ops of runtime message COMPARE_HISTORY (see historyRequest).
 export const HISTORY_SYNC_OPS = Object.freeze(['list', 'get', 'put', 'delete', 'clear']);
 // The user's own switch for them (options page 「AI 크로스체크」 card, chrome.storage.sync — options.js saves it with the
@@ -1066,6 +1069,8 @@ function catalogPending(provider, source) {
 export const PORT_MSG = Object.freeze({
   SEND: 'SEND', FOLLOWUP: 'FOLLOWUP', ABORT: 'ABORT', READ_LINK: 'READ_LINK', LINK_OK: 'LINK_OK', LINK_FAIL: 'LINK_FAIL',
   CONSUME_OK: 'CONSUME_OK', CONSUME_FAIL: 'CONSUME_FAIL',
+  // SW → page, Slack cross-check only (#3275 U2): the question of the job this page was opened for.
+  CSE_JOB: 'CSE_JOB',
   MODEL: 'MODEL', CHUNK: 'CHUNK', DONE: 'DONE', ERROR: 'ERROR', ALL_DONE: 'ALL_DONE', DIAG: 'DIAG', MODELS: 'MODELS', ACTIVITY: 'ACTIVITY', IMAGE: 'IMAGE',
 });
 // Activity (package v0.5.0, 2026-09-18): the provider's PROCESS while it works — thinking text,
@@ -1119,6 +1124,21 @@ export const SW_CODES = Object.freeze({
   LINK_CONTEXT_MISSING: 'link_context_missing', // a column of a link round never received the context (#1651)
   STATUS_UNAVAILABLE: 'status_unavailable', // COMPARE_RESET: the reset succeeded, the status re-read did not
 });
+
+// Slack cross-check (#3275 U2) — codes the SW reports for a job (server allow-list: worker cse-core
+// CSE_CLIENT_FAIL_CODES; anything else is stored as 'unknown').
+export const CSE_CODE_PORT_LOST = 'port_lost';
+/** consume refused the fence, answered without echoing it, or the token moved to another account. */
+export const CSE_CODE_CONSUME_REFUSED = 'consume_refused';
+/** A page URL that names a cross-check job (`?cse=`), whatever its value. */
+export function hasCseParam(url) {
+  try { return new URL(url).searchParams.has('cse'); } catch { return false; }
+}
+/** A column's error code as the result route accepts it (`^[a-z0-9_]{1,32}$`). */
+export function cseErrorCode(code) {
+  const c = String(code ?? '').toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 32);
+  return c || 'unknown';
+}
 
 // The TWO kinds of cut the page has to tell apart, and the only values `DONE.cutReason` ever
 // carries (#1527). The vendored clients report `partial: true` with a free-text `cutReason` whose
@@ -2092,6 +2112,10 @@ export function createCompareController({
   syncEntitlement = null,
   readCollectedOrgs, planLabel, sendGAEvent,
   drainPendingHides = null,
+  // Slack cross-check, #3275 U2 in bg/cse-jobs.js: `{ admit: port => job | null }`. A compare page opened
+  // with `?cse=` drives a session ONLY when admit answers its job — the nonce, tab, top frame and exact URL
+  // are checked there. Optional: without it every `?cse=` port is refused.
+  cse = null,
   // `() => Promise<[{authuser, email}]>` — the Google accounts signed in NOW, read fresh by the
   // SW (bg/api-gemini.js listGeminiAccounts after invalidating its cache). Optional: without it the
   // collected orgs answer, which can lag a sign-out by a collection cycle.
@@ -2360,20 +2384,20 @@ export function createCompareController({
       // {on:true, at:<+1y>} row hid the strip button and 「요약·비교」 for good).
       // `cta` / `summary` are read as conjunctions with `on` (Codex batch-1 #5): a row written as
       // {on:false, summary:true} must not answer a gate the page itself does not have.
-      if (cached && typeof cached.on === 'boolean' && typeof cached.cta === 'boolean' && typeof cached.summary === 'boolean' && typeof cached.debate === 'boolean' && typeof cached.share === 'boolean' && typeof cached.footer === 'boolean' && typeof cached.factChip === 'boolean' && typeof cached.suggest === 'boolean' && typeof cached.historySync === 'boolean' && typeof cached.at === 'number') {
+      if (cached && typeof cached.on === 'boolean' && typeof cached.cta === 'boolean' && typeof cached.summary === 'boolean' && typeof cached.debate === 'boolean' && typeof cached.share === 'boolean' && typeof cached.footer === 'boolean' && typeof cached.factChip === 'boolean' && typeof cached.suggest === 'boolean' && typeof cached.historySync === 'boolean' && typeof cached.slack === 'boolean' && typeof cached.at === 'number') {
         const age = now() - cached.at;
-        if (age < COMPARE_FLAG_TTL_MS && age > -COMPARE_FLAG_FUTURE_SKEW_MS) return { on: cached.on, cta: cached.on && cached.cta === true, summary: cached.on && cached.summary === true, debate: cached.on && cached.debate === true, share: cached.on && cached.share === true, footer: cached.on && cached.footer === true, factChip: cached.on && cached.factChip === true, suggest: cached.on && cached.suggest === true, historySync: cached.on && cached.historySync === true };
+        if (age < COMPARE_FLAG_TTL_MS && age > -COMPARE_FLAG_FUTURE_SKEW_MS) return { on: cached.on, cta: cached.on && cached.cta === true, summary: cached.on && cached.summary === true, debate: cached.on && cached.debate === true, share: cached.on && cached.share === true, footer: cached.on && cached.footer === true, factChip: cached.on && cached.factChip === true, suggest: cached.on && cached.suggest === true, historySync: cached.on && cached.historySync === true, slack: cached.on && cached.slack === true };
       }
     } catch { /* unreadable cache = miss */ }
     return null;
   }
   async function writeFlagCache(flags) {
-    try { await storage.set({ [COMPARE_FLAG_CACHE_KEY]: { on: flags.on === true, cta: flags.cta === true, summary: flags.summary === true, debate: flags.debate === true, share: flags.share === true, footer: flags.footer === true, factChip: flags.factChip === true, suggest: flags.suggest === true, historySync: flags.historySync === true, at: now() } }); } catch { /* best effort */ }
+    try { await storage.set({ [COMPARE_FLAG_CACHE_KEY]: { on: flags.on === true, cta: flags.cta === true, summary: flags.summary === true, debate: flags.debate === true, share: flags.share === true, footer: flags.footer === true, factChip: flags.factChip === true, suggest: flags.suggest === true, historySync: flags.historySync === true, slack: flags.slack === true, at: now() } }); } catch { /* best effort */ }
   }
   // FAIL-SAFE like fetchFolderAvailable: any fetch/parse error, non-2xx or a missing/invalid
   // `compare` field reads as dark. A network error does not poison the cache. Neither `cta` nor
   // `summary` can be true while `on` is false (both are buttons that need the page).
-  const DARK = Object.freeze({ on: false, cta: false, summary: false, debate: false, share: false, footer: false, factChip: false, suggest: false, historySync: false });
+  const DARK = Object.freeze({ on: false, cta: false, summary: false, debate: false, share: false, footer: false, factChip: false, suggest: false, historySync: false, slack: false });
   async function fetchCompareFlags() {
     const cached = await readFlagCache();
     if (cached !== null) return cached;
@@ -2395,6 +2419,7 @@ export function createCompareController({
             factChip: on && !!(json && json[COMPARE_FACT_CHIP_FLAG_FIELD] === true),
             suggest: on && !!(json && json[COMPARE_SUGGEST_FLAG_FIELD] === true),
             historySync: on && !!(json && json[COMPARE_HISTORY_SYNC_FLAG_FIELD] === true),
+            slack: on && !!(json && json[COMPARE_SLACK_FLAG_FIELD] === true),
           };
           await writeFlagCache(flags);
           return flags;
@@ -2410,6 +2435,10 @@ export function createCompareController({
   /** The page/shell gate alone (`compare`). */
   async function fetchCompareFlag() {
     return (await fetchCompareFlags()).on;
+  }
+  /** The Slack cross-check runner's gate (`compare` && `compare_slack`). */
+  async function fetchCompareSlackFlag() {
+    return (await fetchCompareFlags()).slack === true;
   }
 
   // ── Example prompts (same CDN, same cache discipline as the flags) ──────────────────────
@@ -3491,7 +3520,7 @@ export function createCompareController({
   }
 
   // ── Streaming session: one Port = one session = one client per provider ──────────────────
-  function createSession(port) {
+  function createSession(port, cseJob = null) {
     // The compare tab's Gemini account (#1953), fixed at the session's first send: every Gemini
     // column of the session — the first, one joining on a follow-up, a fresh suggestion — is on it.
     const sessionTabId = port.sender?.tab?.id;
@@ -3599,9 +3628,46 @@ export function createCompareController({
     }
 
     const post = (msg) => {
+      if (cseJob) cseObserve(msg);
       if (torndown) return;
       try { port.postMessage(msg); } catch { /* page gone — onDisconnect tears down */ }
     };
+
+    // ── Slack cross-check (#3275 U2) ─────────────────────────────────────────────────────────────
+    // 🔴 The SW, not the page, holds the job's rules: one SEND and nothing after it, history off for every
+    // provider whatever the page says, the consume fence, and the result is what the SW itself posted
+    // (DONE/ERROR per column) — the page only renders and keeps the SW awake.
+    let cseSent = false;
+    let cseSettled = false;
+    const cseColumns = new Map();   // colId → {provider, model, text, error_code?}
+    const cseSettle = (outcome) => {
+      if (!cseJob || cseSettled) return;
+      cseSettled = true;
+      try { cseJob.onSettled?.(outcome); } catch { /* the job module reports on its own */ }
+      // 🔴 The job is over: close the provider tabs it opened NOW, not on port teardown — the person may keep the
+      // compare page in front to read it, and that must not keep the provider tabs too (R1-B5). After a settle
+      // nothing more is sent on this port (runSend refuses), so no client is needed again.
+      if (!torndown) Promise.resolve().then(cseReleaseProviders).catch(() => {});
+    };
+    function cseReleaseProviders() {
+      if (torndown) return;          // teardown disposes them itself
+      const all = [...clients.values(), ...freshClients.values()];
+      clients.clear();
+      freshClients.clear();
+      for (const c of all) Promise.resolve().then(() => c.dispose()).catch(() => {});
+    }
+    function cseObserve(msg) {
+      if (cseSettled || !msg) return;
+      if (msg.type === PORT_MSG.DONE && typeof msg.col === 'string') {
+        cseColumns.set(msg.col, { provider: msg.provider, model: msg.model ?? null, text: String(msg.text ?? '') });
+      } else if (msg.type === PORT_MSG.ERROR && typeof msg.col === 'string') {
+        cseColumns.set(msg.col, { provider: msg.provider, model: null, text: '', error_code: cseErrorCode(msg.code) });
+      } else if (msg.type === PORT_MSG.ALL_DONE) {
+        cseSettle({ kind: 'result', columns: [...cseColumns.values()] });
+      } else if (msg.type === PORT_MSG.CONSUME_FAIL) {
+        cseSettle({ kind: 'failed', status: msg.status, code: msg.code });
+      }
+    }
 
     // One client INSTANCE per column (`col` = {id, provider, model}); same-provider columns are
     // separate instances riding the same pinned tab.
@@ -3617,7 +3683,9 @@ export function createCompareController({
         const continuation = kept && Object.hasOwn(pendingResume, col.id) ? pendingResume[col.id] : null;
         delete pendingResume[col.id];
         if (continuation) logInfo(col.provider, 'resume', { col: col.id, keys: Object.keys(continuation) });
-        client = createClient(col.provider, clientDeps, clientOptions(col.provider, kept, continuation, sessionGemini));
+        // A cross-check job closes the provider tabs IT opened when it ends (a tab the user had stays).
+        const opts = clientOptions(col.provider, kept, continuation, sessionGemini);
+        client = createClient(col.provider, clientDeps, cseJob ? { ...opts, closeOwnedTabsOnDispose: true } : opts);
         clients.set(col.id, client);
       }
       return client;
@@ -3735,13 +3803,24 @@ export function createCompareController({
       let resp;
       try {
         const config = await getConfig();
-        resp = await authedFetch(config, `${config.serverUrl}/api/compare/consume`, { method: 'POST', headers: { ...JSON_HEADERS }, body: JSON.stringify(stats) });
+        // 🔴 Slack cross-check: the consume IS the execution fence (§4) — `?cse=<id>.<gen>`, and the request
+        // is pinned to the account that claimed the job (a token switched since then sends nothing).
+        const fence = cseJob ? `?cse=${cseJob.id}.${cseJob.gen}` : '';
+        resp = await authedFetch(config, `${config.serverUrl}/api/compare/consume${fence}`, { method: 'POST', headers: { ...JSON_HEADERS }, body: JSON.stringify(stats) },
+          cseJob ? { requireTokenEmail: cseJob.email } : undefined);
+        if (resp === null) return { ok: false, fail: { status: 0, code: CSE_CODE_CONSUME_REFUSED } };
       } catch (e) {
         return { ok: false, fail: { status: 0, code: SW_CODES.NETWORK_ERROR, message: String(e?.message || e) } };
       }
       const body = await readJson(resp);
       // Exactly 200 — the contract names the status, and a 2xx that is not it is not a debit we
       // recognise (a proxy's 202/204 with a stale body must not release a send).
+      // 🔴 A cross-check send needs the server's echo of THIS fence: a worker that does not know the fence
+      // (rolled back) answers a plain 200 and would release an unfenced send (§4 구버전 워커 우회 차단).
+      if (cseJob && resp.status === CONSUME_OK_STATUS && body?.ok === true
+        && !(body.cse_fence && body.cse_fence.id === cseJob.id && body.cse_fence.gen === cseJob.gen)) {
+        return { ok: false, fail: { status: resp.status, code: CSE_CODE_CONSUME_REFUSED } };
+      }
       if (resp.status === CONSUME_OK_STATUS && body && body.ok === true) {
         // `event_id` names the row the outcome will complete; anything but a positive integer =
         // no row to complete = no outcome for this round.
@@ -3991,6 +4070,12 @@ export function createCompareController({
     }
 
     async function runSend(message, followup) {
+      // 🔴 A cross-check session asks its ONE question once: no follow-up, no second send.
+      if (cseJob && (followup || cseSent)) {
+        post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.BUSY });
+        return;
+      }
+      if (cseJob) cseSent = true;
       if (running) {
         post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.BUSY });
         return;
@@ -4080,21 +4165,27 @@ export function createCompareController({
         // link or a resumed history entry turns history on for its own session — and must not
         // overwrite the user's stored 「시크릿 대화」 preference.
         const once = message.saveHistoryOnce === true;
-        if (!clients.size) {
-          sessionSaveBy = carried !== null ? (once ? carried : applySaveBy(carried)) : await loadSaveBy();
-        } else if (carried !== null && !once) {
-          applySaveBy(carried);
+        if (cseJob) {
+          // 🔴 Slack cross-check (§4 기록): no provider keeps the conversation, whatever the wire says, and the
+          // user's stored preference is neither read into this session nor written from it.
+          sessionSaveBy = uniformSaveBy(false);
+        } else {
+          if (!clients.size) {
+            sessionSaveBy = carried !== null ? (once ? carried : applySaveBy(carried)) : await loadSaveBy();
+          } else if (carried !== null && !once) {
+            applySaveBy(carried);
+          }
+          // #1985: a `once` SEND may name the user's own choice separately (`saveHistoryPrefBy`, a complete
+          // map — a link forced its provider on for this session only): that one IS stored, never used here.
+          if (!followup && once && isSaveBy(message.saveHistoryPrefBy)) applySaveBy(normalizeSaveBy(message.saveHistoryPrefBy, false));
         }
-        // #1985: a `once` SEND may name the user's own choice separately (`saveHistoryPrefBy`, a complete
-        // map — a link forced its provider on for this session only): that one IS stored, never used here.
-        if (!followup && once && isSaveBy(message.saveHistoryPrefBy)) applySaveBy(normalizeSaveBy(message.saveHistoryPrefBy, false));
         // Resume (ux3 item 6): what this SEND asks the clients it constructs to continue. See
         // `pendingResume` — read here, after the session's flag is known, so clientFor can refuse
         // it for an incognito session in one place.
         // A FOLLOWUP keeps the seeds a SEND{resume} left for providers whose client does not
         // exist yet (a column first asked in a later follow-up continues its own conversation —
         // batch-3 Codex #1); only a SEND replaces the map (an empty one for a plain SEND).
-        if (!followup) pendingResume = sanitizeResumeMap(message.resume);
+        if (!followup) pendingResume = cseJob ? {} : sanitizeResumeMap(message.resume);
         // The pasted link (#1651). Both halves of the one read READ_LINK did are spent HERE, and
         // the link is spent whatever happens next: a round that takes it owns it, and the next
         // question must not silently inherit a conversation the user attached to this one
@@ -4282,6 +4373,9 @@ export function createCompareController({
       if (torndown) return;
       torndown = true;
       abortAll();
+      // The page went away before the round settled: the server decides what that means (claimed → may
+      // re-queue; running → never), the SW only says the port was lost.
+      cseSettle({ kind: 'failed', status: 0, code: CSE_CODE_PORT_LOST });
       const all = [...clients.values(), ...freshClients.values()];
       clients.clear();
       freshClients.clear();
@@ -4389,6 +4483,8 @@ export function createCompareController({
     port.onMessage.addListener(onPortMessage);
     port.onDisconnect.addListener(teardown);
     sessions.add(session);
+    // The question reaches the page only here, over the admitted port — never in the URL (§9).
+    if (cseJob) post({ type: PORT_MSG.CSE_JOB, question: cseJob.question });
     return session;
   }
 
@@ -4401,6 +4497,19 @@ export function createCompareController({
       try { port.disconnect(); } catch { /* ignore */ }
       return false;
     }
+    // 🔴 A page opened for a Slack cross-check job is admitted only by the job module (nonce + tab + top
+    // frame + exact URL, consumed on first use). Anything else carrying `?cse=` is refused outright —
+    // it never becomes an ordinary session that could still send.
+    if (hasCseParam(senderUrl)) {
+      let job = null;
+      try { job = cse?.admit?.(port) || null; } catch { job = null; }
+      if (!job) {
+        try { port.disconnect(); } catch { /* ignore */ }
+        return true;
+      }
+      createSession(port, job);
+      return true;
+    }
     createSession(port);
     return true;
   }
@@ -4410,6 +4519,7 @@ export function createCompareController({
     handleExternalMessage,
     onConnect,
     fetchCompareFlag,
+    fetchCompareSlackFlag,
     /** Number of live streaming sessions (diagnostics / tests). */
     sessionCount: () => sessions.size,
   };

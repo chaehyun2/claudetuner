@@ -31,6 +31,18 @@ import { CLAUDE_ORGS_PATH, isUsableTab } from '../vendor-ai/sites.js';
 
 /** Sent as `plan_auto_exec` on Claude snapshot POSTs. Must equal AUTO_PATH_CAPABILITY in the worker. */
 export const AUTO_PATH_CAPABILITY = 1;
+/** Sent as `consent_ui` on snapshot POSTs and execute requests (#3281 plan §9.2 I5): this build's options
+ *  page shows a consent that stands apart from the admin-order radio as it is. Only such a browser may
+ *  receive or run an order whose consent exists under the split definition alone. Must equal
+ *  CONSENT_UI_SPLIT in worker/src/services/plan-auto/settings.ts. */
+export const CONSENT_UI_SPLIT = 2;
+/** `consent_ui` for a POST made as `userEmail`: declared only when the options page (which reads the
+ *  account from lastStatus.snapshot) can show that account's split card. A ChatGPT-only install, or the
+ *  first cycle after an account switch, has no such card on screen — it must not claim one (U3 R1-B5). */
+export async function consentUiFor(userEmail) {
+  const { lastStatus } = await chrome.storage.local.get({ lastStatus: null });
+  return userEmail && lastStatus?.snapshot?.user_email === userEmail ? CONSENT_UI_SPLIT : undefined;
+}
 
 /** Outcome codes — must match OUTCOME in worker/src/services/plan-auto/exec.ts. */
 export const AUTO_OUTCOME = Object.freeze({
@@ -369,7 +381,7 @@ export async function requestExecute(config, po, userEmail, installId) {
     const res = await withDeadline(authedFetch(config, `${config.serverUrl}/api/snapshots/plan-order-execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ order_id: po.order_id, user_email: userEmail, install_id: installId }),
+      body: JSON.stringify({ order_id: po.order_id, user_email: userEmail, install_id: installId, consent_ui: await consentUiFor(userEmail) }),
       signal: ctrl.signal,
     }), EXECUTE_TIMEOUT_MS);
     const status = res?.status || 0;
