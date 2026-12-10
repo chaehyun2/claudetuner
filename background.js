@@ -341,6 +341,9 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     // Belt-and-braces, not the contract: bg/upgrade-gate.js keys the record on the ext version
     // and drops a stale one on read, so recovery does not depend on this listener firing.
     await clearUpgradeBlocked();
+    // #3428: the shared API key is gone from the bundle and nothing reads `apiKey` any more; drop
+    // the copy older builds persisted so it stops syncing between the user's browsers.
+    try { await chrome.storage.sync.remove('apiKey'); } catch (_) { /* best-effort */ }
     const { intervalExplicitlySet } = await chrome.storage.sync.get(['intervalExplicitlySet']);
     if (intervalExplicitlySet === undefined) {
       await chrome.storage.sync.set({ intervalExplicitlySet: false });

@@ -3,7 +3,6 @@
 import { CLAUDE_CLIENT_HEADERS, SITE_ORIGINS } from '../vendor-ai/sites.js';
 
 export const DEFAULT_SERVER_URL = 'https://api.claudetuner.com';
-export const DEFAULT_API_KEY = 'claude-manager-dev-key-2024';
 export const SITE_URL = 'https://claudetuner.com';
 // Static announcements feed on the CDN (ACAO:*). Read by the popup (ui/notices.js) and the
 // update-time what's-new check (bg/whats-new.js). usage-shared.js is a classic content script and

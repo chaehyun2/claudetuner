@@ -424,7 +424,7 @@ async function postHeartbeat(cfg, { email, errorCode, extVersion, syncPaused, dr
 export async function reportSyncPauseState() {
   try {
     const cfg = await getConfig();
-    if (!cfg.serverUrl || !cfg.apiKey) return false;
+    if (!cfg.serverUrl) return false;
     const { accountCache } = await chrome.storage.local.get('accountCache');
     // 🔴 THE SAME EXPRESSION SHAPE AS THE FAILURE-PATH HEARTBEAT, not merely the same intent:
     // test/ingest-identity-guard.mjs checks every heartbeat identity site for the gate-then-resolve
@@ -504,8 +504,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
 
   const config = await getConfig();
 
-  if (!config.serverUrl || !config.apiKey) {
-    const error = 'Server URL 또는 API Key가 설정되지 않았습니다. 옵션 페이지에서 설정해주세요.';
+  if (!config.serverUrl) {
+    const error = 'Server URL이 설정되지 않았습니다. 옵션 페이지에서 설정해주세요.';
     await setStatus({ error, timestamp: Date.now() });
     return { success: false, error };
   }
@@ -2052,7 +2052,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         await chrome.storage.local.get({ lastHeartbeatAt: null, [HEARTBEAT_RETRY_KEY]: null });
       if (isHeartbeatDue({ lastHeartbeatAt, retry: hbRetry })) {
         const cfg = await getConfig();
-        if (cfg.serverUrl && cfg.apiKey) {
+        if (cfg.serverUrl) {
           const ver = chrome.runtime.getManifest().version;
           // 🔴 THE SAME RESOLVER THE COLLECTORS USE (#834). This used to be `accountCache?.email`
           // raw, which gave the heartbeat its own identity rule — and the resolver ranks the

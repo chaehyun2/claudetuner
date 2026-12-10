@@ -157,7 +157,7 @@ export async function loadFitnessMatrix() {
   // Fetch from server
   try {
     const cfg = await new Promise(r =>
-      chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, apiKey: CT_CONFIG.DEFAULT_API_KEY }, r)
+      chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r)
     );
     if (!cfg.serverUrl) return;
 
@@ -213,7 +213,7 @@ function sendReviewNudgeAction(action) {
   recordReviewNudgeAction(action, {
     storage: chrome.storage.local,
     getConfig: () => new Promise((r) =>
-      chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, apiKey: CT_CONFIG.DEFAULT_API_KEY }, r)),
+      chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r)),
     authedFetch: _authedFetch,
   });
 }

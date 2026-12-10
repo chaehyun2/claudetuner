@@ -706,7 +706,7 @@ export function showMultiOrgBadges(collectedOrgs) {
       state.collectedOrgs.forEach(o => { o.isPrimary = (o.uuid === org.uuid); });
       chrome.storage.local.set({ collectedOrgs: state.collectedOrgs });
       chrome.storage.sync.set({ selectedOrgId: org.uuid });
-      chrome.storage.sync.get({ serverUrl: '', apiKey: '' }, (cfg) => {
+      chrome.storage.sync.get({ serverUrl: '' }, (cfg) => {
         if (!cfg.serverUrl) return;
         chrome.storage.local.get({ lastStatus: null }, async (local) => {
           const email = local.lastStatus?.snapshot?.user_email;

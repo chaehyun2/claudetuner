@@ -1,5 +1,5 @@
 import { extTokenScope, extTokenEmail, extTokenEmailRaw, extTokenSrc } from './ext-token-claims.js';
-import { DEFAULT_INTERVAL_MINUTES, DEFAULT_SERVER_URL, DEFAULT_API_KEY, ALARM_NAME, AUTH_BLOCK_BACKOFF_BASE_MS, AUTH_BLOCK_BACKOFF_CAP_MS, TOKEN_RETRY_BASE_MS, TOKEN_RETRY_MAX_ATTEMPTS, TOKEN_RETRY_COOLDOWN_MS } from './constants.js';
+import { DEFAULT_INTERVAL_MINUTES, DEFAULT_SERVER_URL, ALARM_NAME, AUTH_BLOCK_BACKOFF_BASE_MS, AUTH_BLOCK_BACKOFF_CAP_MS, TOKEN_RETRY_BASE_MS, TOKEN_RETRY_MAX_ATTEMPTS, TOKEN_RETRY_COOLDOWN_MS } from './constants.js';
 import { withStorageLock } from './serialize.js';
 import { appendPoint, readHistory, HISTORY_UPDATED } from './usage-history-db.js';
 import { noteServerFailure, noteServerSuccess } from './send-gate.js';
@@ -16,7 +16,6 @@ export async function getConfig() {
     chrome.storage.sync.get(
       {
         serverUrl: DEFAULT_SERVER_URL,
-        apiKey: DEFAULT_API_KEY,
         intervalMinutes: DEFAULT_INTERVAL_MINUTES,
         intervalExplicitlySet: false,
         optimizationMode: 'notify_only',
@@ -649,15 +648,16 @@ export async function setServerSyncPaused(paused) {
 
 
 /**
- * Build auth headers for server requests.
- * Uses ext_token (Bearer) if available, otherwise falls back to shared API key.
+ * Build auth headers for server requests: the ext_token (Bearer) if there is one, otherwise NONE.
+ *
+ * 🔴 There is no shared-key fallback any more (#3428). The extension used to send a shared API key
+ * that shipped in this public bundle; the server refused it everywhere that mattered, and a key
+ * every install carries authenticates nobody. A signed-out install now sends no credential, and the
+ * server answers the ingest/heartbeat POSTs with the same 401 `login_required` it gave the key.
  */
-export async function getAuthHeaders(config) {
+export async function getAuthHeaders(_config) {
   const extToken = await getExtToken();
-  if (extToken) {
-    return { 'Authorization': `Bearer ${extToken}` };
-  }
-  return { 'X-API-Key': config.apiKey };
+  return extToken ? { 'Authorization': `Bearer ${extToken}` } : {};
 }
 
 /**
@@ -952,7 +952,7 @@ export async function noteTokenWithheld(response, sentToken, { result, email = n
   return scheduled;
 }
 
-/** Extract the Bearer token from a getAuthHeaders() result, or null if API_KEY. */
+/** Extract the Bearer token from a getAuthHeaders() result, or null when signed out. */
 export function bearerFromAuthHeaders(auth) {
   return auth?.Authorization?.startsWith('Bearer ') ? auth.Authorization.slice(7) : null;
 }
@@ -960,20 +960,20 @@ export function bearerFromAuthHeaders(auth) {
 /**
  * POST JSON as a CORS "simple request" — NO custom headers (a string body defaults
  * to Content-Type: text/plain), auth embedded in the body as `_auth` (ext_token if
- * present, shared API key otherwise). Because no preflight-triggering header is
+ * present, nothing otherwise — #3428). Because no preflight-triggering header is
  * set, the browser skips the OPTIONS round-trip entirely (~53k req/day on
  * /api/snapshots — ~11% of all worker traffic). Server counterpart: authMiddleware
  * scheme 3 (worker/src/middleware/auth.ts), which strips `_auth` before processing.
  * Requires the worker deployed with body-auth support BEFORE this ships in a release.
  *
  * Returns { response, sentToken } — sentToken is the ext_token actually sent
- * (null on API_KEY fallback) for race-safe clearExtTokenIfMatches on 401/403.
+ * (null when signed out) for race-safe clearExtTokenIfMatches on 401/403.
  */
 export async function simplePost(config, url, payload) {
   const extToken = await getExtToken();
   const response = await fetch(url, {
     method: 'POST',
-    body: JSON.stringify({ ...payload, _auth: extToken || config.apiKey }),
+    body: JSON.stringify(extToken ? { ...payload, _auth: extToken } : payload),
   });
   return { response, sentToken: extToken || null };
 }

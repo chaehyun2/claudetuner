@@ -86,7 +86,7 @@ const _track = (name, params) => { if (typeof sendGAEvent === 'function') sendGA
 
 async function _fetchSetting(email) {
   try {
-    const cfg = await chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, apiKey: CT_CONFIG.DEFAULT_API_KEY });
+    const cfg = await chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL });
     if (!cfg.serverUrl) return null;
     const res = await _authedFetch(cfg, `${cfg.serverUrl.replace(/\/+$/, '')}/api/snapshots/admin-order-setting?user_email=${encodeURIComponent(email)}`);
     if (!res.ok) return null;

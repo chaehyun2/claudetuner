@@ -126,11 +126,10 @@ function updateThemeButtons(mode) {
 
 // Authenticated fetch = THE authedFetch in bg/storage.js (#2065). This page is a classic script, so
 // the module comes in through a dynamic import (like bg/review-nudge.js below). The hand copy that
-// used to live here lacked the 403 scope_insufficient → needsFullLogin branch. The API-key default
-// mirrors ui/auth.js: this page has always fallen back to CT_CONFIG when apiKey is empty.
+// used to live here lacked the 403 scope_insufficient → needsFullLogin branch.
 async function _authedFetch(cfg, url, options = {}) {
   const { authedFetch } = await import('./bg/storage.js');
-  return authedFetch({ ...cfg, apiKey: cfg.apiKey || CT_CONFIG.DEFAULT_API_KEY }, url, options);
+  return authedFetch(cfg, url, options);
 }
 
 // === Plan settings summary (#3369) ===
@@ -266,7 +265,6 @@ function autoSave() {
 
 function doSave() {
   const serverUrl = document.getElementById('server-url').value.replace(/\/+$/, '');
-  const apiKey = document.getElementById('api-key').value.trim();
   // Collection interval is no longer user-set — managed automatically (adaptive +
   // server cadence). Keep intervalExplicitlySet=false so the server poll hint always
   // applies, and never overwrite the stored intervalMinutes (idle base) from here.
@@ -306,7 +304,7 @@ function doSave() {
   const notifyCollectFail = document.getElementById('notify-collect-fail').checked;
   const notifyAuthBlockedFollowup = document.getElementById('notify-authblock-followup').checked;
 
-  const config = { serverUrl, apiKey: apiKey || CT_CONFIG.DEFAULT_API_KEY, intervalExplicitlySet, collectClaude, collectChatGPT, collectGemini, usageDisplayMode, thresholdWarn, thresholdDanger, sidebarUsageEnabled, inputUsageEnabled, foldersEnabled, chatgptSidebarUsageEnabled, chatgptInputUsageEnabled, chatgptDotsInputUsageEnabled, foldersEnabledChatgpt, geminiSidebarUsageEnabled, geminiInputUsageEnabled, compareEnabled, compareMsgButtonEnabled, compareSuggestEnabled, promptButtonEnabled, notifyLeftover, notifyResetSoon, notifyResetDone, notifyUsageWarn, notifyUsageDanger, notifyWeeklyReport, notifyPlanChange, notifyCollectFail, notifyAuthBlockedFollowup };
+  const config = { serverUrl, intervalExplicitlySet, collectClaude, collectChatGPT, collectGemini, usageDisplayMode, thresholdWarn, thresholdDanger, sidebarUsageEnabled, inputUsageEnabled, foldersEnabled, chatgptSidebarUsageEnabled, chatgptInputUsageEnabled, chatgptDotsInputUsageEnabled, foldersEnabledChatgpt, geminiSidebarUsageEnabled, geminiInputUsageEnabled, compareEnabled, compareMsgButtonEnabled, compareSuggestEnabled, promptButtonEnabled, notifyLeftover, notifyResetSoon, notifyResetDone, notifyUsageWarn, notifyUsageDanger, notifyWeeklyReport, notifyPlanChange, notifyCollectFail, notifyAuthBlockedFollowup };
   // #2092 P2 reset-pass toggles — written only once their stored state has been shown. Before that
   // the boxes hold no decision (options.html leaves them unchecked), and saving them would turn
   // every one OFF for a user who only touched another setting.
@@ -418,10 +416,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Load saved settings
   chrome.storage.sync.get(
-    { serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, apiKey: CT_CONFIG.DEFAULT_API_KEY, intervalMinutes: 10, intervalExplicitlySet: false, collectClaude: true, collectChatGPT: true, collectGemini: true, usageDisplayMode: '7d', thresholdWarn: 80, thresholdDanger: 95, sidebarUsageEnabled: true, inputUsageEnabled: true, foldersEnabled: true, chatgptSidebarUsageEnabled: true, chatgptInputUsageEnabled: true, chatgptDotsInputUsageEnabled: true, foldersEnabledChatgpt: true, geminiSidebarUsageEnabled: true, geminiInputUsageEnabled: true, compareEnabled: true, compareMsgButtonEnabled: true, compareSuggestEnabled: true, promptButtonEnabled: true, notifyLeftover: true, notifyResetSoon: true, notifyResetDone: true, notifyUsageWarn: false, notifyUsageDanger: true, notifyWeeklyReport: true, notifyPlanChange: true, notifyCollectFail: true, notifyAuthBlockedFollowup: true },
+    { serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, intervalMinutes: 10, intervalExplicitlySet: false, collectClaude: true, collectChatGPT: true, collectGemini: true, usageDisplayMode: '7d', thresholdWarn: 80, thresholdDanger: 95, sidebarUsageEnabled: true, inputUsageEnabled: true, foldersEnabled: true, chatgptSidebarUsageEnabled: true, chatgptInputUsageEnabled: true, chatgptDotsInputUsageEnabled: true, foldersEnabledChatgpt: true, geminiSidebarUsageEnabled: true, geminiInputUsageEnabled: true, compareEnabled: true, compareMsgButtonEnabled: true, compareSuggestEnabled: true, promptButtonEnabled: true, notifyLeftover: true, notifyResetSoon: true, notifyResetDone: true, notifyUsageWarn: false, notifyUsageDanger: true, notifyWeeklyReport: true, notifyPlanChange: true, notifyCollectFail: true, notifyAuthBlockedFollowup: true },
     (config) => {
       document.getElementById('server-url').value = config.serverUrl;
-      document.getElementById('api-key').value = config.apiKey;
 
       // Plan settings: read-only summary, changed on the dashboard (#3369)
       _loadPlanSummary(config);
@@ -633,7 +630,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     m.recordReviewNudgeAction(action, {
       storage: chrome.storage.local,
       getConfig: () => new Promise((r) =>
-        chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, apiKey: CT_CONFIG.DEFAULT_API_KEY }, r)),
+        chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r)),
       authedFetch: _authedFetch,
     });
     if (typeof sendGAEvent === 'function') sendGAEvent(event, { source: 'options' });

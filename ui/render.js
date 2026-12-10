@@ -848,7 +848,7 @@ export async function renderEmailMismatchWarning() {
 
 function _linkCfg() {
   return new Promise(r =>
-    chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, apiKey: CT_CONFIG.DEFAULT_API_KEY }, r)
+    chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r)
   );
 }
 
