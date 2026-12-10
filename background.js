@@ -3,8 +3,6 @@ import { accountDeletedLifted } from './bg/block-state.js';
 import { sendGAEvent, pinnedState, authState, providerPermState, installTypeState, sidebarFoldTransitions } from './bg/analytics.js';
 import {
   ALARM_NAME, ALARM_EXPIRE_PREFIX, RESET_ALARM_KEYS, ALARM_BOOST, ALARM_WEEKLY_REPORT, ALARM_REC,
-  DEFAULT_INTERVAL_MINUTES, FREE_PLAN_INTERVAL_MINUTES,
-  LOCAL_ACTIVE_INTERVAL_MINUTES, LOCAL_BACKGROUND_INTERVAL_MINUTES,
   VISIBILITY_THROTTLE_MS, POPUP_COLLECT_THROTTLE_MS,
   NOTIF_ID_ALERT,
   DEFAULT_SERVER_URL, SITE_URL,
@@ -16,9 +14,8 @@ import { getActivityState, setActivityState, ACTIVITY_STATES } from './bg/activi
 import { bt } from './bg/i18n.js';
 import { extTokenEmail, extTokenEmailRaw, extTokenSrc, mayReplaceStoredToken, decodeJwtPayload } from './bg/ext-token-claims.js';
 import { createCseJobs, CSE_WAKE_MSG } from './bg/cse-jobs.js';
-import { PROFILE_PHOTO_KEY, profilePhotoRecord } from './bg/profile-photo.js';
-import { maybeSilentRelogin, declinedReason, buildSilentAuthUrl, SILENT_RECOVERED_KEY, SILENT_GA_EVENT, SILENT_OPT_OUT_KEY } from './bg/silent-relogin.js';
-import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, setStatus, getUsageHistory, authedFetch, getExtToken, setExtToken, setExtTokenIf, setExtTokenNoDowngrade, markProvenIfStored, getOrCreateInstallId, isServerSyncPaused, TOKEN_RETRY_ALARM } from './bg/storage.js';
+import { maybeSilentRelogin, declinedReason, SILENT_RECOVERED_KEY, SILENT_OPT_OUT_KEY } from './bg/silent-relogin.js';
+import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, setStatus, getUsageHistory, authedFetch, getExtToken, setExtToken, setExtTokenNoDowngrade, markProvenIfStored, getOrCreateInstallId, isServerSyncPaused, TOKEN_RETRY_ALARM } from './bg/storage.js';
 import { fetchClaudeApi } from './bg/api.js';
 import { CWS_EXT_ID } from './ui/compare/constants.js';
 import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from './bg/grantable.js';
@@ -27,7 +24,11 @@ import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-no
 import { REC_SEEN_KEY, REC_NOTICE_KEY, recNoticeKey } from './bg/rec-notice.js';
 import { clearUpgradeBlocked } from './bg/upgrade-gate.js';
 import { SEND_CODE_REASON, sendCodeReasonFromThrown } from './bg/send-code-error.js';
-import { scheduleWeeklyReport, sendWeeklyReport, logNotification, checkPromoPush, notifyAuthBlockedOnce, checkAuthBlockedLadder, maybeOpenAuthBlockedTab, authBlockRecoveryParams, AUTH_TAB_MARKER_KEY, AUTH_LADDER_LAST_STAGE, AUTH_LADDER_KEYS, flushNotifCounters, bumpNotifCounter, notifCategoryFromId, createCountedNotification, checkResetPassNotifications, resetPassNotifUrl, notifyLoginOfferOnce, loginOfferEmailFromId, LOGIN_OFFER_DONE_NOTIF_ID } from './bg/notifications.js';
+import { scheduleWeeklyReport, sendWeeklyReport, logNotification, flushNotifCounters, bumpNotifCounter, notifCategoryFromId, createCountedNotification, loginOfferEmailFromId, LOGIN_OFFER_DONE_NOTIF_ID } from './bg/notifications.js';
+import { notifyAuthBlockedOnce, checkAuthBlockedLadder, maybeOpenAuthBlockedTab, authBlockRecoveryParams, AUTH_TAB_MARKER_KEY, AUTH_LADDER_LAST_STAGE, AUTH_LADDER_KEYS } from './bg/notif-auth-blocked.js';
+import { checkResetPassNotifications, resetPassNotifUrl } from './bg/notif-reset-pass.js';
+import { runResetPassAuto } from './bg/reset-pass-auto.js';
+import { checkPromoPush } from './bg/notif-promo-push.js';
 import {
   detectPlan, refineTeamPlan, executePlanChange, cancelDowngrade, downgradeTo,
   acceptPlanOrder, reportPlanOrderResult, dismissRecommendationServer, muteRecommendationServer,
@@ -42,7 +43,7 @@ import { collectChatGPT } from './bg/collect-chatgpt.js';
 import { getProviderState, displayableProviderError, snoozeProviderError, reportClaudeCollectSkipped } from './bg/provider-state.js';
 import { collectGemini } from './bg/collect-gemini.js';
 import { fetchRecommendations } from './bg/rec-fetch.js';
-import { maybeSendInstallBeacon, maybeSendFirstGatedBeacon, beaconJitterMinutes } from './bg/install-beacon.js';
+import { maybeSendInstallBeacon, maybeSendFirstGatedBeacon } from './bg/install-beacon.js';
 import { leftoverNotifUrl } from './bg/leftover.js';
 import { hasProviderPermission, registerChatGPTScripts, unregisterChatGPTScripts, injectChatGPTOpenTabs, registerGeminiScripts, unregisterGeminiScripts, injectGeminiOpenTabs, injectPanels, CLAUDE_REINJECT, revivePanelsInTab, hasClaudeSession, mergeChatGPTOrgs, mergeGeminiOrgs, maybeCollectGeminiForTab, onChatGPTAccountCookieChanged } from './bg/providers.js';
 import { getResetNotifContext, resolveResetWindow, scheduleExpireAlarms } from './bg/reset-alarms.js';
@@ -52,7 +53,6 @@ import { isChatGPTLoggedIn } from './bg/api-chatgpt.js';
 import { isGeminiLoggedIn, geminiAuthuserOfUrl, listGeminiAccounts, invalidateGeminiAccounts } from './bg/api-gemini.js';
 import { createCompareController, COMPARE_PORT_NAME } from './bg/compare.js';
 import { createDebateNotifier } from './bg/debate-notify.js';
-import { createEntitlementCache } from './bg/entitlement-cache.js';
 import { createClient as createAiWebClient, listModels as listAiWebModels, drainPendingHides } from './vendor-ai/index.js';
 // The whole module too, for an export an older vendored package does not have (a named import of a missing
 // export fails the SW's module load): `forgetOwnedTabs` (vendor-ai v0.30.0+ contract), read off it at startup.
@@ -61,162 +61,17 @@ import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_ORGS_PATH, isUsableTab, providerForUrl
 // ui/util.js is popup ESM but this one export is a pure string mapper (no DOM, no `t()`), and the
 // module has no top-level DOM access — safe to load in the service worker (compare plan labels).
 import { planDisplayName } from './ui/util.js';
-import { readLast } from './bg/usage-history-db.js';
 import { registerPromptsHandler, handlePromptExternal } from './bg/prompts.js';
 import { handleSkillImportExternal, SKILL_APPLY, SKILL_REMOVE } from './bg/skills-import.js';
-import { createSkillUpdater, handleSkillTrackExternal, makeSettingsOpener } from './bg/skill-update.js';
-import { skillUpdateServer } from './bg/skill-update-server.js';
+import { handleSkillTrackExternal } from './bg/skill-update.js';
 import { refreshSeatChecks, getSeatChecks, answerSeatCheck, seatCheckIdFromNotif } from './bg/seat-checks.js';
-import { SKILLS_PAGE_URL, skillOrgsCached } from './bg/prompts.js';
+import { refreshVatNotices, getVatNotices, dismissVatNotice, isVatNoticeNotif } from './bg/vat-notices.js';
 import { buildWelcomeUrl, runWhatsNewOnUpdate, reportWhatsNewLogin, accountAppeared, WN_OPTOUT_KEY } from './bg/whats-new.js';
 import { REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './bg/review-nudge.js';
-
-// ─── Team skills: claude.ai copies kept up to date (#2821, bg/skill-update.js, docs/plans/skill-team.md §15) ───
-const ALARM_SKILL_UPDATE = 'skill-update';
-const SKILL_UPDATE_PERIOD_MIN = 360;
-const SKILL_NOTIF_DONE = 'skill-upd-done';   // completed: fades by itself (no requireInteraction)
-const SKILL_NOTIF_WAIT = 'skill-upd-wait';   // manual mode: stays until acted on
-const SKILL_NOTIF_NAMES = 2;                 // names spelled out in a 「여러 개」 message
-const SKILL_UPDATES_URL = SKILLS_PAGE_URL.replace('#skills', '?from=ext_skill_update#skills');
-// #3016 required team skills: one card after an add — it stays (the member's chance to remove it), and its 「자세히」
-// opens the team tab's skill (one skill: its detail; several: the list).
-const SKILL_NOTIF_REQ = 'skill-req-added';
-const SKILL_REQ_URL = `${SITE_URL}/dashboard/team/?tab=skills&from=ext_req`;
-const skillReqDetails = (ids) => chrome.tabs.create({ url: ids.length === 1 ? `${SKILL_REQ_URL}#skills/${ids[0]}` : SKILL_REQ_URL });
-const skillReqTrack = (action) => sendGAEvent('skill_req_notif', { action }).catch(() => {});
-
-/** The two cards (plan §15-6). Resolves true when the browser showed it. */
-async function skillUpdateNotify({ kind, items }) {
-  if (kind === 'clear_wait') { chrome.notifications.clear(SKILL_NOTIF_WAIT); return true; }
-  const one = items.length === 1 ? items[0] : null;
-  const names = items.slice(0, SKILL_NOTIF_NAMES).map((i) => i.name).join(', ');
-  const listed = items.length > SKILL_NOTIF_NAMES ? await bt('sku_more', names, String(items.length - SKILL_NOTIF_NAMES)) : names;
-  if (kind === 'req_added') {
-    // 「<org> 관리자 <who>님의 요청으로 「<name>」 스킬을 claude.ai(<email>)에 추가했어요. <summary>」 (plan §25-2 3)
-    const where = one && one.email ? await bt('skr_where', one.email) : '';
-    const message = !one ? await bt('skr_many', items[0].org_name, String(items.length), listed)
-      : `${one.by ? await bt('skr_one', one.org_name, one.by, one.name, where) : await bt('skr_one_noby', one.org_name, one.name, where)}${one.summary ? ` ${one.summary}` : ''}`;
-    const buttons = one ? [{ title: await bt('skr_remove') }, { title: await bt('skr_details') }] : [{ title: await bt('skr_details') }];
-    return createCountedNotification(SKILL_NOTIF_REQ, {
-      type: 'basic', iconUrl: 'icons/icon128.png', priority: 1, requireInteraction: true,
-      title: await bt('skr_title'), message, buttons,
-    }, 'skill-req-added').then((id) => { if (id) skillReqTrack('shown'); return !!id; });
-  }
-  // Not awaited inline (notif-telemetry guard): the dedup write follows the browser's answer through the promise.
-  if (kind === 'done') {
-    return createCountedNotification(SKILL_NOTIF_DONE, {
-      type: 'basic', iconUrl: 'icons/icon128.png', priority: 0,
-      title: one ? await bt('sku_done_one', one.name, String(one.v)) : await bt('sku_done_many', String(items.length)),
-      message: one ? (one.summary ? (one.by ? `${one.summary} — ${one.by}` : one.summary) : (one.by ? await bt('sku_by', one.by) : '')) : listed,
-    }, 'skill-upd-done').then((id) => !!id);
-  }
-  return createCountedNotification(SKILL_NOTIF_WAIT, {
-    type: 'basic', iconUrl: 'icons/icon128.png', priority: 1, requireInteraction: true,
-    title: one ? await bt('sku_wait_one', one.name, String(one.v)) : await bt('sku_wait_many', String(items.length)),
-    message: one ? (one.summary || await bt('sku_wait_msg')) : listed,
-    buttons: [{ title: await bt('sku_update_all') }, { title: await bt('sku_view') }],
-  }, 'skill-upd-wait').then((id) => !!id);
-}
-const skillUpdater = createSkillUpdater({
-  fetchApi: fetchClaudeApi, server: { ...skillUpdateServer, skillOrgs: skillOrgsCached }, store: chrome.storage.local, notify: skillUpdateNotify,
-  openSettings: () => openSkillSettings(),
-  track: (name, params) => { sendGAEvent(name, params).catch(() => {}); },   // #3016 skill_req_add / skill_req_remove
-});
-
-// The dashboard's 「⚙ 설정」 (bg/skill-update.js makeSettingsOpener — one options tab, reused). A literal hash:
-// test/options-deep-link-guard.mjs checks every options deep link points at a real element.
-const openSkillSettings = makeSettingsOpener({
-  url: chrome.runtime.getURL('options.html#skill-update-auto'),
-  page: chrome.runtime.getURL('options.html'),
-  contexts: () => (typeof chrome.runtime.getContexts === 'function' ? chrome.runtime.getContexts({ contextTypes: ['TAB'] }) : Promise.resolve([])),
-  update: (tabId, url) => chrome.tabs.update(tabId, { url, active: true }),
-  focus: (windowId) => chrome.windows.update(windowId, { focused: true }),
-  create: (url) => chrome.tabs.create({ url }),
-});
-
-async function scheduleSkillUpdate() {
-  if (await chrome.alarms.get(ALARM_SKILL_UPDATE)) return;
-  // Same de-sync jitter as scheduleRecFetch: a fleet-wide CWS update must not land every check on one grid.
-  chrome.alarms.create(ALARM_SKILL_UPDATE, { delayInMinutes: 2 + Math.random() * 58, periodInMinutes: SKILL_UPDATE_PERIOD_MIN });
-}
-
-// Google OAuth **web** client id — the SAME one the dashboard uses (site/shared/auth.js) and the
-// only audience the worker accepts (`aud !== GOOGLE_CLIENT_ID` → 401, utils/google-token.ts).
-// launchWebAuthFlow lets an extension reuse a web client id, which is precisely why we use it
-// instead of chrome.identity.getAuthToken — that one forces a Chrome-app client id and a second
-// accepted audience on the server. Public value (it ships in dashboard JS), not a secret.
-// 🔴 Requires `https://<extension-id>.chromiumapp.org/` in the client's authorized redirect URIs.
-const GOOGLE_CLIENT_ID = '1073913781930-7r6v6nim1unn7so8s6jueap2a28eprla.apps.googleusercontent.com';
-
-/**
- * Google sign-in → ext_token('full'). ONE implementation for the popup button (GOOGLE_SIGNIN) and the
- * 「Continue as B」 notification (acceptLoginOffer, #3070 step 2). `hint` = the offered account;
- * `via` = where the click came from, for GA (`login_first` = the popup card, as 1.56.34 reported).
- * @returns {Promise<{success: true, email: string, name: string} | {success: false, error: string}>}
- */
-async function googleSignIn(hint = null, via = 'login_first') {
-  try {
-    const redirectUri = chrome.identity.getRedirectURL();
-    // `nonce` is required for response_type=id_token, and it only guards anything if somebody
-    // CHECKS it on the way back — see the comparison after the redirect. Until 2026-07-27 this
-    // line claimed to be "our replay guard" while nothing anywhere read the claim: not here,
-    // and not on the server (`verifyGoogleIdToken` checks `aud` + `email_verified` only, and
-    // never sees this value). A guard that exists only in a comment is worse than none — the
-    // next reader stops looking.
-    const nonce = crypto.randomUUID();
-    // #3070 「Continue as B」: the login card names the Google account the hintless probe found
-    // (bg/silent-relogin.js discoverOffer). The person clicked a button that NAMED B, so one
-    // prompt=none round trip for exactly B — no window — and the account Google returns must
-    // be B. Anything else (B's session gone, another account) falls through to the ordinary
-    // chooser below, pre-selected on B, where the person picks with their own eyes.
-    hint = typeof hint === 'string' && hint.includes('@') ? hint : null;
-    let redirect = null;
-    if (hint) {
-      try {
-        const r = await chrome.identity.launchWebAuthFlow({
-          url: buildSilentAuthUrl({ clientId: GOOGLE_CLIENT_ID, redirectUri, nonce, hint }), interactive: false,
-        });
-        const tok = r ? new URLSearchParams(new URL(r).hash.slice(1)).get('id_token') : null;
-        const claims = tok ? decodeJwtPayload(tok) : null;
-        if (claims?.nonce === nonce && String(claims.email || '').toLowerCase() === hint.toLowerCase()) redirect = r;
-      } catch { /* no session for B any more → the chooser */ }
-    }
-    const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth'
-      + `?client_id=${encodeURIComponent(GOOGLE_CLIENT_ID)}`
-      + '&response_type=id_token'
-      + `&redirect_uri=${encodeURIComponent(redirectUri)}`
-      + `&scope=${encodeURIComponent('openid email profile')}`
-      + `&nonce=${encodeURIComponent(nonce)}`
-      + '&prompt=select_account'
-      + (hint ? `&login_hint=${encodeURIComponent(hint)}` : '');
-    if (!redirect) redirect = await chrome.identity.launchWebAuthFlow({ url: authUrl, interactive: true });
-    if (!redirect) return { success: false, error: 'cancelled' };
-    // id_token comes back in the URL FRAGMENT (implicit flow), never the query string.
-    const idToken = new URLSearchParams(new URL(redirect).hash.slice(1)).get('id_token');
-    if (!idToken) return { success: false, error: 'no_id_token' };
-
-    // Bind the token to THIS request: Google echoes our nonce into the id_token, so one
-    // minted for a different request cannot be substituted into this redirect.
-    // 🔴 Scope of the guarantee, stated so nobody over-trusts it again — this reads an
-    // UNVERIFIED payload client-side, so it stops substitution in this flow, NOT forgery.
-    // Authenticity stays the server's job (signature + `aud` in verifyGoogleIdToken).
-    if (decodeJwtPayload(idToken)?.nonce !== nonce) {
-      console.warn('[Claude Tuner] Google sign-in: id_token nonce mismatch — refusing');
-      return { success: false, error: 'nonce_mismatch' };
-    }
-
-    const res = await exchangeGoogleIdToken(idToken, { conditional: via === 'notification' });
-    if (!res.ok) return { success: false, error: res.error };
-    // #3070: did the offer turn into a sign-in, and as the offered account?
-    if (hint) sendGAEvent(SILENT_GA_EVENT, { kind: res.email?.toLowerCase() === hint.toLowerCase() ? 'offer_accept' : 'offer_other', reason: via }).catch(() => {});
-    return { success: true, email: res.email, name: res.name };
-  } catch (e) {
-    // launchWebAuthFlow rejects when the user closes the window — not an error worth surfacing
-    // as a failure message beyond "cancelled".
-    const msg = String(e?.message || e);
-    return { success: false, error: /closed|canceled|cancelled/i.test(msg) ? 'cancelled' : msg };
-  }
-}
+import { ALARM_SKILL_UPDATE, SKILL_NOTIF_DONE, SKILL_NOTIF_WAIT, SKILL_UPDATES_URL, SKILL_NOTIF_REQ, skillReqDetails, skillReqTrack, skillUpdater, scheduleSkillUpdate } from './bg/skill-update-wire.js';
+import { GOOGLE_CLIENT_ID, googleSignIn, maybeNotifyLoginOffer, exchangeGoogleIdToken } from './bg/google-signin.js';
+import { ALARM_INSTALL_BEACON, scheduleInstallBeacon, scheduleRecFetch, restoreAfterAccountDeletedLifted, updatePollAlarm, evaluateBoost } from './bg/poll-alarms.js';
+import { resolveEntitlementEmail, entitlementCache, syncEntitlementFromCompare } from './bg/entitlement-wire.js';
 
 /**
  * The 「Continue as B」 notification was clicked (#3070 step 2): sign in as the offered account right
@@ -244,64 +99,6 @@ async function acceptLoginOffer(email, notifId) {
   }
   // 'raced': the person signed in another way or said no while Google/the server answered — honour it.
   if (res.error !== 'cancelled' && res.error !== 'raced') chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
-}
-
-/** Show the offer notification if one is due; GA counts the ones that reached the screen. */
-function maybeNotifyLoginOffer() {
-  notifyLoginOfferOnce().then((r) => {
-    if (r === 'shown') sendGAEvent(SILENT_GA_EVENT, { kind: 'offer_notified', reason: 'login_first' }).catch(() => {});
-  }).catch(() => {});
-}
-
-/**
- * Google id_token → ext_token('full') and the local state a sign-in leaves behind. ONE writer for
- * the popup button (GOOGLE_SIGNIN) and the click-free re-login (bg/silent-relogin.js, #2997), so
- * the two can never disagree about what "signed in" means.
- * `silent`: nobody clicked. It goes to /ext-google-silent (never creates or resurrects an account —
- * and a worker without that route 404s, writing nothing: Codex R1-B3), and it stores only if the
- * install is STILL blocked and tokenless at write time (setExtTokenIf, the single-writer chain), so
- * a late reply can never overwrite a manual sign-in that finished meanwhile (Codex R1-B1).
- * @returns {Promise<{ok: true, email: string, name: string} | {ok: false, error: string}>}
- */
-async function exchangeGoogleIdToken(idToken, { silent = false, conditional = silent } = {}) {
-  const config = await getConfig();
-  const resp = await fetch(`${config.serverUrl}/api/auth/${silent ? 'ext-google-silent' : 'ext-google'}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ google_token: idToken }),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok || !data.ext_token) return { ok: false, error: data.error || (resp.status === 404 ? 'not_found' : 'signin_failed') };
-
-  // Everything a sign-in leaves behind, written in ONE turn of the token chain with the token.
-  const persistAccount = async () => {
-    await chrome.storage.local.set({
-      independentAccount: { email: data.email, name: data.name || '' },
-    });
-    // The debate room's own avatar (bg/profile-photo.js): the photo Google put in this same
-    // id_token, bound to the account the server just confirmed. The server verified the token
-    // (resp.ok above); this only peeks at a display claim.
-    const photo = profilePhotoRecord(data.email, decodeJwtPayload(idToken));
-    if (photo) await chrome.storage.local.set({ [PROFILE_PHOTO_KEY]: photo });
-    else await chrome.storage.local.remove(PROFILE_PHOTO_KEY);
-    await chrome.storage.local.remove(['showLoginPrompt', 'needsFullLogin', 'authBlocked', 'account_deleted']);
-  };
-  // `conditional` (#3070 step 2, Codex R4-B1): store only if the person has not said no meanwhile —
-  // the notification click goes to /ext-google (a click may sign up) but its answer can land after a
-  // 「local only」 chosen in the popup. Same single-writer check as the silent path.
-  if (conditional) {
-    const stored = await setExtTokenIf(data.ext_token,
-      (st) => !st.extToken && st.account_deleted !== true && !declinedReason(st), persistAccount);
-    return stored ? { ok: true, email: data.email, name: data.name || '' } : { ok: false, error: 'raced' };
-  }
-  // 🔴 setExtToken, NOT a raw set: it is the choke point that records
-  // `everHadProvenToken` (and ends a token-withheld retry episode). Writing `extToken`
-  // directly here meant a LOGIN-proven token left no trace, so a later token loss fell
-  // back to the shared key silently — for exactly the population this is meant to protect
-  // (Codex DEPLOY-BLOCKER).
-  await setExtToken(data.ext_token);
-  await persistAccount();
-  return { ok: true, email: data.email, name: data.name || '' };
 }
 
 // #2997: click-free re-login for any tokenless install that needs a login (blocked, token lost, or
@@ -469,7 +266,9 @@ async function collectAndSendUnlocked(opts) {
   } finally {
     // #2092 P2: reset-pass cards read every provider's org, so they run once all merges are done —
     // whichever of them succeeded. Local data only; a failure here must not fail the cycle.
-    await checkResetPassNotifications().catch((err) => console.warn('[Claude Tuner] reset-pass notify:', err && err.message));
+    // #3405 auto-use first: an org it spent a pass for skips the 「지금 풀 수 있어요」 card.
+    const autoHandled = await runResetPassAuto().catch((err) => { console.warn('[Claude Tuner] reset-pass auto:', err && err.message); return null; });
+    await checkResetPassNotifications(Date.now(), autoHandled).catch((err) => console.warn('[Claude Tuner] reset-pass notify:', err && err.message));
     _collecting = false;
   }
 }
@@ -1285,125 +1084,6 @@ async function setupAlarm() {
   await cseJobs.ensureScheduled(); // #3275 U2 Slack cross-check poll (cadence from the server)
 }
 
-// Gated-install beacon alarm (#1122) — twice a day. Only a login-first / token-lost install ever
-// sends anything; maybeSendInstallBeacon() returns immediately for everyone else, so the alarm can
-// be scheduled unconditionally for the whole fleet.
-const ALARM_INSTALL_BEACON = 'installBeacon';
-const INSTALL_BEACON_PERIOD_MINUTES = 720; // 12h
-
-// 🔴 A PER-INSTALL FIXED OFFSET, hashed from install_id — not scheduleRecFetch's Math.random().
-// The two alarms answer different problems. The rec fetch only needs its FIRST fire de-synced, and
-// once created it never reschedules, so a random phase is enough. This alarm is recreated whenever
-// the alarm is missing (a fresh install, a CWS update, storage loss), and a fresh random draw each
-// time re-clusters the fleet around the update window it is supposed to spread away from. A hash
-// of the install id gives each install one permanent slot in the 12h period, stable across every
-// service-worker restart.
-async function scheduleInstallBeacon() {
-  const existing = await chrome.alarms.get(ALARM_INSTALL_BEACON);
-  if (existing) return; // already scheduled — recreating would reset its period
-  const installId = await getOrCreateInstallId().catch(() => null);
-  if (!installId) return; // no id → nothing to key the offset (or the payload) on; retry next start
-  // +1 for the same reason TOKEN_RETRY_BASE_MS is a whole minute (bg/constants.js): Chrome clamps
-  // sub-minute alarm delays, so an offset of 0 would not mean "now" anyway.
-  const offsetMin = 1 + beaconJitterMinutes(installId, INSTALL_BEACON_PERIOD_MINUTES);
-  chrome.alarms.create(ALARM_INSTALL_BEACON, {
-    delayInMinutes: offsetMin,
-    periodInMinutes: INSTALL_BEACON_PERIOD_MINUTES,
-  });
-  console.log(`[install-beacon] Alarm scheduled (offset ${offsetMin}m, then every 12h)`);
-}
-
-// Plan recommendation fetch alarm (~6h). Recs now arrive via GET /api/recommendations rather than
-// the ingest POST response, so this slow timer keeps them fresh. Guarded so it isn't recreated on
-// every startup (which would reset its period), mirroring scheduleWeeklyReport's precedent. A short
-// initial delay does the first fetch so the user doesn't wait a full 6h after install/startup.
-async function scheduleRecFetch() {
-  const existing = await chrome.alarms.get(ALARM_REC);
-  if (existing) return; // already scheduled
-  // De-sync jitter on the first fire, same rationale as updatePollAlarm's: Chrome fires periodic
-  // alarms relative to creation, and a CWS auto-update recreates the fleet's alarms within a short
-  // window — without jitter the whole fleet then hits GET /api/recommendations on the same 6h grid
-  // (each fetch is a D1+Timescale read on a KV miss). A 0-59min random phase spreads that grid; the
-  // rec is advisory, so the first fetch landing within the hour (not at 1m) costs nothing visible.
-  const jitterMin = Math.random() * 59;
-  chrome.alarms.create(ALARM_REC, { delayInMinutes: 1 + jitterMin, periodInMinutes: 360 });
-  console.log(`[rec-fetch] Recommendation alarm scheduled (initial ${Math.round(1 + jitterMin)}m, then every 6h)`);
-}
-
-// A 410 removed the poll alarm and painted the red `!`; the next collection may be an hour away. An empty
-// snapshot still goes through updateBadge, so an install with no usage yet loses the `!` too.
-async function restoreAfterAccountDeletedLifted() {
-  await updatePollAlarm();
-  const lastStatus = await getLastStatus();
-  await updateBadgeForSelectedOrg(lastStatus?.snapshot || {});
-}
-
-// Adaptive poll alarm: adjusts interval based on activity state.
-// Server POST is gated separately inside the alarm handler.
-async function updatePollAlarm() {
-  const config = await getConfig();
-  const baseInterval = config.intervalMinutes || DEFAULT_INTERVAL_MINUTES;
-  const cadence = await getCadence();
-
-  // Base interval by plan/activity. Free plan is fixed 60min (ignores activity); paid
-  // plans use the activity tiers.
-  let interval;
-  if (baseInterval === FREE_PLAN_INTERVAL_MINUTES) {
-    interval = FREE_PLAN_INTERVAL_MINUTES;
-  } else {
-    const state = getActivityState();
-    switch (state) {
-      case ACTIVITY_STATES.ACTIVE:     interval = LOCAL_ACTIVE_INTERVAL_MINUTES; break;     // 2min (floored below)
-      case ACTIVITY_STATES.BACKGROUND: interval = LOCAL_BACKGROUND_INTERVAL_MINUTES; break; // 5min
-      default:                         interval = baseInterval; break;                       // 10min (server default)
-    }
-  }
-
-  // Collection floor applies to ALL plans (incl. Free): never collect faster than the
-  // resolved collect floor (hard 5min min + any server collect_floor for provider
-  // incidents). MAX so the server can only SLOW collection, never speed it past the
-  // 5min hard floor (too fast → provider ban). Active's 2min effectively becomes >=5min;
-  // a fleet collect_floor above 60 also slows Free.
-  const collectFloorMin = cadence.collectFloorMs / 60000;
-  interval = Math.max(interval, collectFloorMin);
-  // Corrupt-config guard: a malformed stored `intervalMinutes` or server `poll_interval_minutes`
-  // can make `interval` NaN/Infinity (Math.max(NaN, n) === NaN), which would make delayInMinutes
-  // NaN — Chrome silently drops the alarm and collection STOPS. Fall back to the default interval
-  // (always finite; collectFloorMin is itself clamped finite by cadence-config). Pre-existing risk;
-  // the jitter below would propagate it, so harden here.
-  if (!Number.isFinite(interval) || interval <= 0) interval = DEFAULT_INTERVAL_MINUTES;
-  // Collection pause (provider-incident circuit breaker): delay the next tick to the
-  // pause end so the fleet stops hitting the provider; the collectAndSend pause guard
-  // is the authoritative skip if a tick still fires.
-  const paused = isCollectionPaused(cadence);
-  // De-sync jitter: give the FIRST fire a per-client random phase offset so clients that
-  // (re)create their alarm at the same instant don't all fire on the same wall-clock minute.
-  // The synchronizer is the Monday-morning wave of users opening Claude: they transition to
-  // the active tier together (interval 10→5min), the alarm is re-created at ~the same time,
-  // and Chrome fires periodic alarms RELATIVE TO CREATION — so every client's phase clusters
-  // and ~1/3 of the active fleet then POSTs on one server minute every `interval`, stalling
-  // the single-D1 primary (2026-06-21 incident). NB collection ≠ posting, but the periodic
-  // server POST only happens inside collectAndSend (the ALARM_NAME wake) — the SW is dormant
-  // otherwise — so spreading the collection grid spreads the POSTs too; per-user POST rate is
-  // still the 15min send floor, this only spreads WHEN each client's grid lands.
-  // The jitter is ADDED to `interval` (never below it → can't undercut the collect floor /
-  // provider protection) and CAPPED at the collect floor (collectFloorMin) so the extra
-  // first-fire delay is bounded (~5min) even for the 60min free-plan interval — while the
-  // dominant 5min active/bg tier (the wave) still gets a full-period spread (cap == its period).
-  // `interval` is server-tunable (collectFloor pushed via /api/snapshots) so the jitter scales.
-  // The phase persists because the alarm isn't re-created while the interval is unchanged (guard below).
-  let delay = interval + Math.random() * Math.min(interval, collectFloorMin);
-  if (paused) {
-    delay = Math.max(interval, Math.ceil((cadence.collectPauseUntil - Date.now()) / 60000));
-  }
-
-  const existing = await chrome.alarms.get(ALARM_NAME);
-  if (!paused && existing && Math.abs(existing.periodInMinutes - interval) < 0.5) return; // no change needed
-
-  chrome.alarms.create(ALARM_NAME, { delayInMinutes: delay, periodInMinutes: interval });
-  console.log(`[Claude Tuner] Poll alarm: ${interval}m (collectFloor=${collectFloorMin}m${paused ? `, paused ${delay}m` : ''})`);
-}
-
 // === Auto-open side panel on first Claude.ai visit after fresh install ===
 // Only attempts once (marks as done even on failure to prevent repeated errors)
 async function tryAutoOpenSidePanel(tabId) {
@@ -1585,39 +1265,6 @@ chrome.webRequest.onCompleted.addListener(
   }
 );
 
-// === Adaptive Boost: double local collection frequency on usage surge ===
-async function evaluateBoost(snapshot) {
-  if (snapshot?.five_hour?.utilization == null) {
-    // No 5h window at all (Claude Ultra since 2026-10-30, #2768): a boost turned on while the window
-    // still existed would otherwise poll at double rate forever — nothing below runs to clear it.
-    if (snapshot?.seven_day?.utilization != null && await chrome.alarms.get(ALARM_BOOST)) {
-      chrome.alarms.clear(ALARM_BOOST);
-      await chrome.storage.local.set({ boostActive: false });
-      console.log('[Claude Tuner] Boost OFF: no 5h window');
-    }
-    return;
-  }
-  const util5h = snapshot.five_hour.utilization;
-  // Determine if usage is rising based on the last 2 data points
-  const recent = await readLast(2, p => p.h5 != null);
-  const isRising = recent.length >= 2 && recent[1].h5 > recent[0].h5;
-
-  const shouldBoost = util5h >= 50 && isRising;
-  const existing = await chrome.alarms.get(ALARM_BOOST);
-
-  if (shouldBoost && !existing) {
-    const { intervalMinutes = DEFAULT_INTERVAL_MINUTES } = await chrome.storage.sync.get({ intervalMinutes: DEFAULT_INTERVAL_MINUTES });
-    const boostInterval = Math.max(intervalMinutes / 2, 1);
-    chrome.alarms.create(ALARM_BOOST, { delayInMinutes: boostInterval, periodInMinutes: boostInterval });
-    await chrome.storage.local.set({ boostActive: true });
-    console.log(`[Claude Tuner] Boost ON: 5h=${util5h}%, interval=${boostInterval}m`);
-  } else if (!shouldBoost && existing) {
-    chrome.alarms.clear(ALARM_BOOST);
-    await chrome.storage.local.set({ boostActive: false });
-    console.log(`[Claude Tuner] Boost OFF: 5h=${util5h}%, rising=${isRising}`);
-  }
-}
-
 // === Alarm Handler ===
 
 /**
@@ -1736,6 +1383,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await fetchRecommendations(config);
     // #3089 B3: an admin's seat-confirmation request — the same slow timer, never the collection hot path.
     await refreshSeatChecks().catch(() => {});
+    await refreshVatNotices().catch(() => {});   // #3418 team admin's VAT note — the same slow timer
     return;
   }
   if (alarm.name === ALARM_SKILL_UPDATE) {
@@ -1845,55 +1493,6 @@ let _lastPopupCollect = 0;
 // Restore from storage on SW restart
 chrome.storage.local.get({ _lastPopupCollect: 0 }, (r) => { _lastPopupCollect = r._lastPopupCollect; });
 
-// === Billing entitlement cache (`ct_entitlement`) — bg/entitlement-cache.js ===
-// One shape, two writers, a 1h NEGATIVE entry for failed fetches and one in-flight fetch per
-// account (1.32.0). The module owns the rules; this file supplies the account, the storage and the
-// network step, so test/entitlement-cache-guard.mjs executes the same code with stubs.
-/** The account the cache is scoped to: the last snapshot's email, else the independent account's. */
-async function resolveEntitlementEmail() {
-  const status = await getLastStatus().catch(() => null);
-  let email = status?.snapshot?.user_email;
-  if (!email) {
-    try {
-      const { independentAccount } = await chrome.storage.local.get({ independentAccount: null });
-      email = independentAccount?.email || null;
-    } catch { email = null; }
-  }
-  return email || null;
-}
-const entitlementCache = createEntitlementCache({
-  storage: chrome.storage.local,
-  // `/api/users/entitlement` is behind authMiddleware, which DOES accept our ext_token, and reports
-  // the flat billingSummary. Deliberately NOT `/api/me` (googleAuthMiddleware: session/Google only —
-  // the extension holds no session token, so it 401'd forever and the folders gate was permanently
-  // free) and NOT `/api/folders` (404 on FOLDER_SYNC_ENABLED=0 says nothing about Pro; its 403 is
-  // 'Pro required' OR 'Email mismatch'). A non-2xx is `{ok:false}` (the module caches the failure);
-  // transport / body errors throw (same).
-  fetchEntitlement: async (email) => {
-    const config = await getConfig().catch(() => null);
-    if (!config?.serverUrl) return { ok: false };
-    const resp = await authedFetch(config, `${config.serverUrl}/api/users/entitlement`, {
-      headers: { 'X-User-Email': email },
-    });
-    if (!resp.ok) return { ok: false };
-    const data = await resp.json();
-    // Flat billingSummary — NOT nested under `billing` like /api/me's payload was.
-    return { ok: true, plan: data?.plan === 'pro' ? 'pro' : 'free' };
-  },
-});
-/**
- * Write-through from the compare status (plan compare-quota-premium §2 / AC3): the server's `pro`
- * on a SUCCESSFUL `GET /api/compare/status` is the same isPro(users row) the entitlement endpoint
- * reports — the ad gate flips on the next render instead of in 24h. Called only from readQuota's
- * ok:true branch: a failed / 401 / 404 status never writes, so a transient error cannot demote a
- * real Premium to free. Never throws (the status must not depend on storage health).
- */
-async function syncEntitlementFromCompare(pro) {
-  try {
-    await entitlementCache.syncFromStatus(await resolveEntitlementEmail(), pro);
-  } catch { /* storage unavailable: the 24h path still applies */ }
-}
-
 // === Multi-AI compare (#1452) — SW controller; see bg/compare.js for the wire contract ===
 // Every chrome API it needs is injected here so test/compare-send-order-guard.mjs can run the
 // same module under Node with stubs. `tabs.create` inside it opens only our own compare.html.
@@ -1994,6 +1593,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const run = message.type === 'SEAT_CHECKS_GET' ? getSeatChecks().then((checks) => ({ checks }))
       : message.type === 'SEAT_CHECKS_REFRESH' ? refreshSeatChecks().then((checks) => (checks ? { checks } : null))
       : answerSeatCheck(message.id, message.answer);
+    run.then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+  // #3418 the popup's VAT note card — extension pages only (same check as the seat card above).
+  if ((message?.type === 'VAT_NOTICES_GET' || message?.type === 'VAT_NOTICES_REFRESH' || message?.type === 'VAT_NOTICE_DISMISS')
+    && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
+    const run = message.type === 'VAT_NOTICES_GET' ? getVatNotices().then((notices) => ({ notices }))
+      : message.type === 'VAT_NOTICES_REFRESH' ? refreshVatNotices().then((notices) => (notices ? { notices } : null))
+      : dismissVatNotice(message.orgId);
     run.then(sendResponse, () => sendResponse(null));
     return true;
   }
@@ -2585,6 +2193,11 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
   if (notifId === LOGIN_OFFER_DONE_NOTIF_ID) { chrome.notifications.clear(notifId); return; }
   if (notifId === SKILL_NOTIF_DONE || notifId === SKILL_NOTIF_WAIT) {   // #2821: the dashboard's update card
     chrome.tabs.create({ url: SKILL_UPDATES_URL });
+    chrome.notifications.clear(notifId);
+    return;
+  }
+  if (isVatNoticeNotif(notifId)) {   // #3418: the body opens the popup page, where the card shows the number
+    chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
     chrome.notifications.clear(notifId);
     return;
   }

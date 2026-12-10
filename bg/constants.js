@@ -113,6 +113,7 @@ export const NOTIF_ID_ALERT = 'usage-alert';
 export const LEFTOVER_NOTIF_PREFIX = 'leftover-';
 // #3089 B3 seat confirmation card: `seat-check-<request id>` (bg/seat-checks.js).
 export const SEAT_CHECK_NOTIF_PREFIX = 'seat-check-';
+export const VAT_NOTICE_NOTIF_PREFIX = 'vat-notice-';   // #3418 team admin's VAT note (bg/vat-notices.js)
 // #2092 P2 — the three reset-pass notification toggles (storage.sync) and their defaults. ONE literal
 // read by both the service worker (bg/notifications.js) and the options page (options.js imports this
 // module), so the two can never disagree about what an unset toggle means (#2235 is that bug for
@@ -120,6 +121,14 @@ export const SEAT_CHECK_NOTIF_PREFIX = 'seat-check-';
 // clear — at most once per window cycle) and each is about something the user would otherwise lose
 // or not know they can do.
 export const RP_NOTIFY_DEFAULTS = Object.freeze({ notifyRpExpiry: true, notifyRpLimit: true, notifyRpNew: true });
+// #3405 — reset-pass auto-use opt-in per service (storage.sync, keys = RP_AUTO_PREF_KEYS in
+// bg/reset-pass-auto-policy.js). Both OFF: spending a pass cannot be undone, so only an explicit
+// opt-in does it. ONE literal for the service worker and the options page.
+export const RP_AUTO_DEFAULTS = Object.freeze({ rpAutoClaude: false, rpAutoChatgpt: false });
+// #3405 — the whole feature, until the provider spend endpoints exist (bg/reset-pass-auto.js
+// RESET_PASS_CONSUMERS is empty). Off: the options toggles stay hidden and nothing is claimed or
+// spent; only the local presence history is recorded.
+export const RP_AUTO_ENABLED = false;
 // #2235 — the usage-threshold toggles' defaults: danger (95%) on, warn (80%) off since 2026-05-03.
 // The service worker spells them nowhere else; options.js (a classic script that loads its config
 // synchronously) keeps a copy in its defaults object, pinned to this one by test/notif-budget-guard.mjs.
@@ -257,6 +266,8 @@ export const BG_I18N = {
     // #3089 B3 좌석 확인 요청(bg/seat-checks.js). {0} = 조직 이름, {1} = 플랜.
     seat_check_notif_title: '이 Claude 좌석, 아직 쓰시나요?',
     seat_check_notif_msg: '{0} 관리자가 Claude {1} 좌석을 쓰고 계신지 묻고 있어요. 최근 3주 사용 기록이 보이지 않아요.',
+    vat_notice_notif_title: '회사 사업자번호 안내',
+    vat_notice_notif_msg: '{0} 관리자가 보냈어요. 개인 구독에 사업자번호를 넣으면 부가세 10%가 빠져요. 눌러서 번호를 확인하세요.',
     seat_check_using: '쓰고 있어요',
     seat_check_not_using: '안 써요 — 정리해도 돼요',
     // #1971 debate notifications (bg/debate-notify.js) — state only, never the topic or anyone's words.
@@ -386,6 +397,13 @@ export const BG_I18N = {
     rp_notif_new_msg: '새 패스 {0}장 · 보유 {1}장. 한도에 닿았을 때 사용량 설정에서 쓸 수 있어요.',
     // ChatGPT 패스는 Codex·Work 한도에만 적용된다 — 채팅 한도를 풀어 준다고 읽히면 안 된다.
     rp_notif_chatgpt_scope: '(Codex·Work 한도에만 적용)',
+    // #3405 초기화 패스 자동 사용 결과 카드(bg/reset-pass-auto.js). {0} = 서비스 이름, {1} = 이유 한 구절.
+    rp_auto_done_title: '{0} 초기화 패스를 자동으로 썼어요',
+    rp_auto_done_msg: '{0} 썼어요(설정에서 켠 자동 사용). 눌러서 사용량 설정 열기',
+    rp_auto_unknown_title: '{0} 초기화 패스 자동 사용 — 결과를 확인해 주세요',
+    rp_auto_unknown_msg: '{0} 쓰려고 했지만 성공했는지 알 수 없어요. 눌러서 사용량 설정에서 확인하세요',
+    rp_auto_reason_blocked: '한도에 막혀서',
+    rp_auto_reason_expiry: '패스가 곧 만료돼서',
   },
   en: {
     // #966 badge tooltip. 🔴 Twin of `pin_move_title` in the popup dictionary
@@ -401,6 +419,8 @@ export const BG_I18N = {
     leftover_msg: 'It resets {0}. A good time for the work you have been putting off.',
     seat_check_notif_title: 'Still using this Claude seat?',
     seat_check_notif_msg: 'Your {0} admin is asking whether you still use your Claude {1} seat. No usage has shown up in the last 3 weeks.',
+    vat_notice_notif_title: 'Company business number',
+    vat_notice_notif_msg: 'From your {0} admin: add the business number to your personal subscription and the 10% VAT is dropped. Click to see it.',
     seat_check_using: 'I use it',
     seat_check_not_using: "I don't. OK to remove",
     reset_soon_msg: '{0} usage will reset in ~5 minutes. Start big tasks after the reset!',
@@ -508,5 +528,11 @@ export const BG_I18N = {
     rp_notif_new_title: '{0}: new reset pass received',
     rp_notif_new_msg: 'New: {0} · held: {1}. Use it from usage settings when you hit a limit.',
     rp_notif_chatgpt_scope: '(Codex/Work limits only)',
+    rp_auto_done_title: '{0} reset pass used automatically',
+    rp_auto_done_msg: 'Used {0} (auto-use is on in Settings). Click to open usage settings',
+    rp_auto_unknown_title: '{0} reset pass auto-use — please check the result',
+    rp_auto_unknown_msg: 'Tried to use one {0}, but could not confirm it worked. Click to check your usage settings',
+    rp_auto_reason_blocked: 'because you hit a limit',
+    rp_auto_reason_expiry: 'because it was about to expire',
   },
 };

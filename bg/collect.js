@@ -15,7 +15,8 @@ import { getCadence, isCollectionPaused, applyServerCadence, pruneStreamCadence 
 import { bgLang, bt } from './i18n.js';
 import { fetchClaudeApi, fetchWithCookies, normalizeResetTime } from './api.js';
 import { updateBadgeForSelectedOrg, getSelectedOrgUsage, paintClaudeFailureBadge, refreshRecNotice } from './badge.js';
-import { checkCollectFailNotification, checkUsageAlerts, checkPromoPush, logNotification, createCountedNotification } from './notifications.js';
+import { checkCollectFailNotification, checkUsageAlerts, logNotification, createCountedNotification } from './notifications.js';
+import { checkPromoPush } from './notif-promo-push.js';
 import { checkLeftoverNotifications, claudeLeftoverObservation } from './leftover.js';
 import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,

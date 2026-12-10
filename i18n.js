@@ -546,6 +546,17 @@ const TRANSLATIONS = {
     'seat_check_done_not_using': "관리자에게 정리해도 된다고 전했어요",
     'seat_check_gone': "이미 답했거나 끝난 요청이에요",
     'seat_check_failed': "보내지 못했어요. 잠시 뒤 다시 눌러 주세요",
+    'vat_notice_card': "{0} 관리자가 보낸 안내예요. 개인 {1} 구독에 부가세 10%가 붙고 있어요. 결제 설정에 아래 회사 사업자등록번호를 넣으면 다음 결제부터 빠져요.",
+    'vat_notice_svc_sep': "·",
+    'vat_notice_company': "회사명",
+    'vat_notice_number': "사업자등록번호",
+    'vat_notice_copy': "복사",
+    'vat_notice_copied': "복사됨",
+    'vat_notice_open_claude': "Claude 결제 설정 열기 ↗",
+    'vat_notice_open_chatgpt': "ChatGPT 결제 정보 열기 ↗",
+    'vat_notice_only': "회사 경비로 처리하는 구독에만 넣어 주세요.",
+    'vat_notice_dismiss': "닫기",
+    'vat_notice_failed': "닫지 못했어요. 잠시 뒤 다시 눌러 주세요",
     'pa_card_refused': "원치 않는다고 관리자에게 전했어요 — {0}까지 자동 판정을 멈춰요",
     // #3281 — a personal auto order (the member turned it on; no admin)
     'pa_card_refused_personal': "원치 않는다고 기록했어요 — {0}까지 자동 판정을 멈춰요",
@@ -823,6 +834,11 @@ const TRANSLATIONS = {
     'notify_rp_new': '새 초기화 패스 수령',
     'notify_rp_new_desc': '새 초기화 패스가 생겼을 때 한 번',
     'notify_rp_new_ex': '"ChatGPT 초기화 패스를 받았어요"',
+    // #3405 초기화 패스 자동 사용(기본 꺼짐). 되돌릴 수 없다는 것을 문구에 분명히.
+    'rp_auto_claude': 'Claude 초기화 패스 자동으로 쓰기',
+    'rp_auto_chatgpt': 'ChatGPT 초기화 패스 자동으로 쓰기',
+    'rp_auto_desc': '한도에 막혀 패스로 풀 만할 때 바로 쓰고, 한 번도 안 막혔다면 만료 48시간 안에서 이 브라우저가 켜져 있을 마지막 시간에 씁니다. 쓴 패스는 되돌릴 수 없어요. 크롬이 꺼져 있으면 쓸 수 없어서, 만료가 가까운데 오래 꺼져 있으면 Slack·폰 앱으로 알려 드려요(연결한 경우).',
+    'rp_auto_chatgpt_desc': '규칙은 Claude와 같아요. ChatGPT 패스는 Codex·Work 한도에만 적용돼요. 쓴 패스는 되돌릴 수 없어요.',
     'notify_weekly_report': '주간 요약 알림',
     'notify_weekly_report_desc': '매주 사용량 요약을 Chrome 알림으로 (메일 리포트는 대시보드 「내 설정」)',
     'notify_weekly_report_ex': '"7d avg 45.2% (peak 78%) · 5h avg 32.1% (peak 65%)"',
@@ -1443,6 +1459,17 @@ const TRANSLATIONS = {
     'seat_check_done_not_using': "Your admin now knows the seat can be removed",
     'seat_check_gone': "This request was already answered or has ended",
     'seat_check_failed': "Couldn't send. Please try again in a moment",
+    'vat_notice_card': "A note from your {0} admin: your personal {1} subscription is being charged 10% VAT. Add the company's business registration number below in its billing settings and the VAT is dropped from the next payment.",
+    'vat_notice_svc_sep': " / ",
+    'vat_notice_company': "Company",
+    'vat_notice_number': "Business registration number",
+    'vat_notice_copy': "Copy",
+    'vat_notice_copied': "Copied",
+    'vat_notice_open_claude': "Open Claude billing ↗",
+    'vat_notice_open_chatgpt': "Open ChatGPT billing ↗",
+    'vat_notice_only': "Add it only for a subscription the company pays for.",
+    'vat_notice_dismiss': "Close",
+    'vat_notice_failed': "Couldn't close. Please try again in a moment",
     'pa_card_refused': "Your admin knows you don't want this — automatic decisions pause until {0}",
     // #3281 — a personal auto order (the member turned it on; no admin)
     'pa_card_refused_personal': "Noted that you don't want this — automatic decisions pause until {0}",
@@ -1676,6 +1703,10 @@ const TRANSLATIONS = {
     'notify_rp_new': 'New reset pass',
     'notify_rp_new_desc': 'Once, when a new reset pass appears',
     'notify_rp_new_ex': '"ChatGPT: new reset pass received"',
+    'rp_auto_claude': 'Use Claude reset passes automatically',
+    'rp_auto_chatgpt': 'Use ChatGPT reset passes automatically',
+    'rp_auto_desc': 'Uses a pass right away when you hit a limit it can clear. If you never hit one, uses it within 48 hours of expiry, at the last time this browser is usually on. A used pass cannot be undone. Chrome must be running to use it — if it has been off for a while close to expiry, we let you know on Slack or the mobile app (if connected).',
+    'rp_auto_chatgpt_desc': 'Same rules as Claude. ChatGPT passes apply to Codex/Work limits only. A used pass cannot be undone.',
     'notify_weekly_report': 'Weekly summary',
     'notify_weekly_report_desc': 'A weekly usage summary as a Chrome notification (the email report is in the dashboard\'s My settings)',
     'notify_weekly_report_ex': '"7d avg 45.2% (peak 78%) · 5h avg 32.1% (peak 65%)"',
@@ -1773,7 +1804,7 @@ function setLang(lang) {
 function t(key, ...args) {
   const dict = TRANSLATIONS[_currentLang] || TRANSLATIONS.en;
   let text = dict[key] || TRANSLATIONS.en[key] || key;
-  args.forEach((a, i) => { text = text.replaceAll(`{${i}}`, a); });
+  args.forEach((a, i) => { text = text.replaceAll(`{${i}}`, () => String(a)); });   // `$` in a value (an org name) stays as typed
   return text;
 }
 

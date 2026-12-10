@@ -21,6 +21,7 @@ import { loadFitnessMatrix, checkReviewNudge, showRecFeedback } from './ui/recom
 import { loadCollapseState, initCollapsibles } from './ui/collapsible.js';
 import { renderPlanAutoCard, watchPlanAutoCards } from './ui/plan-auto-card.js';
 import { renderSeatCheckCards } from './ui/seat-check-card.js';
+import { renderVatNoticeCards } from './ui/vat-notice-card.js';
 import { buildRefuseForm } from './ui/refuse-form.js';
 import { manualRejectReasons } from './bg/plan-auto.js';
 import { loadOrgSelector, selectOrg, showMultiOrgBadges, renderAdditionalLimits } from './ui/org-selector.js';
@@ -1574,6 +1575,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderPlanAutoCard(t);
   watchPlanAutoCards(t);
   renderSeatCheckCards(t);   // #3089 B3: an admin asks whether this Claude seat is still used
+  renderVatNoticeCards(t);   // #3418: the company business number an admin asked to add in billing settings
   chrome.storage.local.get({ pendingPlanOrder: null, completedPlanOrder: null }, (store) => {
     const po = store.pendingPlanOrder;
     const completed = store.completedPlanOrder;

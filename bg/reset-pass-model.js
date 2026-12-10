@@ -114,6 +114,12 @@ const KIND_CLEARS = {
   weekly: (slot) => WEEKLY_SLOT_RE.test(slot),
 };
 
+/** One pass of `kind` would clear every slot in `slots` (KIND_CLEARS; model and unknown kinds clear none). */
+export function passKindClears(kind, slots) {
+  const f = Object.prototype.hasOwnProperty.call(KIND_CLEARS, kind) ? KIND_CLEARS[kind] : null;
+  return !!f && Array.isArray(slots) && slots.length > 0 && slots.every((s) => typeof s === 'string' && f(s));
+}
+
 /** The 「모름」 summary. Never confuse with a known summary whose `available` is 0. */
 export function unknownResetPassSummary(provider, now = Date.now()) {
   return {

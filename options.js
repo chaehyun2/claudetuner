@@ -486,6 +486,19 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         _rpNotifyLoaded = true;
       }).catch(() => {});
+      // #3405 reset-pass auto-use: shown only while the feature is enabled; each box writes its own
+      // key the moment it changes (no autoSave — that would re-save it with every other setting).
+      import('./bg/constants.js').then(async ({ RP_AUTO_ENABLED, RP_AUTO_DEFAULTS }) => {
+        if (!RP_AUTO_ENABLED) return;
+        const cur = await chrome.storage.sync.get(RP_AUTO_DEFAULTS);
+        document.getElementById('rp-auto-block').hidden = false;
+        for (const [id, k] of [['rp-auto-claude', 'rpAutoClaude'], ['rp-auto-chatgpt', 'rpAutoChatgpt']]) {
+          const cb = document.getElementById(id);
+          cb.checked = cur[k] === true;
+          cb.disabled = false;
+          cb.addEventListener('change', () => { chrome.storage.sync.set({ [k]: cb.checked === true }); });
+        }
+      }).catch(() => {});
       updateBadgePreview();
       updateNotifyExamples();
     }
@@ -589,7 +602,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // Notification checkboxes
-  document.querySelectorAll('#notify-list input[type="checkbox"]').forEach(cb => {
+  // (#3405 auto-use boxes save themselves — see the RP_AUTO_ENABLED block.)
+  document.querySelectorAll('#notify-list input[type="checkbox"]:not([id^="rp-auto-"])').forEach(cb => {
     cb.addEventListener('change', autoSave);
   });
 

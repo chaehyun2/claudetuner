@@ -631,6 +631,25 @@
           <div class="notify-desc" data-i18n="notify_rp_new_desc"></div>
           <div class="notify-example" data-i18n="notify_rp_new_ex"></div>
         </label>
+        <!-- #3405 reset-pass AUTO-USE. Hidden until RP_AUTO_ENABLED (bg/constants.js); unchecked and
+             disabled until the stored opt-in (RP_AUTO_DEFAULTS, both off) is shown. Saved on its own
+             change listener, never through autoSave — a pass spent cannot be undone. -->
+        <div id="rp-auto-block" hidden>
+          <label class="notify-item">
+            <div class="notify-toggle">
+              <input type="checkbox" id="rp-auto-claude" disabled>
+              <span class="notify-name" data-i18n="rp_auto_claude"></span>
+            </div>
+            <div class="notify-desc" data-i18n="rp_auto_desc"></div>
+          </label>
+          <label class="notify-item">
+            <div class="notify-toggle">
+              <input type="checkbox" id="rp-auto-chatgpt" disabled>
+              <span class="notify-name" data-i18n="rp_auto_chatgpt"></span>
+            </div>
+            <div class="notify-desc" data-i18n="rp_auto_chatgpt_desc"></div>
+          </label>
+        </div>
         <label class="notify-item">
           <div class="notify-toggle">
             <input type="checkbox" id="notify-weekly-report" checked>

@@ -546,6 +546,28 @@
         <div class="sc-card-result" style="font-size:11px;color:var(--text-secondary);margin-top:4px"></div>
       </div>
     </template>
+    <!-- #3418 team admin's VAT note: the company number to add in billing settings (ui/vat-notice-card.js) -->
+    <div id="vat-notice-cards"></div>
+    <template id="vat-notice-card-tpl">
+      <div class="vat-notice-card" style="margin:8px 12px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg-hover)">
+        <div class="vn-text" style="font-size:12px;line-height:1.5;color:var(--text-primary)"></div>
+        <div style="display:grid;grid-template-columns:auto 1fr auto;gap:4px 8px;align-items:center;margin-top:6px;font-size:12px">
+          <span class="vn-company-label" style="color:var(--text-secondary)"></span><span class="vn-company" style="font-weight:600;color:var(--text-primary);word-break:break-all"></span>
+          <button class="vn-copy-company" style="font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);cursor:pointer"></button>
+          <span class="vn-number-label" style="color:var(--text-secondary)"></span><span class="vn-number" style="font-weight:600;color:var(--text-primary);font-variant-numeric:tabular-nums"></span>
+          <button class="vn-copy-number" style="font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);cursor:pointer"></button>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:6px;flex-wrap:wrap;font-size:11px">
+          <a class="vn-open-claude" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-weight:500"></a>
+          <a class="vn-open-chatgpt" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;font-weight:500"></a>
+        </div>
+        <div class="vn-only" style="font-size:11px;color:var(--text-secondary);margin-top:4px"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:4px">
+          <span class="vn-result" style="font-size:11px;color:var(--text-secondary)"></span>
+          <button class="vn-dismiss" style="font-size:11px;padding:2px 8px;border:none;background:none;color:var(--text-secondary);cursor:pointer"></button>
+        </div>
+      </div>
+    </template>
     <!-- #2181 U4 auto plan order card (ui/plan-auto-card.js) -->
     <!-- one card per service (#2358): a Claude and a ChatGPT order never hide each other's cancel button -->
     <div id="plan-auto-cards"></div>

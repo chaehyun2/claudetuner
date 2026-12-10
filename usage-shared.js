@@ -1536,8 +1536,20 @@
     if (unseen > 0) { badge.textContent = unseen; badge.style.display = ''; }
     else { badge.style.display = 'none'; }
   }
+  // The strip rotates through every notice the user has not dismissed, one per time slot. Before,
+  // it always showed the newest, so when notices shipped on consecutive days each one led for about
+  // a day and was then buried for everyone who never pressed × (12-06..12-09: four notices, ~1 day
+  // each). The slot comes from the wall clock, not a per-tab counter, so every tab and all three
+  // sidebars agree on what is showing; the sidebars already re-render the strip on their 30-minute
+  // notice refresh and on every mount, which is what advances it — no extra timer.
+  const NOTICE_ROTATE_MS = 30 * 60 * 1000;
+  /** The notice for the current slot (`active` is newest-first and non-empty). */
+  function pickRotatingNotice(active, now) {
+    return active[Math.floor(now / NOTICE_ROTATE_MS) % active.length];
+  }
   /**
-   * The inline announcement strip: the latest notice the user has not dismissed, or nothing.
+   * The inline announcement strip: one of the notices the user has not dismissed (rotating, see
+   * pickRotatingNotice), or nothing.
    * `getNotices` is read when the dismissed list arrives (the sidebar's list may have been refreshed
    * meanwhile); `rerender` runs after a dismissal; `isCurrent` (the sidebar's instance guard) is
    * re-checked after every async step so a superseded injection never touches shared DOM.
@@ -1550,16 +1562,16 @@
       const dismissed = result.ct_dismissed_notices || [];
       const active = (getNotices() || []).filter((n) => !dismissed.includes(n.id));
       if (active.length === 0) { container.innerHTML = ''; container.style.display = 'none'; return; }
-      const latest = active[0];
+      const shown = pickRotatingNotice(active, Date.now());
       container.style.display = '';
       container.innerHTML = `
         <span class="${prefix}-notice-icon">📢</span>
-        <span class="${prefix}-notice-text${textClass ? ` ${textClass}` : ''}">${escapeHtml(latest.title || '')}</span>
+        <span class="${prefix}-notice-text${textClass ? ` ${textClass}` : ''}">${escapeHtml(shown.title || '')}</span>
         <button class="${prefix}-notice-close${closeClass ? ` ${closeClass}` : ''}">×</button>
       `;
       container.querySelector(`.${prefix}-notice-text`).addEventListener('click', () => {
         // Reject non-http(s) schemes (e.g. javascript:) before navigating.
-        let url = latest.url || '';
+        let url = shown.url || '';
         try { const u = new URL(url); if (u.protocol !== 'http:' && u.protocol !== 'https:') url = ''; } catch { url = ''; }
         if (!url) url = NOTICE_BASE + lang;
         window.open(url + (url.includes('?') ? '&' : '?') + 'utm_source=' + utm, '_blank');
@@ -1569,7 +1581,7 @@
         chrome.storage.local.get({ ct_dismissed_notices: [] }, (r) => {
           if (!live()) return; // superseded since the click
           const arr = r.ct_dismissed_notices || [];
-          if (!arr.includes(latest.id)) arr.push(latest.id);
+          if (!arr.includes(shown.id)) arr.push(shown.id);
           chrome.storage.local.set({ ct_dismissed_notices: arr }, () => { if (live() && rerender) rerender(); });
         });
       });
