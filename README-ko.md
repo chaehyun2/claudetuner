@@ -212,7 +212,7 @@ background.js          Service worker (알람 스케줄링, 메시지 라우팅)
   bg/compare.js        AI 크로스체크 서비스 워커 측 (한도, 프로바이더 세션)
 compare.html / ui/     AI 크로스체크 페이지 (claudetuner.com/multiai가 프레임)
 vendor-ai/             프로바이더 웹세션 클라이언트 — 비공개, 이 저장소에 없음
-config.js              중앙 설정 (서버 URL, API 키)
+config.js              중앙 설정 (서버 URL, 사이트 URL)
 content.js             Content script (메시지 중계)
 page-script.js         Claude.ai에 주입 (페이지 인증으로 fetch)
 i18n.js                다국어 헬퍼
