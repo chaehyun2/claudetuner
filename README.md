@@ -178,10 +178,11 @@ Point the extension at your own server by editing `config.js`:
 ```js
 const CT_CONFIG = {
   DEFAULT_SERVER_URL: 'https://your-server.example.com',
-  DEFAULT_API_KEY: 'your-api-key',
   SITE_URL: 'https://your-dashboard.example.com',
 };
 ```
+
+Signed-in users authenticate with a per-user token issued at login; there is no shared API key.
 
 See [API.md](API.md) for the full server API specification.
 
@@ -211,7 +212,7 @@ background.js          Service worker (alarm scheduling, message routing)
   bg/compare.js        AI Cross-Check service worker side (quota, provider sessions)
 compare.html / ui/     AI Cross-Check page (framed by claudetuner.com/multiai)
 vendor-ai/             Provider web-session clients — PRIVATE, not in this repo
-config.js              Centralized config (server URL, API key)
+config.js              Centralized config (server URL, site URL)
 content.js             Content script (message relay)
 page-script.js         Injected into Claude.ai (fetch with page auth)
 i18n.js                Localization helper

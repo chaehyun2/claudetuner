@@ -178,10 +178,11 @@ git clone https://github.com/chaehyun2/claudetuner.git
 ```js
 const CT_CONFIG = {
   DEFAULT_SERVER_URL: 'https://your-server.example.com',
-  DEFAULT_API_KEY: 'your-api-key',
   SITE_URL: 'https://your-dashboard.example.com',
 };
 ```
+
+로그인한 사용자는 로그인할 때 발급되는 사용자별 토큰으로 인증합니다. 공용 API 키는 없습니다.
 
 서버 API 명세는 [API.md](API.md)를 참조하세요.
 
