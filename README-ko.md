@@ -77,7 +77,7 @@ AI 사용량 한도는 불투명합니다 — 얼마나 썼는지, 언제 리셋
 - 질문 하나로 **Claude·ChatGPT·Gemini**의 답변을 나란히 — 내 브라우저에서, 이미 로그인된 계정 그대로. API 키 불필요
 - 각 AI 입력창의 버튼 하나로 시작. 후속 질문은 전체 또는 한 열에만, 「요약·비교」로 한 AI에게 나머지 답변을 판정시킬 수 있음
 - 최근 대화(검색·이어가기)와 시크릿 대화(Claude·Gemini는 임시 대화, ChatGPT는 사후에 기록에서 숨김)
-- 무료 하루 30회, [Premium](https://claudetuner.com/pricing/)은 무제한. 질문·답변은 Claude Tuner API로 전송되지 않으며 API는 하루 한도용 횟수만 셈
+- 무료이며 횟수 제한이 없음. 비교할 때 Claude Tuner 서버가 받는 정보는 [개인정보처리방침](https://claudetuner.com/privacy/)에 적혀 있음
 - 웹 셸: [claudetuner.com/multiai](https://claudetuner.com/multiai/). 소스: `compare.html`, `bg/compare.js`, `ui/compare*` — 프로바이더 클라이언트는 비공개 `vendor-ai/` 모듈(아래 *수동 설치* 안내 참조)
 </details>
 

@@ -77,7 +77,7 @@ AI rate limits are opaque — you don't know how much you've used, when it reset
 - Ask one question and get **Claude, ChatGPT and Gemini** answering side by side, in your own browser through the accounts you are already signed in to — no API keys
 - One button inside each AI's composer; follow up with all columns or one column only; "Summarize & compare" lets one AI judge the others' answers
 - Recent chats (search, continue) and an Incognito mode (temporary chats on Claude & Gemini; ChatGPT chat hidden from history afterwards)
-- Free 30 times a day, unlimited with [Premium](https://claudetuner.com/pricing/). The question and the answers are never sent to Claude Tuner's API — it only counts one comparison against the daily quota
+- Free, with no daily limit. What Claude Tuner's server receives about each comparison is described in the [privacy policy](https://claudetuner.com/privacy/)
 - Web shell: [claudetuner.com/multiai](https://claudetuner.com/multiai/). Source: `compare.html`, `bg/compare.js`, `ui/compare*` — the provider clients live in the private `vendor-ai/` module (see the note under *Manual install*)
 </details>
 
