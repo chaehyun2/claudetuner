@@ -60,6 +60,7 @@
     .card--danger { border-color: #fca5a5; }
     [data-theme="dark"] .card--danger { border-color: #991b1b; }
     .card--highlight { animation: card-glow 3s ease-out forwards; background: #f5f3ff; }
+    #rp-auto-block.card--highlight { border-radius: 10px; }
     @keyframes card-glow { 0%,40% { box-shadow: 0 0 0 3px rgba(79,70,229,.45); } 100% { box-shadow: none; } }
 
     /* 폼 */
@@ -180,6 +181,7 @@
     .notify-list { display: flex; flex-direction: column; gap: 2px; }
     .notify-item { display: block; padding: 10px; border-radius: 8px; cursor: pointer; transition: background .1s; }
     .notify-item:hover { background: var(--bg-hover); }
+    .notify-item[hidden] { display: none; }
     .notify-toggle { display: flex; align-items: center; gap: 8px; }
     .notify-toggle input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent); flex-shrink: 0; }
     .notify-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
@@ -633,15 +635,15 @@
         <!-- #3405 reset-pass AUTO-USE. Hidden until RP_AUTO_ENABLED (bg/constants.js); unchecked and
              disabled until the stored opt-in (RP_AUTO_DEFAULTS, both off) is shown. Saved on its own
              change listener, never through autoSave — a pass spent cannot be undone. -->
-        <div id="rp-auto-block" hidden>
-          <label class="notify-item">
+        <div id="rp-auto-block" data-deeplink-self hidden>
+          <label class="notify-item" id="rp-auto-claude-item" hidden>
             <div class="notify-toggle">
               <input type="checkbox" id="rp-auto-claude" disabled>
               <span class="notify-name" data-i18n="rp_auto_claude"></span>
             </div>
             <div class="notify-desc" data-i18n="rp_auto_desc"></div>
           </label>
-          <label class="notify-item">
+          <label class="notify-item" id="rp-auto-chatgpt-item" hidden>
             <div class="notify-toggle">
               <input type="checkbox" id="rp-auto-chatgpt" disabled>
               <span class="notify-name" data-i18n="rp_auto_chatgpt"></span>

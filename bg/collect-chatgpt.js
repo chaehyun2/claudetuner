@@ -387,6 +387,9 @@ export async function collectChatGPT(force = false, userManual = false) {
       // section 2), never this object. Extra workspaces get none — /wham/usage describes the
       // active account only.
       resetPasses: decoration('reset_passes', () => parseChatGPTResetSummary(usage).summary, unknownResetPassSummary('chatgpt')),
+      // The account those passes belong to, as /wham/usage named it (not the #2458 org key): the
+      // auto-use consumer spends only while /wham/usage still answers for this account (#3405).
+      resetAccountId: accountId,
     };
 
     // Kinds + expiry from the detail GET (P1-4), inside the same failure isolation as decoration():

@@ -124,10 +124,12 @@ export const RP_NOTIFY_DEFAULTS = Object.freeze({ notifyRpExpiry: true, notifyRp
 // bg/reset-pass-auto-policy.js). Both OFF: spending a pass cannot be undone, so only an explicit
 // opt-in does it. ONE literal for the service worker and the options page.
 export const RP_AUTO_DEFAULTS = Object.freeze({ rpAutoClaude: false, rpAutoChatgpt: false });
-// #3405 — the whole feature, until the provider spend endpoints exist (bg/reset-pass-auto.js
-// RESET_PASS_CONSUMERS is empty). Off: the options toggles stay hidden and nothing is claimed or
-// spent; only the local presence history is recorded.
-export const RP_AUTO_ENABLED = false;
+// #3405 — the whole feature (kill switch). Off: the options toggles stay hidden and nothing is
+// claimed or spent; only the local presence history is recorded.
+export const RP_AUTO_ENABLED = true;
+// #3405 — services whose spend endpoint was captured live and has a consumer (bg/reset-pass-auto.js
+// RESET_PASS_CONSUMERS — same keys, pinned by test/reset-pass-auto-guard.mjs). Only these toggles show.
+export const RP_AUTO_PROVIDERS = Object.freeze(['claude', 'chatgpt']);
 // #2235 — the usage-threshold toggles' defaults: danger (95%) on, warn (80%) off since 2026-05-03.
 // The service worker spells them nowhere else; options.js (a classic script that loads its config
 // synchronously) keeps a copy in its defaults object, pinned to this one by test/notif-budget-guard.mjs.

@@ -439,7 +439,7 @@ const WINDOW_5H_SECONDS = 5 * 60 * 60;   // 18000
 const WINDOW_7D_SECONDS = 7 * 24 * 60 * 60; // 604800
 // Halfway (in log space) between 5h and 7d — a window shorter than this is
 // treated as the 5h window, longer as the 7d window.
-const WINDOW_SPLIT_SECONDS = Math.round(Math.sqrt(WINDOW_5H_SECONDS * WINDOW_7D_SECONDS));
+export const WINDOW_SPLIT_SECONDS = Math.round(Math.sqrt(WINDOW_5H_SECONDS * WINDOW_7D_SECONDS));
 
 // The reported length of a window, or null when the provider did not say.
 //

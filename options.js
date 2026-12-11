@@ -485,11 +485,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       }).catch(() => {});
       // #3405 reset-pass auto-use: shown only while the feature is enabled; each box writes its own
       // key the moment it changes (no autoSave — that would re-save it with every other setting).
-      import('./bg/constants.js').then(async ({ RP_AUTO_ENABLED, RP_AUTO_DEFAULTS }) => {
+      import('./bg/constants.js').then(async ({ RP_AUTO_ENABLED, RP_AUTO_DEFAULTS, RP_AUTO_PROVIDERS }) => {
         if (!RP_AUTO_ENABLED) return;
         const cur = await chrome.storage.sync.get(RP_AUTO_DEFAULTS);
         document.getElementById('rp-auto-block').hidden = false;
-        for (const [id, k] of [['rp-auto-claude', 'rpAutoClaude'], ['rp-auto-chatgpt', 'rpAutoChatgpt']]) {
+        // Only services with a spend consumer get a toggle; the others' rows stay hidden.
+        for (const [p, id, k] of [['claude', 'rp-auto-claude', 'rpAutoClaude'], ['chatgpt', 'rp-auto-chatgpt', 'rpAutoChatgpt']]) {
+          if (!RP_AUTO_PROVIDERS.includes(p)) continue;
+          document.getElementById(`${id}-item`).hidden = false;
           const cb = document.getElementById(id);
           cb.checked = cur[k] === true;
           cb.disabled = false;
@@ -697,11 +700,14 @@ function _scrollToDeepLink(hash, startDelayMs, waitMs) {
     let el = null;
     try { el = document.querySelector(hash); } catch { stop(); return true; } // not a valid selector
     if (!el) return false;
-    const card = el.closest('.card');
+    // data-deeplink-self: a section inside a long card (the reset-pass auto-use switches) — scroll to and light up the
+    // section itself, or centring the whole card can leave it off screen.
+    const self = el.hasAttribute('data-deeplink-self');
+    const card = self ? null : el.closest('.card');
     const target = card || el;
     if (target.getClientRects().length === 0) return false; // display:none on it or an ancestor
-    target.scrollIntoView({ behavior: 'smooth', block: card ? 'center' : 'start' });
-    if (card) card.classList.add('card--highlight');
+    target.scrollIntoView({ behavior: 'smooth', block: card || self ? 'center' : 'start' });
+    if (card || self) target.classList.add('card--highlight');
     stop();
     return true;
   };

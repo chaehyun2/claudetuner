@@ -16,11 +16,11 @@
 // (offline, server error, older server) → no spend: a missed auto-use is recoverable by hand, a
 // double spend is not.
 //
-// 🔴 CONSUMERS ARE EMPTY ON PURPOSE. The provider endpoints that spend a pass are not in this code
-// base yet — the user captures them live (#3405). Until a provider has a consumer nothing is
-// claimed or spent for it, and RP_AUTO_ENABLED keeps the options toggles hidden.
+// 🔴 ONE CONSUMER PER PROVIDER, and only for a spend endpoint captured live (both 2026-12-11):
+// bg/reset-pass-consume-claude.js and bg/reset-pass-consume-chatgpt.js. A provider without one is
+// never claimed or spent for, and its options toggle stays hidden (RP_AUTO_PROVIDERS).
 //
-// Consumer contract: async ({ org, kind, expires_at }) → { outcome, code? } where outcome is
+// Consumer contract: async ({ org, kind, reason, expires_at }) → { outcome, code? } where outcome is
 //   'done'     the provider confirmed the pass was spent;
 //   'released' provably NOT spent (never sent, or refused before applying) — may be retried;
 //   'unknown'  anything else (timeout after sending, unreadable answer) — never retried.
@@ -31,6 +31,9 @@ import { planAutoRun, recordPresence, RP_AUTO_PREF_KEYS } from './reset-pass-aut
 import { getConfig, authedFetch } from './storage.js';
 import { loginProvenTokenEmail } from './skill-update-server.js';
 import { createCountedNotification, logNotification } from './notifications.js';
+import { fetchClaudeApi } from './api.js';
+import { consumeClaudeResetPass } from './reset-pass-consume-claude.js';
+import { consumeChatGPTResetPass } from './reset-pass-consume-chatgpt.js';
 
 const PRESENCE_KEY = 'rpPresence';
 const STATE_KEY = 'rpAutoState';
@@ -41,8 +44,11 @@ const RESULT_PATH = '/api/ext/reset-pass-auto/result';
 const SETTINGS_PATH = '/api/ext/reset-pass-auto/settings';
 const OUTCOMES = new Set(['done', 'released', 'unknown']);
 
-/** provider → consumer. Empty until the spend endpoints are captured (#3405). */
-export const RESET_PASS_CONSUMERS = Object.freeze({});
+/** provider → consumer. Keys must equal RP_AUTO_PROVIDERS (bg/constants.js) — pinned by the guard. */
+export const RESET_PASS_CONSUMERS = Object.freeze({
+  claude: (args) => consumeClaudeResetPass(args, { fetchApi: fetchClaudeApi }),
+  chatgpt: (args) => consumeChatGPTResetPass(args),
+});
 
 const consumerOf = (consumers, provider) => (typeof consumers?.[provider] === 'function' ? consumers[provider] : null);
 
@@ -113,16 +119,45 @@ export async function runResetPassAuto(now = Date.now(), deps = {}) {
     handled.add(key);
     let result;
     try {
-      result = await consumerOf(consumers, provider)({ org, kind: decision.kind, expires_at: decision.expires_at });
+      result = await consumerOf(consumers, provider)({ org, kind: decision.kind, reason: decision.reason, expires_at: decision.expires_at });
     } catch { result = { outcome: 'unknown', code: 'throw' }; }
     const outcome = OUTCOMES.has(result?.outcome) ? result.outcome : 'unknown';
     state[key] = { at: now, claim: decision.claim, outcome, attempts };
     await chrome.storage.local.set({ [STATE_KEY]: state });
+    if (outcome !== 'released') await forgetPassesOf(provider, org.uuid, now);
     await serverCall('POST', RESULT_PATH, { ...ident, outcome, code: typeof result?.code === 'string' ? result.code.slice(0, 40) : null });
     await autoCard(provider, org, decision, outcome);
   }
   await chrome.storage.local.set({ [STATE_KEY]: state });
   return handled;
+}
+
+/**
+ * After a spend that went out (done / unknown) the stored pass count is no longer true: until the next
+ * collection re-reads it, the org's passes are 「모름」 (known:false) — the cards, the 「지금 풀 수
+ * 있어요」 call and the expiry notices all stand down on that (batch review 1.58.0 B2), and auto-use
+ * itself makes no new decision from the old count.
+ */
+export async function forgetPassesOf(provider, uuid, now) {
+  const { collectedOrgs, orgPollState } = await chrome.storage.local.get({ collectedOrgs: [], orgPollState: {} });
+  const forget = (rp) => ({ ...rp, known: false, spent_at: now });
+  const out = {};
+  if (Array.isArray(collectedOrgs)) {
+    let hit = false;
+    const next = collectedOrgs.map((o) => {
+      if (!o || String(o.uuid) !== String(uuid) || ((o.provider || 'claude') !== provider) || !o.resetPasses) return o;
+      hit = true;
+      return { ...o, resetPasses: forget(o.resetPasses) };
+    });
+    if (hit) out.collectedOrgs = next;
+  }
+  // A Claude extra org skipped by adaptive polling is re-stored from its poll cache (bg/collect.js) —
+  // that copy must forget too, or the next skipped tick writes the old count back (R2).
+  const ps = provider === 'claude' && orgPollState && typeof orgPollState === 'object' ? orgPollState[uuid] : null;
+  if (ps?.lastValues?.resetPasses) {
+    out.orgPollState = { ...orgPollState, [uuid]: { ...ps, lastValues: { ...ps.lastValues, resetPasses: forget(ps.lastValues.resetPasses) } } };
+  }
+  if (Object.keys(out).length) await chrome.storage.local.set(out);
 }
 
 async function autoCard(provider, org, decision, outcome) {

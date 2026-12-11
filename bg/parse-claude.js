@@ -177,7 +177,7 @@ export function parseClaudeUsageWindows(usageData) {
 // counted and drawn as its own ticket. 🔴 The grant's own `type` field is NOT used: the Fable grants
 // arrive as `type: "full"`, which they are not.
 const SEVEN_DAY_SLOT = 'seven_day';
-function claudeResetPassKind(clears) {
+export function claudeResetPassKind(clears) {
   const fiveHour = clears.includes(FIVE_HOUR_SLOT);
   const sevenDay = clears.includes(SEVEN_DAY_SLOT);
   const anyWeekly = clears.some((c) => WEEKLY_SLOT_RE.test(c));
@@ -207,6 +207,20 @@ function grantModelName(label, names) {
   const lower = label.toLowerCase();
   const hits = [...new Set(names.filter((n) => lower.includes(n.toLowerCase())))];
   return hits.length === 1 ? hits[0].slice(0, 40) : null;
+}
+
+/**
+ * The used percent of the model limit one grant resets — its label names exactly one scoped model of
+ * this response (the same matching as model_name). null when the grant, its model, or the limit is
+ * not readable. The auto-use consumer's 「is that model still at its wall?」 (batch review 1.58.0).
+ */
+export function claudeModelGrantUsed(usageData, grantId) {
+  const g = Array.isArray(usageData?.cedar_ember?.grants) ? usageData.cedar_ember.grants.find((x) => x && x.id === grantId) : null;
+  const name = g ? grantModelName(g.label, scopedModelNames(usageData)) : null;
+  if (!name) return null;
+  const hit = usageData.limits.find((l) => l && l.kind === 'weekly_scoped' && typeof l.scope?.model?.display_name === 'string'
+    && l.scope.model.display_name.trim().slice(0, 40) === name);
+  return hit && typeof hit.percent === 'number' ? hit.percent : null;
 }
 
 /** `{ model_name, model_gives_back_weekly }` over the held model grants (null / false when none). */

@@ -479,6 +479,9 @@ function openGrantTab(provider, opener) {
   });
 }
 
+// Options-page sections the site may open directly (OPEN_OPTIONS_PAGE `hash`). Element ids in options.html.
+const EXTERNAL_OPTIONS_HASHES = new Set(['rp-auto-block']);
+
 // Production site only — PR previews are externally_connectable too. An unpacked build accepts
 // previews: that is how a preview gets tested, and only its developer runs it.
 function isProdSiteSenderOrDevBuild(sender) {
@@ -820,13 +823,20 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
 
   // Dashboard settings switcher's 「이 브라우저」 (#3369, site/shared/settings-switch.js): open this options page.
   // Same origin rule as OPEN_PERMISSION_PAGE. openOptionsPage focuses an open options tab instead of adding one.
+  // `hash` (site /go/settings/, #3405 notice): open at one section — only the ids in EXTERNAL_OPTIONS_HASHES, an
+  // unknown one opens the page plainly. The answer carries the version so the page can tell an extension too old to
+  // have that section (an older build ignores `hash` and answers without `version`).
   if (message && message.type === 'OPEN_OPTIONS_PAGE') {
     if (!isProdSiteSenderOrDevBuild(sender)) {
       sendResponse({ ok: false, error: 'origin_not_allowed' });
       return false;
     }
-    chrome.runtime.openOptionsPage()
-      .then(() => sendResponse({ ok: true }), (e) => sendResponse({ ok: false, error: e && e.message }));
+    const version = chrome.runtime.getManifest().version;
+    const hash = typeof message.hash === 'string' && EXTERNAL_OPTIONS_HASHES.has(message.hash) ? message.hash : null;
+    const open = hash
+      ? chrome.tabs.create({ url: chrome.runtime.getURL(`options.html#${hash}`) })
+      : chrome.runtime.openOptionsPage();
+    open.then(() => sendResponse({ ok: true, version, hash }), (e) => sendResponse({ ok: false, error: e && e.message, version }));
     return true;
   }
 

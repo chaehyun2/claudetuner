@@ -17,6 +17,13 @@
 // was closed through the planned hour spends it on the first cycle after it starts again — the
 // planned time has passed by then, so `now >= planned` holds.
 //
+// 🪤 ChatGPT is different (#3439, measured 2026-12-11): using a credit RESTARTS the window from that
+// moment (reset_at → now + span), where a Claude pass keeps resets_at. Spending at used u% with
+// fraction e of the window elapsed trades u% of capacity now for pushing every later refill back by
+// (1 − e) of a window — a net gain only when u ≥ e·100, i.e. when the person is using it faster than
+// the window's clock. So for ChatGPT the last-chance rule also needs lastChancePays (the blocked
+// rule is u = 100, which always pays). Unknown usage → no last-chance spend.
+//
 // 🔴 ZERO chrome.*: unit-tested under plain Node. The only import is the pure pass model.
 import {
   blockedSlotsOf, clearNowCall, isPassCount, liveResetPasses, modelPassClearsNow, orgHistory, passKindClears,
@@ -99,6 +106,48 @@ function earliestTicket(live, kind, nowMs) {
   return null;
 }
 
+// The window a pass of each kind is judged against for the pace rule — the longest it restarts.
+const PACE_WINDOW_OF = { full: ['seven_day', 'five_hour'], weekly: ['seven_day'], five_hour: ['five_hour'] };
+
+// 🔴 Copied verbatim (types aside) to worker/src/utils/reset-pass-pace.ts for the server's "Chrome is closed"
+// alert (#3442) — edit here first, then copy. test/reset-pass-auto-guard.mjs [2c] compares the texts.
+// ── copied block (begin) ──
+/**
+ * The window a pass of `kind` is judged against: the first of PACE_WINDOW_OF[kind] that is there at all.
+ * A window that is there but only partly readable yields null — it is never bypassed by a shorter one.
+ */
+export function paceWindowFor(kind, windows) {
+  for (const slot of PACE_WINDOW_OF[kind] || []) {
+    const w = windows?.[slot];
+    const hasUsed = typeof w?.used === 'number' && Number.isFinite(w.used);
+    const hasReset = Number.isFinite(w?.resetsAtMs);
+    const hasSpan = w?.spanMs > 0 && Number.isFinite(w.spanMs);
+    if (!hasUsed && !hasReset && !hasSpan) continue;
+    return hasUsed && hasReset && hasSpan ? w : null;
+  }
+  return null;
+}
+
+/**
+ * ChatGPT pace rule (#3439): does spending a pass of `kind` now beat letting it lapse, given that it
+ * restarts the window? `windows[slot] = { used, resetsAtMs, spanMs }`. True only when the window's
+ * used percent ≥ the percent of it already elapsed. Missing / unreadable numbers → false.
+ */
+export function lastChancePays(kind, windows, nowMs) {
+  const w = paceWindowFor(kind, windows);
+  if (!w) return false;
+  const left = Math.min(Math.max(w.resetsAtMs - nowMs, 0), w.spanMs);
+  // used% ≥ elapsed%, cross-multiplied so an exact tie is not lost to float division.
+  return w.used * w.spanMs >= (w.spanMs - left) * 100;
+}
+// ── copied block (end) ──
+
+/** The pace-rule windows of a ChatGPT org from its collected fields (bg/collect-chatgpt.js). */
+export function chatgptPaceWindows(org) {
+  const one = (used, resetsAt, spanS) => ({ used, resetsAtMs: Date.parse(resetsAt || ''), spanMs: Number(spanS) * 1000 });
+  return { seven_day: one(org?.d7, org?.resetsAt7d, org?.w7s), five_hour: one(org?.h5, org?.resetsAt5h, org?.w5s) };
+}
+
 /**
  * The decision for ONE org (one Claude org / one ChatGPT account).
  *
@@ -108,11 +157,13 @@ function earliestTicket(live, kind, nowMs) {
  * @param {boolean}  a.clearNow    clearNowCall(live, blocked, …) for this org
  * @param {Array}    a.scopedLimits org.additionalLimits ({name, used}) — Claude model passes
  * @param {number[]} a.presence    recordPresence stamps
+ * @param {object}  [a.paceWindows] ChatGPT only (chatgptPaceWindows): a pass restarts its window, so
+ *                                  last chance also needs lastChancePays. Absent (Claude) = no pace rule.
  * @param {number}   a.nowMs
  * @returns {null | {action:'use', kind, reason, expires_at, claim}
  *                | {action:'wait', kind, reason:'last_chance', expires_at, at}}
  */
-export function decideAutoUse({ live, blocked, clearNow, scopedLimits, presence, nowMs }) {
+export function decideAutoUse({ live, blocked, clearNow, scopedLimits, presence, nowMs, paceWindows }) {
   if (!live || live.known !== true || live.kinds_known !== true || !isPassCount(live.available) || live.available < 1) return null;
   const slots = Array.isArray(blocked) ? blocked : [];
   const use = (kind, reason, ticket, extra = '') => ({
@@ -144,6 +195,7 @@ export function decideAutoUse({ live, blocked, clearNow, scopedLimits, presence,
     if (!Number.isFinite(exp) || exp <= nowMs) continue;
     if (exp - nowMs > RP_AUTO_LAST_CHANCE_MS) break;
     if (!usableOf(live, t.kind)) continue;
+    if (paceWindows && !lastChancePays(t.kind, paceWindows, nowMs)) continue;
     const at = exp - nowMs <= RP_AUTO_FINAL_MARGIN_MS ? nowMs : plannedUseAt(exp, presence, nowMs);
     if (nowMs >= at) return use(t.kind, 'last_chance', t);
     return { action: 'wait', kind: t.kind, reason: 'last_chance', expires_at: t.expires_at, at };
@@ -196,6 +248,7 @@ export function planAutoRun({ orgs, prefs, state, history, presence, nowMs, canC
     const decision = decideAutoUse({
       live, blocked, clearNow, presence, nowMs,
       scopedLimits: provider === 'claude' ? org.additionalLimits : [],
+      paceWindows: provider === 'chatgpt' ? chatgptPaceWindows(org) : undefined,
     });
     if (decision?.action !== 'use') continue;
     // The same claim again: only after the server released it (the spend never reached the
