@@ -63,6 +63,10 @@
   line-height: 1.4;
   color: var(--ct-gm-text-muted);
   flex-wrap: wrap;
+  /* Gemini's Images page (/image) sets `pointer-events: none` on .input-area-container, the strip's
+     parent, so every button here inherited it and ignored clicks (live, 2026-12-13). Re-enable on
+     the content-sized pill only: the full-width strip row stays click-through like its parent. */
+  pointer-events: auto;
 }
 
 /* The metrics/reset/plan are one clickable link → dashboard. */
