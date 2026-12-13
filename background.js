@@ -19,6 +19,7 @@ import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, s
 import { fetchClaudeApi } from './bg/api.js';
 import { CWS_EXT_ID } from './ui/compare/constants.js';
 import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from './bg/grantable.js';
+import { createPermNudge, PERM_NUDGE_MSG } from './bg/perm-nudge.js';
 import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip, setCseBadgeProgress, repaintCseBadge, isCseBadgeText } from './bg/badge.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-notice.js';
 import { REC_SEEN_KEY, REC_NOTICE_KEY, recNoticeKey } from './bg/rec-notice.js';
@@ -465,19 +466,23 @@ async function resolveSyncIdentity() {
   return { email, name };
 }
 
-// Opens grant.html for one provider next to the tab that asked (#2126). Deliberately a NEW tab
+// Opens grant.html for one provider — or several, the sidebar nudge's single ask (#3570) — next to
+// the tab that asked (#2126). `src` names the asking surface for grant.html's GA outcome. Deliberately a NEW tab
 // every time — reusing "the" grant tab (Codex 1R) overwrote pages the user had navigated that tab
 // to and replaced a pending ChatGPT prompt with Gemini (Codex 2R). The flood that reuse was meant
 // to stop is closed by the origin rule at the call site instead.
-function openGrantTab(provider, opener) {
+function openGrantTab(providers, opener, src) {
   const url = new URL(chrome.runtime.getURL(GRANT_PAGE));
-  url.searchParams.set('p', provider);
+  url.searchParams.set('p', [].concat(providers).join(','));
+  if (src) url.searchParams.set('src', src);
   if (opener && Number.isInteger(opener.id)) url.searchParams.set('from', String(opener.id));
   return chrome.tabs.create({
     url: url.toString(),
     ...(opener && Number.isInteger(opener.index) ? { index: opener.index + 1 } : {}),
   });
 }
+
+const permNudge = createPermNudge({ chrome, sendGAEvent, openGrantTab });
 
 // Options-page sections the site may open directly (OPEN_OPTIONS_PAGE `hash`). Element ids in options.html.
 const EXTERNAL_OPTIONS_HASHES = new Set(['rp-auto-block']);
@@ -1589,6 +1594,11 @@ if (chrome.commands && chrome.commands.onCommand) {
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // #3570 the claude.ai sidebar's ChatGPT/Gemini access card (bg/perm-nudge.js checks the sender).
+  if (message?.type === PERM_NUDGE_MSG) {
+    permNudge.handle(message, _sender).then(sendResponse);
+    return true;
+  }
   // #2821 the popup's 「팀 스킬 업데이트」 line and the options switch — extension pages only (a content script's sender.url is the site's), never a content script.
   if (message?.type === 'ct_skill_update' && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
     // #3016: the popup's required-skill line ([삭제] / ×) and the options' 「필수 팀 스킬 자동 추가」.

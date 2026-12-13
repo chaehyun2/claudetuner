@@ -66,6 +66,7 @@
   let _notices = [];      // active announcements from server
   let _lastSeenId = null; // last seen notice ID (persisted)
   let _ads = [];          // selected in-house ad banners for this placement
+  let _nudge = null;      // providers named by the ChatGPT/Gemini access card holding the ad slot (#3570)
 
   // ── i18n (minimal, sidebar only) ──
   const I18N = {
@@ -94,6 +95,12 @@
       tip_plan: '현재 활성 플랜.',
       tip_brand: 'Claude Tuner',
       notices: '공지사항',
+      nudge_tag: 'Claude Tuner 안내',
+      nudge_text: '{0} 사용량도 Claude와 함께 보세요. 사이트 접근 권한을 허용하면 팝업과 대시보드에 같이 나와요.',
+      nudge_allow: '권한 허용',
+      nudge_not_using: '안 써요',
+      nudge_close: '닫기',
+      nudge_and: '·',
     },
     en: {
       session: 'Session (5h)',
@@ -116,6 +123,12 @@
       tip_plan: 'Your current active plan.',
       tip_brand: 'Claude Tuner',
       notices: 'Notices',
+      nudge_tag: 'From Claude Tuner',
+      nudge_text: 'Track your {0} usage here too. Allow site access and it shows up in the popup and dashboard alongside Claude.',
+      nudge_allow: 'Allow access',
+      nudge_not_using: "I don't use it",
+      nudge_close: 'Close',
+      nudge_and: ' and ',
     },
   };
 
@@ -226,20 +239,155 @@
   // The round — readiness set, Premium gate (fail-open), selection for this placement — is
   // CORE.fetchSidebarAds; null = leave the slot as it is, [] = Premium (slot cleared).
   const AD_PLACEMENT = 'CLAUDE_SIDEBAR';
+  // Each round owns the slot only while it is the latest: a slow answer from an earlier round
+  // (e.g. ads picked before the account went Premium) must not refill _ads under a later one.
+  let _adRound = 0;
   async function fetchAds() {
     if (!isCurrent()) return; // superseded instance — don't fetch or rotate
+    const round = ++_adRound;
+    // The ChatGPT/Gemini access card takes this round's slot when the SW says so (#3570) — asked
+    // BEFORE the Premium gate: it is our own notice, not an ad, so ad-free users see it too.
+    const nudge = await askPermNudge('pick');
+    if (!isCurrent()) return;
+    // A "show" is drawn even from an overtaken round: the SW has already counted it as today's one
+    // showing, so dropping it would spend the day with no card. It then owns the slot over any
+    // later round still in flight.
+    if (nudge && nudge.show && Array.isArray(nudge.providers) && nudge.providers.length) {
+      _adRound++;
+      _nudge = nudge.providers;
+      _ads = []; // this round has no ads; never re-draw the last round's (Codex R1-B1)
+      renderInlineAd();
+      return;
+    }
+    if (round !== _adRound) return; // a later round owns the slot now
+    _nudge = null;
     if (!CORE || typeof CORE.fetchSidebarAds !== 'function') return; // core without the shared ad round — skip it
     const next = await CORE.fetchSidebarAds({ placementKey: AD_PLACEMENT, lang: _lang, isCurrent });
     if (!isCurrent()) return; // superseded mid-flight — don't mutate shared DOM
+    if (round !== _adRound) return; // a later round owns the slot now
     if (next === null) return;
     _ads = next;
     renderInlineAd();
   }
 
   function renderInlineAd() {
+    if (_nudge) { renderPermNudge(document.getElementById('ct-sb-ad')); return; }
     if (!CORE || !CORE.renderSidebarAds) return;
     CORE.renderSidebarAds(document.getElementById('ct-sb-ad'), _ads,
       { placementKey: AD_PLACEMENT, lang: _lang, guard: _guard, utm: 'claude_sidebar' });
+  }
+
+  // ── ChatGPT/Gemini access card (#3570) ──
+  // The SW (bg/perm-nudge.js) owns every decision — eligibility from the permission state, the
+  // quarter-of-rounds / once-a-day / 14-day frequency, the "I don't use it" mark, and GA. This only
+  // draws the card and relays the three buttons. No answer (old SW, context gone) = no card.
+  const PERM_NUDGE_MSG = 'perm_nudge';
+  function askPermNudge(op, providers) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: PERM_NUDGE_MSG, op, providers }, (resp) => {
+          void chrome.runtime.lastError;
+          resolve(resp || null);
+        });
+      } catch { resolve(null); }
+    });
+  }
+  const NUDGE_LABELS = { chatgpt: 'ChatGPT', gemini: 'Gemini' };
+  // Each drawn card owns the providers it showed and acts on those alone (Codex R1-B2): its buttons
+  // work even after the next ad round has moved on (R2-B1), and the answer removes THAT card only,
+  // never whatever the slot holds by then (R2-B2). A failed answer leaves the card up — the choice
+  // was not stored, so hiding it would only bring it back later (R1-B4). The slot's previous ads
+  // were already dropped when the card took the round (fetchAds, R1-B1).
+  async function answerPermNudge(op, providers, nudgeEl, buttons) {
+    if (nudgeEl.dataset.busy) return;
+    nudgeEl.dataset.busy = '1';
+    buttons.forEach((b) => { b.disabled = true; });
+    const resp = await askPermNudge(op, providers);
+    delete nudgeEl.dataset.busy;
+    buttons.forEach((b) => { b.disabled = false; });
+    if (!isCurrent()) return;
+    // Not stored — but the card may be stale (access granted in another view makes "open" answer
+    // ok:false): re-ask so a card the SW no longer wants goes away instead of a dead button.
+    if (!resp || resp.ok !== true) { resyncPermNudge(); return; }
+    removePermNudge(nudgeEl, providers);
+  }
+  function removePermNudge(nudgeEl, providers) {
+    if (_nudge === providers) _nudge = null;
+    const slot = nudgeEl.parentElement;
+    nudgeEl.remove();
+    if (slot && !slot.firstChild) slot.style.display = 'none';
+  }
+  // A re-render (usage refresh, re-mount) re-asks before drawing the card again: it may have been
+  // answered elsewhere since (popup "I don't use it", × in another tab, access granted — R1-B3).
+  // Only a definite "no" removes it; no answer keeps the card as it was (R2-B3).
+  let _nudgeChecking = false;
+  function resyncPermNudge() {
+    if (!_nudge || _nudgeChecking) return;
+    _nudgeChecking = true;
+    const asked = _nudge;
+    askPermNudge('still', asked).then((resp) => {
+      _nudgeChecking = false;
+      if (!isCurrent() || _nudge !== asked) return;
+      if (resp && resp.ok === true && !resp.show) { _nudge = null; renderInlineAd(); return; }
+      // A click on the drawn card is being answered: leave that card and _nudge alone, or the
+      // answer would remove a card that was already swapped out and the new one would stay.
+      const drawn = document.querySelector('#ct-sb-ad .ct-sb-nudge');
+      if (drawn && drawn.dataset.busy) return;
+      const fresh = resp && resp.ok === true && Array.isArray(resp.providers) && resp.providers.length ? resp.providers : null;
+      // Same card as drawn (or no answer): keep the drawn element, so a focused button keeps focus.
+      if (drawn && (!fresh || fresh.join() === asked.join())) return;
+      if (fresh) _nudge = fresh;
+      renderPermNudge(document.getElementById('ct-sb-ad'));
+    });
+  }
+  function renderPermNudge(slot) {
+    if (!slot || !_nudge) return;
+    const providers = _nudge;
+    const names = providers.map((p) => NUDGE_LABELS[p] || p).join(t('nudge_and'));
+    slot.textContent = '';
+    slot.style.display = '';
+    const nudgeEl = document.createElement('div');
+    nudgeEl.className = 'ct-sb-nudge';
+    nudgeEl.style.cssText = 'position:relative;box-sizing:border-box;width:100%;margin:6px 0;padding:8px 10px;'
+      + 'border:1px solid rgba(128,128,128,0.28);border-radius:10px;font-size:12px;line-height:1.45;';
+    const tag = document.createElement('div');
+    tag.className = 'text-text-500';
+    tag.style.cssText = 'font-size:10px;font-weight:600;margin-bottom:3px;padding-right:18px;';
+    tag.textContent = t('nudge_tag');
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'text-text-500';
+    close.setAttribute('aria-label', t('nudge_close'));
+    close.title = t('nudge_close');
+    close.textContent = '×';
+    close.style.cssText = 'position:absolute;top:2px;right:4px;width:24px;height:24px;border:none;background:none;'
+      + 'cursor:pointer;font-size:14px;line-height:24px;padding:0;color:inherit;';
+    close.addEventListener('click', () => answerPermNudge('dismiss', providers, nudgeEl, buttons));
+    const text = document.createElement('div');
+    text.className = 'text-text-300';
+    text.textContent = t('nudge_text').replace('{0}', names);
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;';
+    const allow = document.createElement('button');
+    allow.type = 'button';
+    allow.textContent = t('nudge_allow');
+    allow.style.cssText = 'border:none;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;'
+      + 'background:#7C3AED;color:#fff;cursor:pointer;';
+    allow.addEventListener('click', () => answerPermNudge('open', providers, nudgeEl, buttons));
+    const notUsing = document.createElement('button');
+    notUsing.type = 'button';
+    notUsing.className = 'text-text-500';
+    notUsing.textContent = t('nudge_not_using');
+    notUsing.style.cssText = 'border:none;background:none;padding:4px 6px;font-size:12px;cursor:pointer;color:inherit;';
+    notUsing.addEventListener('click', () => answerPermNudge('not_using', providers, nudgeEl, buttons));
+    const buttons = [close, allow, notUsing];
+    row.appendChild(allow);
+    row.appendChild(notUsing);
+    nudgeEl.appendChild(tag);
+    nudgeEl.appendChild(close);
+    nudgeEl.appendChild(text);
+    nudgeEl.appendChild(row);
+    slot.appendChild(nudgeEl);
   }
 
   // claude.ai's active org: usage-shared.js's one parser (#2054). Guarded like every core lookup —
@@ -463,7 +611,8 @@
   // exit of renderPanelBody(), including its early return for the no-data state.
   function syncBanners() {
     if (_notices.length > 0) renderInlineNotice();
-    if (_ads.length > 0) renderInlineAd();
+    if (_nudge) resyncPermNudge();
+    else if (_ads.length > 0) renderInlineAd();
   }
 
   // Capability-guarded like every core lookup: a stale core without the builder draws no chip.
@@ -724,6 +873,9 @@
       chrome.runtime.sendMessage({ type: 'GET_SIDEBAR_USAGE', orgId: getActiveOrgId() }, (res) => {
         if (seq !== _reqSeq || !isCurrent()) return; // stale response or superseded instance — discard
         if (chrome.runtime.lastError || !res) return;
+        // The access card can go stale without any usage change (access granted elsewhere), so it is
+        // re-asked on every refresh, not only on a redraw. Concurrent asks are collapsed in resync.
+        if (_nudge) resyncPermNudge();
         // Skip re-render if data hasn't changed (prevents flicker from non-Claude merges)
         // Spans included for the same reason as the label above: this panel reads them now, and a
         // skip decided without them would freeze a stale label. Latent for Claude (no writer sets

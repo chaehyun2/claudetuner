@@ -161,7 +161,11 @@ function surfacePercent(v) {
 /**
  * `{ window_started_at, surfaces: { <key>: { share, of_limit } } }`, or null when the response has
  * no usable breakdown (absent on this plan, malformed, or no known key with a number). Pure.
- * The window start is floored to the minute so sub-second jitter between reads is one window.
+ * The window start is ROUNDED to the nearest minute. 🔴 Not floored: Claude reports an on-the-hour
+ * start with ±0.5 s of jitter (measured 2026-12-13: 01:59:59.6 … 02:00:00.4), so flooring flipped
+ * between :59 and :00 on every other read — two server rows per week, and a "new week" resend on
+ * nearly every cycle (~4,700 PUT/h in 1.58.2–1.59.1). Rounding is stable for any start that is not
+ * itself ~30 s past a minute; bg/surface-usage.js also treats starts within 10 min as one week.
  */
 export function parseClaudeSurfaceBreakdown(usageData) {
   if (!usageData || typeof usageData !== 'object') return null;
@@ -179,7 +183,7 @@ export function parseClaudeSurfaceBreakdown(usageData) {
     surfaces[key] = { share, of_limit: ofLimit };
   }
   if (Object.keys(surfaces).length === 0) return null;
-  const windowStart = new Date(Math.floor(startMs / SURFACE_WINDOW_ROUND_MS) * SURFACE_WINDOW_ROUND_MS).toISOString();
+  const windowStart = new Date(Math.round(startMs / SURFACE_WINDOW_ROUND_MS) * SURFACE_WINDOW_ROUND_MS).toISOString();
   return { window_started_at: windowStart, surfaces };
 }
 

@@ -14,6 +14,9 @@ import { sendableIdentity } from './vat.js';
 
 const SEND_INTERVAL_MS = 60 * 60 * 1000;
 const SENT_KEY_PREFIX = 'clSurfaceSent:';   // + org uuid → { email, window, sig, ok, ts }
+// Two window starts this close are the same week (jitter; distinct weekly windows are hours apart).
+// The server merges by the same tolerance (worker services/claude-surface-usage.ts SAME_WINDOW_MINUTES).
+export const SAME_WINDOW_MS = 10 * 60 * 1000;
 const ORG_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Wire body. Built field by field so nothing else the breakdown object may carry is sent. Pure. */
@@ -27,9 +30,14 @@ function surfaceSig(breakdown) {
   return JSON.stringify(Object.keys(breakdown.surfaces).sort().map((k) => [k, breakdown.surfaces[k].share, breakdown.surfaces[k].of_limit]));
 }
 
+function sameWindow(a, b) {
+  const d = Date.parse(a) - Date.parse(b);
+  return Number.isFinite(d) && Math.abs(d) <= SAME_WINDOW_MS;
+}
+
 /** Whether a send is due given the stored marker for this org. Pure. */
 export function surfaceUsageDue(sent, email, breakdown, nowMs) {
-  if (!sent || sent.email !== email || sent.window !== breakdown.window_started_at) return true;
+  if (!sent || sent.email !== email || !sameWindow(sent.window, breakdown.window_started_at)) return true;
   if (nowMs - (sent.ts || 0) < SEND_INTERVAL_MS) return false;
   return !sent.ok || sent.sig !== surfaceSig(breakdown);
 }

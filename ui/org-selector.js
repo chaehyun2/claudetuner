@@ -8,7 +8,7 @@ import { drawCharts, _startChartAutoRoll, _stopChartAutoRoll, isChartAutoRoll, i
 import { state, _filteredHistory, primaryPlanFor } from './state.js';
 import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderPeakBanner, _restoreGaugeHTML } from './prediction.js';
 import { renderResetPassChip, modelPassGaugeLink } from './reset-pass-ui.js';
-import { _shouldSuppressRec, _renderRecommendation } from './recommend.js';
+import { _shouldSuppressRec, _renderRecommendation, loadChatgptFitnessMatrix, showClaudeFitnessCache, hideFitnessMatrix } from './recommend.js';
 import { _authedFetch } from './auth.js';
 import { PROVIDER_LABELS, CAP_DROP_KEY } from '../bg/constants.js';
 import { capDroppedIds, capDropIdentity } from '../bg/capdrop-view.js';
@@ -492,6 +492,7 @@ export function selectOrg(orgId, container) {
     // users the spec says must see none.
     // === POPUP REC RENDER GATE: BEGIN (pinned by test/rec-reachability-guard.mjs) ===
     const recRenderable = !!rec && recType(rec) !== 'insufficient_data';
+    let shownRecType = null; // the verdict the card below shows (null = no card) — the fitness note reads it
     // 🔴 The pending plan must come from the SAME provider as `rec`. `state.currentSnapshot` is the
     // CLAUDE snapshot; a ChatGPT org carries its own scheduled change on `orgData.pendingPlan` — the
     // very value §4 above renders as the "pending plan" row. Reading the Claude slot for a ChatGPT
@@ -508,7 +509,7 @@ export function selectOrg(orgId, container) {
       // Pass THIS org's plan as the stale-plan basis. state.currentPlan tracks the primary Claude
       // snapshot only, so a ChatGPT rec compared against it looks stale and gets degraded to
       // "current plan ok". Claude orgs keep the previous basis (state.currentPlan).
-      _renderRecommendation(rec, providerKey, isClaudeOrg ? undefined : orgData.plan);
+      shownRecType = _renderRecommendation(rec, providerKey, isClaudeOrg ? undefined : orgData.plan) || null;
     } else {
       if (recRow) recRow.classList.add('hidden');
       if (recDetail) recDetail.classList.add('hidden');
@@ -533,17 +534,16 @@ export function selectOrg(orgId, container) {
       hidePrivacyRow();
     }
 
-    // === 7. Fitness matrix (Claude only — no plan comparison for external providers) ===
-    const fitnessSection = document.getElementById('fitness-section');
-    if (!isClaudeOrg || isEnterprise) {
-      if (fitnessSection) fitnessSection.classList.add('hidden');
+    // === 7. Fitness matrix — Claude, and ChatGPT's own table (#3556); none for other providers ===
+    if (isChatgptOrg) {
+      state.cgShownRecType = { ...(state.cgShownRecType || {}), [orgId]: shownRecType };
+      loadChatgptFitnessMatrix(orgId, orgData.plan, shownRecType);
+    } else if (!isClaudeOrg || isEnterprise) {
+      hideFitnessMatrix();
     } else {
-      // Claude non-Enterprise: show if cached data exists (managed by loadFitnessMatrix)
-      chrome.storage.local.get({ fitnessCache: null }, (fc) => {
-        if (fc.fitnessCache?.data && fitnessSection) {
-          fitnessSection.classList.remove('hidden');
-        }
-      });
+      // Claude non-Enterprise: redraw the Claude table from its cache — the section may still hold
+      // the ChatGPT org's table the user just left (#3556 R1).
+      showClaudeFitnessCache();
     }
 
     // === 8. Update charts — clean snapshot ===

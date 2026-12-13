@@ -12,6 +12,14 @@ export function isGrantable(provider) {
   return typeof provider === 'string' && Object.prototype.hasOwnProperty.call(GRANTABLE, provider);
 }
 
+// grant.html's `p` parameter: one provider (welcome page) or a comma list (the sidebar nudge asks
+// for both at once, #3570). Every entry must be grantable, or the page asks for nothing.
+export function parseGrantProviders(raw) {
+  const list = String(raw || '').split(',').filter(Boolean);
+  if (!list.length || !list.every(isGrantable)) return [];
+  return [...new Set(list)];
+}
+
 // "I don't use it" on the permission banner (#2628). 🔴 It writes ONLY its own mark, never the
 // collect toggle: Settings stays the one writer of `collectX` (storage.sync has no compare-and-set,
 // so a second writer of that key races Settings — three Codex rounds found three such races). The

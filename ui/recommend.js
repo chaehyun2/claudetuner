@@ -1,11 +1,12 @@
 // Recommendation card, plan fitness matrix, review nudge, and dashboard nudge for the popup.
 // Leaf domain (does not call org-selector/prediction). Imports shared state + selectors, pure
 // helpers, and the auth fetch wrapper; i18n `t` and CT_CONFIG are globals from classic scripts.
-import { state, _isNonClaudePrimarySelected, primaryPlanFor } from './state.js';
+import { state, primaryPlanFor } from './state.js';
 import { applyCollapseState } from './collapsible.js';
-import { escHtml, _fmIcon, dashboardUrl, recType, planDisplayName } from './util.js';
+import { escHtml, _fmIcon, dashboardUrl, recType, planDisplayName, fmConsistencyNoteKey } from './util.js';
 import { _authedFetch } from './auth.js';
 import { isServerSyncStalled } from '../bg/server-reach.js';
+import { extTokenEmailRaw } from '../bg/ext-token-claims.js';
 import { recDismissActive } from '../bg/rec-dismiss.js';
 import { REVIEW_NUDGE_KEY, REVIEW_ACTION_CLICKED, REVIEW_ACTION_DISMISSED, REVIEW_ACTION_CONFIRMED, REVIEW_EVENT_SHOWN, REVIEW_EVENT_CLICKED, REVIEW_EVENT_DISMISSED, reviewNudgeDue, reviewFollowupDue, recordReviewNudgeAction } from '../bg/review-nudge.js';
 
@@ -76,8 +77,8 @@ function renderFitnessMatrix(data) {
   for (const plan of data.plans) {
     const isRef = plan.ref;
     html += '<tr' + (isRef ? ' class="fm-ref"' : '') + '>';
-    // Plan name + badges
-    html += '<td>' + escHtml(planDisplayName(plan.name));
+    // Plan name + badges (provider-aware: ChatGPT 'Pro 5x' reads 'Pro 100', #3556)
+    html += '<td>' + escHtml(planDisplayName(plan.name, data.provider));
     if (!isRef && plan.name === data.current_plan) {
       html += '<span class="fm-badge fm-badge-current">' + t('fm_badge_current') + '</span>';
     }
@@ -110,6 +111,8 @@ function renderFitnessMatrix(data) {
     html += '</tr>';
   }
   html += '</tbody></table>';
+  const noteKey = fmConsistencyNoteKey(data);
+  if (noteKey) html += '<div class="fm-note">' + escHtml(t(noteKey)) + '</div>';
   // Legend + view reasons
   const legend = [
     { cls: 'fm-exceeded', icon: '\u2715', label: t('fm_lv_exceeded') },
@@ -126,11 +129,34 @@ function renderFitnessMatrix(data) {
   content.innerHTML = html;
 }
 
+/**
+ * Which table the section should hold RIGHT NOW, from what is selected — 'claude', 'none', or a
+ * ChatGPT key `cg|<Tuner account>|<org>|<plan>`. One section, many async loaders (the Claude table,
+ * a ChatGPT table per org, refreshes on resize/language change): each loader draws only while this
+ * still names the view it was started for, so a late answer for the org, plan or account the user
+ * has left can never paint over the current one — and a refresh of the SAME view never voids an
+ * answer still in flight (#3556 R1, R2: a global "latest request" ticket did exactly that).
+ */
+export function fmView() {
+  const org = state.selectedOrgId ? (state.collectedOrgs || []).find((o) => o.uuid === state.selectedOrgId) : null;
+  if (org && org.provider === 'chatgpt') return ['cg', state.syncEmail || '', org.uuid, org.plan || ''].join('|');
+  if (org && ((org.provider || 'claude') !== 'claude' || /Enterprise/i.test(org.plan || ''))) return 'none';
+  return 'claude';
+}
+
 export async function loadFitnessMatrix() {
   const section = document.getElementById('fitness-section');
   if (!section) return;
-  // Non-Claude org selected: never show fitness matrix
-  if (_isNonClaudePrimarySelected()) { section.classList.add('hidden'); return; }
+  // A ChatGPT org has its own table (#3556), a Gemini/Enterprise org none.
+  // (selectOrg loads the ChatGPT table itself, with the card it just drew; this path is the refresh.)
+  const view = fmView();
+  if (view !== 'claude') {
+    const org = (state.collectedOrgs || []).find((o) => o.uuid === state.selectedOrgId);
+    if (view.startsWith('cg|')) loadChatgptFitnessMatrix(org.uuid, org.plan, state.cgShownRecType?.[org.uuid] ?? null);
+    else section.classList.add('hidden');
+    return;
+  }
+  const live = () => fmView() === 'claude';
 
   // Need user email from lastStatus
   const { lastStatus, fitnessCache } = await new Promise(r =>
@@ -143,11 +169,11 @@ export async function loadFitnessMatrix() {
     return;
   }
 
+  if (!live()) return;
   // Show cached data immediately
-  if (fitnessCache && fitnessCache.data) {
-    section.classList.remove('hidden');
-    renderFitnessMatrix(fitnessCache.data);
-  }
+  // renderFitnessMatrix shows the section itself, and hides it for an empty table — callers must
+  // not un-hide after it, or an empty Claude table leaves the previous org's table up (deploy-1.59.2 B2).
+  if (fitnessCache && fitnessCache.data) renderFitnessMatrix(fitnessCache.data);
 
   // Check if cache is fresh
   if (fitnessCache && fitnessCache.fetched_at && (Date.now() - fitnessCache.fetched_at < FM_CACHE_TTL)) {
@@ -167,10 +193,113 @@ export async function loadFitnessMatrix() {
     if (!data || !data.plans) return;
 
     chrome.storage.local.set({ fitnessCache: { data, fetched_at: Date.now() } });
+    if (!live()) return;
     renderFitnessMatrix(data);
-    section.classList.remove('hidden');
   } catch (e) {
     // Silently fail — cached data (if any) is already shown
+  }
+}
+
+/** No table for this org (Gemini, Enterprise). Loads still in flight see fmView() !== theirs. */
+export function hideFitnessMatrix() {
+  const section = document.getElementById('fitness-section');
+  if (section) section.classList.add('hidden');
+}
+
+/**
+ * Claude org selected again from the org switcher: draw the Claude table from its cache, else hide
+ * whatever the section still holds. A Claude load already in flight still draws when it lands.
+ */
+export function showClaudeFitnessCache() {
+  chrome.storage.local.get({ fitnessCache: null }, (fc) => {
+    const section = document.getElementById('fitness-section');
+    if (!section || fmView() !== 'claude') return;
+    if (fc.fitnessCache?.data) renderFitnessMatrix(fc.fitnessCache.data);
+    else section.classList.add('hidden');
+  });
+}
+
+// === ChatGPT plan fitness (#3556 stage 2) ===
+// The server draws it (/api/snapshots/fitness?provider=chatgpt, services/fitness-service.ts — a port
+// of the dashboard's table on the same raw snapshots) for ONE ChatGPT org. Cached per Tuner account,
+// org AND plan: another account's, org's or plan's table must never show here.
+const FM_CG_CACHE_KEY = 'fitnessCacheCg';
+const FM_CG_CACHE_MAX = 20; // entries kept (account × org × plan)
+
+// Writes are read-modify-write of one object, so two answers landing together (two orgs) both read
+// the same old map and the second set() dropped the first one's entry (#3580). One queue per popup
+// serialises them: each write reads what the previous one stored.
+// A write that throws, or a storage call that never settles, must not stall every later write: each
+// step is bounded (FM_CG_WRITE_MAX_MS) and its failure only drops THAT entry (R1 of the fix).
+// A step that timed out is abandoned: if its get() settles later it must not set() the old map it
+// read over what later steps stored (R2 of the fix).
+const FM_CG_WRITE_MAX_MS = 5000;
+let fmCgWriteQueue = Promise.resolve();
+function fmCgCacheWrite(key, data) {
+  let abandoned = false;
+  const step = async () => {
+    const cur = await chrome.storage.local.get({ [FM_CG_CACHE_KEY]: {} });
+    if (abandoned) return;
+    const entries = Object.entries({ ...(cur?.[FM_CG_CACHE_KEY] || {}), [key]: { data, fetched_at: Date.now() } })
+      .sort((x, y) => (y[1].fetched_at || 0) - (x[1].fetched_at || 0)).slice(0, FM_CG_CACHE_MAX);
+    await chrome.storage.local.set({ [FM_CG_CACHE_KEY]: Object.fromEntries(entries) });
+  };
+  const bounded = () => Promise.race([step(), new Promise((r) => setTimeout(() => { abandoned = true; r(); }, FM_CG_WRITE_MAX_MS))]);
+  fmCgWriteQueue = fmCgWriteQueue.then(bounded).catch(() => {});
+  return fmCgWriteQueue;
+}
+
+/**
+ * `shownRecType` = the verdict of the rec card the popup is showing for this org right now (the
+ * value _renderRecommendation returned; null = no card). The note under the table compares against
+ * THAT — not a server recomputation, which cannot see the card's live reading or cache (#3556 R1).
+ */
+export async function loadChatgptFitnessMatrix(orgId, plan, shownRecType) {
+  const section = document.getElementById('fitness-section');
+  if (!section || !orgId) return;
+  // The view this load is for — this org, this plan, the current Tuner account. Nothing is drawn
+  // once the selection, the org's plan or the account (state.syncEmail, kept live by popup.js) moves.
+  const myView = fmView();
+  if (myView !== ['cg', state.syncEmail || '', orgId, plan || ''].join('|')) return;
+  const live = () => fmView() === myView;
+  const store = await new Promise((r) => chrome.storage.local.get({ [FM_CG_CACHE_KEY]: {}, extToken: null }, r));
+  if (!live()) return;
+  // The Tuner account the rows are stored under = the ext_token identity, spelled exactly as the
+  // token carries it (the server compares it to the token byte for byte — state.syncEmail is
+  // lowercased). No token = no table: falling back to another address (lastStatus) re-showed a
+  // previous account's cached table after the new token was rejected, and its GET could only 401
+  // (deploy-1.59.2 R4-B1, #3588).
+  const email = extTokenEmailRaw(store.extToken);
+  if (!email) { section.classList.add('hidden'); return; }
+  // The token can change while this load is out — even only in letter case, which state.syncEmail
+  // (lowercased, in fmView) does not see. Draw only while it still names the account asked for (R4-B2).
+  const sameToken = async () => extTokenEmailRaw((await chrome.storage.local.get({ extToken: null })).extToken) === email;
+  // Read the card's verdict when DRAWING: selectOrg records the latest one, so an earlier load's late
+  // answer does not draw with the stale (or null) verdict it started with (#3556 R3).
+  const recNow = () => { const m = state.cgShownRecType || {}; return orgId in m ? m[orgId] : shownRecType; };
+  const draw = (data) => renderFitnessMatrix({ ...data, rec_type: recNow() || null });
+  const key = [email || '', orgId, plan || ''].join('|');
+  const hit = (store[FM_CG_CACHE_KEY] || {})[key];
+  // Nothing on screen may belong to a previous org: show this org's cached table or none.
+  if (hit && hit.data) draw(hit.data);
+  else section.classList.add('hidden');
+  if (hit && hit.fetched_at && Date.now() - hit.fetched_at < FM_CACHE_TTL) return;
+  try {
+    const cfg = await new Promise((r) => chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r));
+    if (!cfg.serverUrl) return;
+    const qs = 'user_email=' + encodeURIComponent(email) + '&provider=chatgpt&org=' + encodeURIComponent(orgId)
+      + '&plan=' + encodeURIComponent(plan || '');
+    const res = await _authedFetch(cfg, cfg.serverUrl + '/api/snapshots/fitness?' + qs);
+    if (!res.ok) return;
+    const data = await res.json();
+    // Only a ChatGPT answer: an older worker ignores provider=chatgpt and returns the CLAUDE table,
+    // which must be neither drawn nor cached for 8h under this org (deploy-1.59.2 B1).
+    if (!data || data.provider !== 'chatgpt' || !Array.isArray(data.plans)) return;
+    // Keyed by what was ASKED (account, org, plan), so a late answer can only fill its own slot.
+    fmCgCacheWrite(key, data);
+    if (live() && await sameToken() && live()) draw(data); // an empty `plans` hides the section
+  } catch (e) {
+    // Silently fail — this org's cached table (if any) is already shown
   }
 }
 
@@ -273,6 +402,7 @@ export function showRecFeedback(recType) {
   });
 }
 
+// Returns the rec type the card now shows (null = no card), for the fitness table's note.
 // provider: which org's rec this is. Plan-change EXECUTION is Claude-only (bg/plan.js drives
 // claude.ai's subscription API), so a non-Claude rec renders as advice with no action button.
 export function _renderRecommendation(rec, provider, basisPlan) {
@@ -292,7 +422,7 @@ export function _renderRecommendation(rec, provider, basisPlan) {
     if (row) row.classList.add('hidden');
     const detail = document.getElementById('smart-rec-detail');
     if (detail) detail.classList.add('hidden');
-    return;
+    return null;
   }
 
   // Stale-plan guard: a cached actionable rec whose basis plan no longer matches the
@@ -323,7 +453,7 @@ export function _renderRecommendation(rec, provider, basisPlan) {
     recEl.style.color = 'var(--text-primary)';
     const detail = document.getElementById('smart-rec-detail');
     if (detail) detail.classList.add('hidden');
-    return;
+    return 'adequate'; // what the card now says
   }
 
   const _type = recType(rec);
@@ -440,6 +570,8 @@ export function _renderRecommendation(rec, provider, basisPlan) {
     const detail = document.getElementById('smart-rec-detail');
     if (detail) detail.classList.add('hidden');
   }
+  // The verdict the card shows — the ChatGPT fitness table explains a disagreement with it (#3556).
+  return _type;
 }
 
 const DASH_NUDGE_MAX_SHOWS = 3;

@@ -619,6 +619,7 @@
     .fm-badge-current { background: #e0e7ff; color: #4338ca; }
     .fm-badge-rec { background: #dcfce7; color: #166534; }
     .fm-skeleton { padding: 0px 6px; text-align: center; font-size: 10px; color: var(--text-muted); }
+    .fm-note { padding: 4px 6px; font-size: 10px; line-height: 1.4; color: var(--text-muted); border-top: 1px solid var(--border); }
     .fm-legend { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px; font-size: 9px; color: var(--text-muted); border-top: 1px solid var(--border); }
     .fm-legend-items { display: flex; gap: 6px; align-items: center; }
     .fm-legend-item { display: flex; align-items: center; gap: 2px; }

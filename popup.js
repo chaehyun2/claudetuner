@@ -17,7 +17,7 @@ import { isUpgradeBlocked } from './bg/upgrade-gate.js';
 import { createCapDropBanner, CAP_DROP_KEY, CAP_DROP_ACK_KEY } from './ui/capdrop-banner.js';
 import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY } from './bg/constants.js';
 import { planDisplayName, dashboardUrl, refreshDashboardLinks, _isDark, applyGaugeWindowLabels, dismissPrivacyRow } from './ui/util.js';
-import { loadFitnessMatrix, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
+import { loadFitnessMatrix, fmView, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
 import { loadCollapseState, initCollapsibles } from './ui/collapsible.js';
 import { renderPlanAutoCard, watchPlanAutoCards } from './ui/plan-auto-card.js';
 import { renderSeatCheckCards } from './ui/seat-check-card.js';
@@ -699,6 +699,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       // answer at exactly the wrong moment.
       if (area === 'local' && changes.extToken) {
         state.syncEmail = extTokenEmail(changes.extToken.newValue);
+        // A ChatGPT fitness table is the Tuner account's: another account's must not stay on screen
+        // (deploy-1.59.2 B3). Reload it on ANY token change — its cache, else hidden; no token = none.
+        // Not by comparing emails: the cache key is case-exact while state.syncEmail is not (R4-B2),
+        // and an expired token reads as no email, so expired → removed looked like "no change" (R5-B1).
+        // A same-account rotation just redraws the same cached table.
+        if (fmView().startsWith('cg|')) loadFitnessMatrix();
         // Mark the value as live so the startup read below can't roll it back: that read and
         // this notification are independent async operations, and POPUP_OPENED triggers a
         // collection that can rotate the token while the initial storage.get is still in

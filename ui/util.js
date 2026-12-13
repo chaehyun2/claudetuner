@@ -265,6 +265,9 @@ export function _fmIcon(level) {
     nodata:       { cls: 'fm-unknown',  label: 'fm_nodata',      icon: '—' },
     collecting:   { cls: 'fm-unknown',  label: 'fm_collecting',  icon: '…' },
     insufficient: { cls: 'fm-unknown',  label: 'fm_insufficient',icon: '—' },
+    // ChatGPT (#3556): a lower bound, not a verdict — the tooltip says what is missing.
+    censored:     { cls: 'fm-unknown',  label: 'fm_cg_censored_tip', icon: '—' },
+    no5h:         { cls: 'fm-unknown',  label: 'fm_cg_no5h_tip',  icon: '—' },
   };
   return map[level] || map.nodata;
 }
@@ -474,4 +477,25 @@ export function dashboardUrl(orgId) {
 export function refreshDashboardLinks(orgId) {
   const url = dashboardUrl(orgId);
   document.querySelectorAll('a[data-dash-link]').forEach(a => { a.href = url; });
+}
+
+// ChatGPT only (#3556): the table and the rec card use different thresholds (the card upgrades only
+// near the cap; the table's pick wants a 'fit' cell), so they can point different ways. Say so under
+// the table, with the dashboard's three notes (site/dashboard/dashboard-render.js fmConsistencyNoteHtml).
+// data.rec_type = the type of the card the popup is SHOWING (loadChatgptFitnessMatrix), not a guess.
+// data.plans is the price-ascending ladder, so a row index is the direction.
+export function fmConsistencyNoteKey(data) {
+  if (!data || data.provider !== 'chatgpt' || !data.rec_plan || !data.rec_type) return null;
+  const names = (data.plans || []).map((p) => p.name);
+  const fitIdx = names.indexOf(data.rec_plan), curIdx = names.indexOf(data.current_plan);
+  if (fitIdx < 0 || curIdx < 0) return null;
+  const fitDir = fitIdx > curIdx ? 'upgrade' : fitIdx < curIdx ? 'downgrade' : 'stay';
+  // Only a card that SAYS something: 'adequate' = stay. No card / insufficient_data / collecting
+  // must not be read as "the plan is enough" (#3556 R1).
+  const recDir = { upgrade: 'upgrade', downgrade: 'downgrade', adequate: 'stay' }[data.rec_type];
+  if (!recDir) return null;
+  if (fitDir === 'upgrade' && recDir === 'stay') return 'fm_note_fitness_upgrade_rec_ok';
+  if (fitDir === 'stay' && recDir === 'upgrade') return 'fm_note_rec_upgrade_fitness_ok';
+  if (fitDir === 'downgrade' && recDir === 'upgrade') return 'fm_note_rec_upgrade_fitness_down';
+  return null;
 }
