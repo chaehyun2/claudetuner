@@ -193,8 +193,9 @@ export function parseClaudeSurfaceBreakdown(usageData) {
 // `remaining_dollars`, `resets_at`) with a rolling 24-hour cap inside it (`daily_limit_dollars`,
 // `daily_remaining_dollars`, `daily_resets_at`). The numbers matched the settings screen exactly.
 //
-// 🔴 LOCAL ONLY. This feeds the in-page Duet card and chip; it is never put on a snapshot and
-// never sent to the server (no route accepts it, and none should without a privacy decision).
+// Feeds the in-page Duet card and chip (local record) and, since #3608, a sparse server copy for the
+// mobile App (bg/duet-credit.js syncDuetCredit — dollar amounts, times and status only). Never put on
+// a snapshot.
 //
 // The response says nothing about WHICH budget Duet is drawing from right now — the panel derives
 // that (usage-shared.js duetCreditView) from these numbers and the terms text: credits first,

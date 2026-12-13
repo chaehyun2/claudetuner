@@ -492,7 +492,6 @@ export function selectOrg(orgId, container) {
     // users the spec says must see none.
     // === POPUP REC RENDER GATE: BEGIN (pinned by test/rec-reachability-guard.mjs) ===
     const recRenderable = !!rec && recType(rec) !== 'insufficient_data';
-    let shownRecType = null; // the verdict the card below shows (null = no card) — the fitness note reads it
     // 🔴 The pending plan must come from the SAME provider as `rec`. `state.currentSnapshot` is the
     // CLAUDE snapshot; a ChatGPT org carries its own scheduled change on `orgData.pendingPlan` — the
     // very value §4 above renders as the "pending plan" row. Reading the Claude slot for a ChatGPT
@@ -509,7 +508,7 @@ export function selectOrg(orgId, container) {
       // Pass THIS org's plan as the stale-plan basis. state.currentPlan tracks the primary Claude
       // snapshot only, so a ChatGPT rec compared against it looks stale and gets degraded to
       // "current plan ok". Claude orgs keep the previous basis (state.currentPlan).
-      shownRecType = _renderRecommendation(rec, providerKey, isClaudeOrg ? undefined : orgData.plan) || null;
+      _renderRecommendation(rec, providerKey, isClaudeOrg ? undefined : orgData.plan);
     } else {
       if (recRow) recRow.classList.add('hidden');
       if (recDetail) recDetail.classList.add('hidden');
@@ -536,8 +535,7 @@ export function selectOrg(orgId, container) {
 
     // === 7. Fitness matrix — Claude, and ChatGPT's own table (#3556); none for other providers ===
     if (isChatgptOrg) {
-      state.cgShownRecType = { ...(state.cgShownRecType || {}), [orgId]: shownRecType };
-      loadChatgptFitnessMatrix(orgId, orgData.plan, shownRecType);
+      loadChatgptFitnessMatrix(orgId, orgData.plan);
     } else if (!isClaudeOrg || isEnterprise) {
       hideFitnessMatrix();
     } else {

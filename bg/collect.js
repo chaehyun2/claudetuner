@@ -41,7 +41,7 @@ import { attachResetPassDetail } from './reset-pass-wire.js';
 import { claudeUsagePath, isCedarEmberQueryOn } from './claude-usage-path.js';
 import { syncVatStatus } from './vat.js';
 import { syncClaudeSurfaceUsage } from './surface-usage.js';
-import { saveDuetCredit } from './duet-credit.js';
+import { saveDuetCredit, attachDuetCredit } from './duet-credit.js';
 import { claudeUsageShape, claudeCapsReport } from './drift-obs.js';
 import { noteDriftOutcome, buildDriftRider, buildDriftEventsRider } from './drift-store.js';
 import { planDisplayName } from '../ui/util.js';
@@ -1013,10 +1013,12 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       void trackPendingSend(syncClaudeSurfaceUsage(bestOrg?.uuid, parseClaudeSurfaceBreakdown(usageData), userEmail));
     }
 
-    // #3533 — the primary org's Claude Duet credit for the in-page Duet card. LOCAL ONLY and
-    // ungated (it is the user's own reading, drawn in their own tab — no send involved), so it runs
-    // before the local-only/synced split and both paths get it. Never throws.
-    await saveDuetCredit(bestOrg?.uuid, parseClaudeDuetCredit(usageData));
+    // #3533 — the primary org's Claude Duet credit. The local record for the in-page Duet card is
+    // ungated (the user's own reading, drawn in their own tab), so it runs before the local-only/synced
+    // split and both paths get it. The server copy (#3608, for the mobile App) rides the snapshot POST
+    // below (attachDuetCredit) — no request of its own. Never throws.
+    const duetCredit = parseClaudeDuetCredit(usageData);
+    await saveDuetCredit(bestOrg?.uuid, duetCredit);
 
     // 4. Send to server (local save only when skipServer/boost, gated new user, or user-paused)
     if (skipServer || blockServerNewUser || userPaused) {
@@ -1210,10 +1212,16 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // #2210: the POST below is tracked so the collect lock is held until it and its response
     // handling settle (bg/collect-lock.js).
     const commitResetPassDetail = await attachResetPassDetail(body, resetPasses);
+    // #3608 Duet credit for the mobile App, when due — only for the org it was read from.
+    const commitDuetCredit = body && body.claude_org_uuid === bestOrg?.uuid ? await attachDuetCredit(body, duetCredit) : async () => {};
     trackPendingSend(simplePost(config, `${config.serverUrl}/api/snapshots`, body).then(async ({ response, sentToken }) => {
-      // Detail counts as sent only when the server says it stored it (reset_pass_stored).
+      // Detail counts as sent only when the server says it stored it (reset_pass_stored / duet_stored).
       // Awaited so the tracked chain (#2210) covers this write too.
-      if (response.ok) await response.clone().json().then(commitResetPassDetail).catch(() => {});
+      if (response.ok) {
+        const reply = await response.clone().json().catch(() => null);
+        await commitResetPassDetail(reply).catch(() => {});
+        await commitDuetCredit(reply).catch(() => {});
+      }
       if (response.status === 403) {
         // 403 = email mismatch: this Claude snapshot's account email differs from
         // the Tuner login identity bound to the ext_token, so the server rejects it.

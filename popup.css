@@ -9,7 +9,6 @@
     [data-theme="dark"] .fm-overspend { background: #1e1b4b; color: #a5b4fc; }
     [data-theme="dark"] .fm-unknown { background: var(--bg-hover); color: var(--text-muted); }
     [data-theme="dark"] .fm-badge-current { background: #1e3a5f; color: #93c5fd; }
-    [data-theme="dark"] .fm-badge-rec { background: #052e16; color: #86efac; }
     [data-theme="dark"] .fm-skeleton { color: var(--text-muted); }
     [data-theme="dark"] .fm-legend { color: var(--text-muted); border-top-color: var(--border); }
     [data-theme="dark"] .fm-legend a { color: var(--text-muted); }
@@ -617,9 +616,7 @@
     .fm-unknown { background: #f3f4f6; color: #9ca3af; }
     .fm-badge { display: inline-block; font-size: 8px; font-weight: 700; padding: 1px 4px; border-radius: 3px; margin-left: 3px; vertical-align: middle; }
     .fm-badge-current { background: #e0e7ff; color: #4338ca; }
-    .fm-badge-rec { background: #dcfce7; color: #166534; }
     .fm-skeleton { padding: 0px 6px; text-align: center; font-size: 10px; color: var(--text-muted); }
-    .fm-note { padding: 4px 6px; font-size: 10px; line-height: 1.4; color: var(--text-muted); border-top: 1px solid var(--border); }
     .fm-legend { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px; font-size: 9px; color: var(--text-muted); border-top: 1px solid var(--border); }
     .fm-legend-items { display: flex; gap: 6px; align-items: center; }
     .fm-legend-item { display: flex; align-items: center; gap: 2px; }

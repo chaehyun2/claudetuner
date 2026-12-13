@@ -1922,7 +1922,7 @@
 
   /**
    * @returns null (nothing to draw: no record, wrong org, too old, malformed) or
-   *   { mode: 'credit'|'plan'|'extra'|'unknown', warn, week:{remaining,limit,frac,resetsAt},
+   *   { mode: 'credit'|'plan'|'extra'|'unknown', warn, next:'plan'|'extra'|null, week:{remaining,limit,frac,resetsAt},
    *     day:{…}|null, backAt, planWeek, planWeekResetsAt, endsAt, observedAt }
    */
   function duetCreditView(rec, { now = Date.now(), orgId = null } = {}) {
@@ -1983,9 +1983,13 @@
       backAt = blocks.length && blocks.every((x) => x !== null) ? Math.max(...blocks) : null;
     }
     const binding = day ? Math.min(day.frac, week.frac) : week.frac;
+    const warn = mode === 'credit' && binding < DUET_WARN_FRACTION;
     return {
       mode,
-      warn: mode === 'credit' && binding < DUET_WARN_FRACTION,
+      warn,
+      // Where a warned credit goes next: extra usage when a plan window is already spent and extra
+      // usage is on, else the plan (#3618) — so the warning names the right budget.
+      next: warn ? (rec.extra_enabled === true && planSpent ? 'extra' : 'plan') : null,
       week, day, backAt,
       planWeek,
       planWeekResetsAt: _duetMs(rec.plan_week_resets_at),

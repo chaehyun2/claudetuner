@@ -3,7 +3,7 @@
 // helpers, and the auth fetch wrapper; i18n `t` and CT_CONFIG are globals from classic scripts.
 import { state, primaryPlanFor } from './state.js';
 import { applyCollapseState } from './collapsible.js';
-import { escHtml, _fmIcon, dashboardUrl, recType, planDisplayName, fmConsistencyNoteKey } from './util.js';
+import { escHtml, _fmIcon, dashboardUrl, recType, planDisplayName } from './util.js';
 import { _authedFetch } from './auth.js';
 import { isServerSyncStalled } from '../bg/server-reach.js';
 import { extTokenEmailRaw } from '../bg/ext-token-claims.js';
@@ -79,11 +79,11 @@ function renderFitnessMatrix(data) {
     html += '<tr' + (isRef ? ' class="fm-ref"' : '') + '>';
     // Plan name + badges (provider-aware: ChatGPT 'Pro 5x' reads 'Pro 100', #3556)
     html += '<td>' + escHtml(planDisplayName(plan.name, data.provider));
+    // No "recommended" badge: the rec card above is the one verdict. The table's own pick (the
+    // server's `rec_plan`) called a 'tight' (>65%) current plan unfit and badged a pricier tier the
+    // card was telling the user not to buy.
     if (!isRef && plan.name === data.current_plan) {
       html += '<span class="fm-badge fm-badge-current">' + t('fm_badge_current') + '</span>';
-    }
-    if (!isRef && plan.name === data.rec_plan && plan.name !== data.current_plan) {
-      html += '<span class="fm-badge fm-badge-rec">' + t('fm_badge_rec') + '</span>';
     }
     if (isRef) {
       html += '<span class="fm-badge fm-unknown">' + t('fm_ref') + '</span>';
@@ -111,8 +111,6 @@ function renderFitnessMatrix(data) {
     html += '</tr>';
   }
   html += '</tbody></table>';
-  const noteKey = fmConsistencyNoteKey(data);
-  if (noteKey) html += '<div class="fm-note">' + escHtml(t(noteKey)) + '</div>';
   // Legend + view reasons
   const legend = [
     { cls: 'fm-exceeded', icon: '\u2715', label: t('fm_lv_exceeded') },
@@ -152,7 +150,7 @@ export async function loadFitnessMatrix() {
   const view = fmView();
   if (view !== 'claude') {
     const org = (state.collectedOrgs || []).find((o) => o.uuid === state.selectedOrgId);
-    if (view.startsWith('cg|')) loadChatgptFitnessMatrix(org.uuid, org.plan, state.cgShownRecType?.[org.uuid] ?? null);
+    if (view.startsWith('cg|')) loadChatgptFitnessMatrix(org.uuid, org.plan);
     else section.classList.add('hidden');
     return;
   }
@@ -249,12 +247,7 @@ function fmCgCacheWrite(key, data) {
   return fmCgWriteQueue;
 }
 
-/**
- * `shownRecType` = the verdict of the rec card the popup is showing for this org right now (the
- * value _renderRecommendation returned; null = no card). The note under the table compares against
- * THAT — not a server recomputation, which cannot see the card's live reading or cache (#3556 R1).
- */
-export async function loadChatgptFitnessMatrix(orgId, plan, shownRecType) {
+export async function loadChatgptFitnessMatrix(orgId, plan) {
   const section = document.getElementById('fitness-section');
   if (!section || !orgId) return;
   // The view this load is for — this org, this plan, the current Tuner account. Nothing is drawn
@@ -274,10 +267,7 @@ export async function loadChatgptFitnessMatrix(orgId, plan, shownRecType) {
   // The token can change while this load is out — even only in letter case, which state.syncEmail
   // (lowercased, in fmView) does not see. Draw only while it still names the account asked for (R4-B2).
   const sameToken = async () => extTokenEmailRaw((await chrome.storage.local.get({ extToken: null })).extToken) === email;
-  // Read the card's verdict when DRAWING: selectOrg records the latest one, so an earlier load's late
-  // answer does not draw with the stale (or null) verdict it started with (#3556 R3).
-  const recNow = () => { const m = state.cgShownRecType || {}; return orgId in m ? m[orgId] : shownRecType; };
-  const draw = (data) => renderFitnessMatrix({ ...data, rec_type: recNow() || null });
+  const draw = renderFitnessMatrix;
   const key = [email || '', orgId, plan || ''].join('|');
   const hit = (store[FM_CG_CACHE_KEY] || {})[key];
   // Nothing on screen may belong to a previous org: show this org's cached table or none.
@@ -402,7 +392,6 @@ export function showRecFeedback(recType) {
   });
 }
 
-// Returns the rec type the card now shows (null = no card), for the fitness table's note.
 // provider: which org's rec this is. Plan-change EXECUTION is Claude-only (bg/plan.js drives
 // claude.ai's subscription API), so a non-Claude rec renders as advice with no action button.
 export function _renderRecommendation(rec, provider, basisPlan) {
@@ -422,7 +411,7 @@ export function _renderRecommendation(rec, provider, basisPlan) {
     if (row) row.classList.add('hidden');
     const detail = document.getElementById('smart-rec-detail');
     if (detail) detail.classList.add('hidden');
-    return null;
+    return;
   }
 
   // Stale-plan guard: a cached actionable rec whose basis plan no longer matches the
@@ -453,7 +442,7 @@ export function _renderRecommendation(rec, provider, basisPlan) {
     recEl.style.color = 'var(--text-primary)';
     const detail = document.getElementById('smart-rec-detail');
     if (detail) detail.classList.add('hidden');
-    return 'adequate'; // what the card now says
+    return;
   }
 
   const _type = recType(rec);
@@ -570,8 +559,6 @@ export function _renderRecommendation(rec, provider, basisPlan) {
     const detail = document.getElementById('smart-rec-detail');
     if (detail) detail.classList.add('hidden');
   }
-  // The verdict the card shows — the ChatGPT fitness table explains a disagreement with it (#3556).
-  return _type;
 }
 
 const DASH_NUDGE_MAX_SHOWS = 3;

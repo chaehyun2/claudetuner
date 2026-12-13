@@ -709,9 +709,6 @@ const TRANSLATIONS = {
     'fm_ref': '참고',
     'fm_cg_no5h_tip': '이 플랜엔 5시간 한도가 있지만 지금 플랜의 5시간 사용량 기록이 없어 부족한지만 알 수 있습니다',
     'fm_cg_censored_tip': '한도(100%)에 닿은 기록이 있어 실제 사용량은 더 많을 수 있습니다. 부족한지만 알 수 있습니다',
-    'fm_note_fitness_upgrade_rec_ok': '적합도 분석은 상위 플랜을 제안하지만, 최근 사용 패턴으로는 현재 플랜으로 충분합니다.',
-    'fm_note_rec_upgrade_fitness_ok': '최근 단기간 집중 사용으로 업그레이드가 권장되지만, 장기 적합도 기준으로는 현재 플랜이 적합합니다.',
-    'fm_note_rec_upgrade_fitness_down': '최근 사용 급증으로 업그레이드가 권장되지만, 장기 적합도 기준으로는 하위 플랜도 가능합니다. 일시적 급증일 수 있습니다.',
     'fm_reason': '사유보기',
     // review nudge
     'review_nudge_text': 'ClaudeTuner가 도움이 되셨나요?',
@@ -1622,9 +1619,6 @@ const TRANSLATIONS = {
     'fm_ref': 'Ref',
     'fm_cg_no5h_tip': 'This plan has a 5-hour limit, but your current plan has no 5-hour usage to compare. Only a shortfall can be shown',
     'fm_cg_censored_tip': 'You reached the limit (100%), so real usage may be higher. Only a shortfall can be shown',
-    'fm_note_fitness_upgrade_rec_ok': 'Fitness analysis suggests a higher plan, but recent usage patterns indicate the current plan is sufficient.',
-    'fm_note_rec_upgrade_fitness_ok': 'An upgrade is recommended due to recent burst usage, but long-term fitness shows the current plan is adequate.',
-    'fm_note_rec_upgrade_fitness_down': 'An upgrade is recommended due to a recent usage spike, but long-term fitness suggests even a lower plan may suffice. This may be a temporary spike.',
     'fm_reason': 'Details',
     // review nudge
     'review_nudge_text': 'Enjoying Claude Tuner?',

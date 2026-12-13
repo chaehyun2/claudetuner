@@ -73,6 +73,7 @@
       promo_end: '프로모션 {d} 종료',
       chip_credit: '크레딧',
       chip_warn: '곧 플랜 전환',
+      chip_warn_extra: '곧 추가 사용 전환',
       chip_plan: '플랜 한도',
       chip_extra: '추가 사용',
       chip_unknown: '확인 불가',
@@ -84,6 +85,8 @@
       chip_back: '{t} 복귀',
       tip: 'Duet 작업은 크레딧을 먼저 쓰고, 오늘 한도({d})나 이번 주 한도({w})를 다 쓰면 플랜 한도로 넘어가요. 누르면 Claude 사용량 설정이 열려요.',
       tip_week_only: 'Duet 작업은 크레딧을 먼저 쓰고, 이번 주 한도({w})를 다 쓰면 플랜 한도로 넘어가요. 누르면 Claude 사용량 설정이 열려요.',
+      tip_extra: 'Duet 작업은 크레딧을 먼저 쓰고, 오늘 한도({d})나 이번 주 한도({w})를 다 쓰면 — 플랜 한도도 다 써서 — 추가 사용량으로 넘어가요. 누르면 Claude 사용량 설정이 열려요.',
+      tip_week_only_extra: 'Duet 작업은 크레딧을 먼저 쓰고, 이번 주 한도({w})를 다 쓰면 — 플랜 한도도 다 써서 — 추가 사용량으로 넘어가요. 누르면 Claude 사용량 설정이 열려요.',
       tip_brand: 'Claude Tuner가 계산한 값 · {ago}',
       ago_now: '방금 확인',
       ago_min: '{n}분 전 확인',
@@ -120,6 +123,7 @@
       promo_end: 'Promotion ends {d}',
       chip_credit: 'Credit',
       chip_warn: 'Plan soon',
+      chip_warn_extra: 'Extra usage soon',
       chip_plan: 'Plan limits',
       chip_extra: 'Extra usage',
       chip_unknown: 'Unknown',
@@ -131,6 +135,8 @@
       chip_back: 'back {t}',
       tip: "Duet work uses the credit first. Once today's cap ({d}) or this week's ({w}) is spent, it moves to your plan limits. Click to open Claude's usage settings.",
       tip_week_only: "Duet work uses the credit first. Once this week's cap ({w}) is spent, it moves to your plan limits. Click to open Claude's usage settings.",
+      tip_extra: "Duet work uses the credit first. Once today's cap ({d}) or this week's ({w}) is spent, it moves to extra usage, since your plan limits are used up too. Click to open Claude's usage settings.",
+      tip_week_only_extra: "Duet work uses the credit first. Once this week's cap ({w}) is spent, it moves to extra usage, since your plan limits are used up too. Click to open Claude's usage settings.",
       tip_brand: 'Calculated by Claude Tuner · {ago}',
       ago_now: 'checked just now',
       ago_min: 'checked {n} min ago',
@@ -338,7 +344,7 @@
 
   // ── Composer chip ─────────────────────────────────────────────────────────────────────────────
   function chipHtml(v) {
-    const label = v.mode === 'credit' ? (v.warn ? 'chip_warn' : 'chip_credit') : 'chip_' + v.mode;
+    const label = v.mode === 'credit' ? (v.warn ? (v.next === 'extra' ? 'chip_warn_extra' : 'chip_warn') : 'chip_credit') : 'chip_' + v.mode;
     const item = (r, small, value) => `<span class="${PREFIX}-it">${r}<small>${esc(small)}</small>${esc(value)}</span>`;
     const items = [];
     if (v.mode === 'plan' || v.mode === 'extra') {
@@ -353,7 +359,9 @@
   }
   const chipTone = (v) => (v.mode === 'credit' && !v.warn ? 'ok' : v.mode === 'unknown' ? 'na' : 'warn');
   function tipText(v) {
-    const body = v.day ? t('tip', { d: money(v.day.limit), w: money(v.week.limit) }) : t('tip_week_only', { w: money(v.week.limit) });
+    // Same next budget as the chip (#3618): plan spent + extra usage on → the credit falls through to extra usage.
+    const sfx = v.next === 'extra' ? '_extra' : '';
+    const body = v.day ? t('tip' + sfx, { d: money(v.day.limit), w: money(v.week.limit) }) : t('tip_week_only' + sfx, { w: money(v.week.limit) });
     return { body, brand: t('tip_brand', { ago: ago(v.observedAt) }) };
   }
 
@@ -416,6 +424,7 @@
       const html = chipHtml(v);
       if (main.innerHTML !== html) main.innerHTML = html;
       chip._ctTip = tipText(v);
+      if (_tipChip === chip) showTip(chip);   // an open tooltip follows the chip it describes (R2-B2)
       main.setAttribute('aria-label', `${t('brand')}: ${t('mode_' + v.mode)}. ${chip._ctTip.body}`);
     }
   }
