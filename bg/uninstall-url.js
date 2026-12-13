@@ -17,8 +17,11 @@ export function wnInstant(ms) {
 }
 
 // Pure, so the guard runs it. `installDate` (ms) may be null → days 0, as before.
-export function buildUninstallQuery({ email, plan, version, installDate, lang, wnArm, wnArmAt, now }) {
+export function buildUninstallQuery({ email, plan, version, installDate, lang, wnArm, wnArmAt, now, dev = false }) {
   const p = new URLSearchParams();
+  // Unpacked (developer) build: the worker renders the page but records nothing, so removing a
+  // test copy never lands in the uninstall stats or the Telegram digest.
+  if (dev) p.set('dev', '1');
   if (email) p.set('email', email);
   if (plan) p.set('plan', plan);
   p.set('v', version || '');
@@ -38,8 +41,11 @@ export async function setUninstallUrl({ email = null, plan = null, lang = null, 
   try {
     const s = await chrome.storage.local.get([WN_ARM_KEY, WN_ARM_AT_KEY, 'ct_install_date', 'installFirstSeenAt']);
     const firstSeen = Date.parse(s.installFirstSeenAt || '');
+    // getSelf needs no "management" permission. 'development' = loaded unpacked.
+    const self = await chrome.management?.getSelf?.().catch(() => null);
     const q = buildUninstallQuery({
       email, plan, lang,
+      dev: self?.installType === 'development',
       version: chrome.runtime.getManifest().version,
       installDate: installDate ?? s.ct_install_date ?? (Number.isFinite(firstSeen) ? firstSeen : null),
       wnArm: s[WN_ARM_KEY], wnArmAt: s[WN_ARM_AT_KEY], now: Date.now(),

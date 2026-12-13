@@ -143,6 +143,46 @@ export const CL2_WATCHED_WINDOWS = [
   'seven_day_oauth_apps', 'seven_day_breakdown',
 ];
 
+// ── Weekly usage by surface (#3525) ─────────────────────────────────────────────────────────────
+// `seven_day_breakdown` (live capture 2026-12-13, Max): how this week's usage splits across Claude
+// Code, chat, Cowork and other. Per row, `percent` = share of the week's usage, `percent_of_limit` =
+// share of the weekly limit (the rows sum to ~seven_day.utilization). Weekly only, integers.
+//
+// 🔴 A CLOSED KEY LIST, and only two numbers per key leave this parser. `display_name` is localized
+// text and `as_of` is noise; an unknown key is dropped rather than forwarded, so the provider cannot
+// put a new label on the wire through us. The server enforces the same list (claude-surface-usage.ts).
+export const CLAUDE_SURFACE_KEYS = ['claude_code', 'chat', 'cowork', 'other'];
+const SURFACE_WINDOW_ROUND_MS = 60 * 1000;
+
+function surfacePercent(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100 ? Math.round(v) : null;
+}
+
+/**
+ * `{ window_started_at, surfaces: { <key>: { share, of_limit } } }`, or null when the response has
+ * no usable breakdown (absent on this plan, malformed, or no known key with a number). Pure.
+ * The window start is floored to the minute so sub-second jitter between reads is one window.
+ */
+export function parseClaudeSurfaceBreakdown(usageData) {
+  if (!usageData || typeof usageData !== 'object') return null;
+  const b = usageData.seven_day_breakdown;
+  if (!b || typeof b !== 'object' || !Array.isArray(b.rows)) return null;
+  const startMs = typeof b.window_started_at === 'string' ? Date.parse(b.window_started_at) : NaN;
+  if (!Number.isFinite(startMs)) return null;
+  const surfaces = {};
+  for (const row of b.rows) {
+    const key = row && row.key;
+    if (!CLAUDE_SURFACE_KEYS.includes(key) || key in surfaces) continue;
+    const share = surfacePercent(row.percent);
+    const ofLimit = surfacePercent(row.percent_of_limit);
+    if (share === null && ofLimit === null) continue;
+    surfaces[key] = { share, of_limit: ofLimit };
+  }
+  if (Object.keys(surfaces).length === 0) return null;
+  const windowStart = new Date(Math.floor(startMs / SURFACE_WINDOW_ROUND_MS) * SURFACE_WINDOW_ROUND_MS).toISOString();
+  return { window_started_at: windowStart, surfaces };
+}
+
 export function parseClaudeUsageWindows(usageData) {
   const scopedSlots = resolveScopedWeeklySlots(usageData);
   return {

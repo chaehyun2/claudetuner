@@ -34,12 +34,13 @@ import { isAccountDeleted, markAccountDeleted, getConfig, setStatus, getLastStat
 import { maybeSendFirstGatedBeacon } from './install-beacon.js';
 // Pure response parsing lives in its own chrome-free module so the contract runner can import
 // it (#1315). Names unchanged — the call sites below are what the guards match on.
-import { normalizeExtraUsage, resolveScopedWeeklySlots, parseClaudeUsageWindows, claudeUsageWithheld, parseClaudeResetPasses } from './parse-claude.js';
+import { normalizeExtraUsage, resolveScopedWeeklySlots, parseClaudeUsageWindows, claudeUsageWithheld, parseClaudeResetPasses, parseClaudeSurfaceBreakdown } from './parse-claude.js';
 import { unknownResetPassSummary } from './reset-pass-model.js';
 import { resetPassField } from './reset-pass-payload.js';
 import { attachResetPassDetail } from './reset-pass-wire.js';
 import { claudeUsagePath, isCedarEmberQueryOn } from './claude-usage-path.js';
 import { syncVatStatus } from './vat.js';
+import { syncClaudeSurfaceUsage } from './surface-usage.js';
 import { claudeUsageShape, claudeCapsReport } from './drift-obs.js';
 import { noteDriftOutcome, buildDriftRider, buildDriftEventsRider } from './drift-store.js';
 import { planDisplayName } from '../ui/util.js';
@@ -1003,6 +1004,12 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // Tracked like the snapshot POST: an account switch must wait for it, or a late send carries
     // this account's billing facts under the next account's token (1.55.7 batch review).
     if (!skipServer && !blockServerNewUser && !userPaused) void trackPendingSend(syncVatStatus(orgList, userEmail));
+    // #3525 — this week's usage split by surface (Claude Code / chat / Cowork / other), from the usage
+    // response already read above, sent on its own route at most hourly when it changes (bg/surface-usage.js).
+    // Same gate, identity and tracking as the VAT send. Never throws.
+    if (!skipServer && !blockServerNewUser && !userPaused) {
+      void trackPendingSend(syncClaudeSurfaceUsage(bestOrg?.uuid, parseClaudeSurfaceBreakdown(usageData), userEmail));
+    }
 
     // 4. Send to server (local save only when skipServer/boost, gated new user, or user-paused)
     if (skipServer || blockServerNewUser || userPaused) {
@@ -1717,6 +1724,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             seven_day_sonnet: extraScoped.sonnet,
           });
           const extraResetPasses = readClaudeResetPasses(extraUsage);
+          // #3525 — same surface split for this org (top-level skipServer gate covers this loop;
+          // sendableIdentity drops it while the user paused sync or login is required). Never throws.
+          void trackPendingSend(syncClaudeSurfaceUsage(extraOrg.uuid, parseClaudeSurfaceBreakdown(extraUsage), userEmail));
 
           // Adaptive polling: compare current values with previous
           const currentValues = {
