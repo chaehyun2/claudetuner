@@ -164,7 +164,7 @@ export async function sendGAEvent(name, params = {}) {
 export function sidebarFoldTransitions(changes) {
   const out = [];
   for (const [key, c] of Object.entries(changes || {})) {
-    const m = /^ct_sidebar_folded_(claude|chatgpt|gemini)$/.exec(key);
+    const m = /^ct_sidebar_folded_(claude|chatgpt|gemini|duet)$/.exec(key);
     if (!m || !c) continue;
     const was = c.oldValue === true;
     const now = c.newValue === true;

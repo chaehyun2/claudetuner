@@ -282,6 +282,9 @@ function doSave() {
 
   const sidebarUsageEnabled = document.getElementById('sidebar-usage-enabled').checked;
   const inputUsageEnabled = document.getElementById('input-usage-enabled').checked;
+  // #3533: the Claude Duet card / chip (claude.ai/duet) — independent of the classic Claude panels.
+  const duetSidebarUsageEnabled = document.getElementById('duet-sidebar-usage-enabled').checked;
+  const duetInputUsageEnabled = document.getElementById('duet-input-usage-enabled').checked;
   const foldersEnabled = document.getElementById('folders-enabled').checked;
   const chatgptSidebarUsageEnabled = document.getElementById('chatgpt-sidebar-usage-enabled').checked;
   const chatgptInputUsageEnabled = document.getElementById('chatgpt-input-usage-enabled').checked;
@@ -304,7 +307,7 @@ function doSave() {
   const notifyCollectFail = document.getElementById('notify-collect-fail').checked;
   const notifyAuthBlockedFollowup = document.getElementById('notify-authblock-followup').checked;
 
-  const config = { serverUrl, intervalExplicitlySet, collectClaude, collectChatGPT, collectGemini, usageDisplayMode, thresholdWarn, thresholdDanger, sidebarUsageEnabled, inputUsageEnabled, foldersEnabled, chatgptSidebarUsageEnabled, chatgptInputUsageEnabled, chatgptDotsInputUsageEnabled, foldersEnabledChatgpt, geminiSidebarUsageEnabled, geminiInputUsageEnabled, compareEnabled, compareMsgButtonEnabled, compareSuggestEnabled, promptButtonEnabled, notifyLeftover, notifyResetSoon, notifyResetDone, notifyUsageWarn, notifyUsageDanger, notifyWeeklyReport, notifyPlanChange, notifyCollectFail, notifyAuthBlockedFollowup };
+  const config = { serverUrl, intervalExplicitlySet, collectClaude, collectChatGPT, collectGemini, usageDisplayMode, thresholdWarn, thresholdDanger, sidebarUsageEnabled, inputUsageEnabled, duetSidebarUsageEnabled, duetInputUsageEnabled, foldersEnabled, chatgptSidebarUsageEnabled, chatgptInputUsageEnabled, chatgptDotsInputUsageEnabled, foldersEnabledChatgpt, geminiSidebarUsageEnabled, geminiInputUsageEnabled, compareEnabled, compareMsgButtonEnabled, compareSuggestEnabled, promptButtonEnabled, notifyLeftover, notifyResetSoon, notifyResetDone, notifyUsageWarn, notifyUsageDanger, notifyWeeklyReport, notifyPlanChange, notifyCollectFail, notifyAuthBlockedFollowup };
   // #2092 P2 reset-pass toggles — written only once their stored state has been shown. Before that
   // the boxes hold no decision (options.html leaves them unchecked), and saving them would turn
   // every one OFF for a user who only touched another setting.
@@ -416,7 +419,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Load saved settings
   chrome.storage.sync.get(
-    { serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, intervalMinutes: 10, intervalExplicitlySet: false, collectClaude: true, collectChatGPT: true, collectGemini: true, usageDisplayMode: '7d', thresholdWarn: 80, thresholdDanger: 95, sidebarUsageEnabled: true, inputUsageEnabled: true, foldersEnabled: true, chatgptSidebarUsageEnabled: true, chatgptInputUsageEnabled: true, chatgptDotsInputUsageEnabled: true, foldersEnabledChatgpt: true, geminiSidebarUsageEnabled: true, geminiInputUsageEnabled: true, compareEnabled: true, compareMsgButtonEnabled: true, compareSuggestEnabled: true, promptButtonEnabled: true, notifyLeftover: true, notifyResetSoon: true, notifyResetDone: true, notifyUsageWarn: false, notifyUsageDanger: true, notifyWeeklyReport: true, notifyPlanChange: true, notifyCollectFail: true, notifyAuthBlockedFollowup: true },
+    { serverUrl: CT_CONFIG.DEFAULT_SERVER_URL, intervalMinutes: 10, intervalExplicitlySet: false, collectClaude: true, collectChatGPT: true, collectGemini: true, usageDisplayMode: '7d', thresholdWarn: 80, thresholdDanger: 95, sidebarUsageEnabled: true, inputUsageEnabled: true, duetSidebarUsageEnabled: true, duetInputUsageEnabled: true, foldersEnabled: true, chatgptSidebarUsageEnabled: true, chatgptInputUsageEnabled: true, chatgptDotsInputUsageEnabled: true, foldersEnabledChatgpt: true, geminiSidebarUsageEnabled: true, geminiInputUsageEnabled: true, compareEnabled: true, compareMsgButtonEnabled: true, compareSuggestEnabled: true, promptButtonEnabled: true, notifyLeftover: true, notifyResetSoon: true, notifyResetDone: true, notifyUsageWarn: false, notifyUsageDanger: true, notifyWeeklyReport: true, notifyPlanChange: true, notifyCollectFail: true, notifyAuthBlockedFollowup: true },
     (config) => {
       document.getElementById('server-url').value = config.serverUrl;
 
@@ -438,6 +441,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       _updateProviderPermHints();
       document.getElementById('sidebar-usage-enabled').checked = config.sidebarUsageEnabled !== false;
       document.getElementById('input-usage-enabled').checked = config.inputUsageEnabled !== false;
+      document.getElementById('duet-sidebar-usage-enabled').checked = config.duetSidebarUsageEnabled !== false;
+      document.getElementById('duet-input-usage-enabled').checked = config.duetInputUsageEnabled !== false;
       document.getElementById('folders-enabled').checked = config.foldersEnabled !== false;
       // Folders is dark-launched behind a CDN availability flag. claude-folders.js
       // writes `foldersAvailable` to storage.local; keep the toggle row HIDDEN until
@@ -536,6 +541,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Page usage toggles (sidebar + input area)
   document.getElementById('sidebar-usage-enabled').addEventListener('change', autoSave);
   document.getElementById('input-usage-enabled').addEventListener('change', autoSave);
+  document.getElementById('duet-sidebar-usage-enabled').addEventListener('change', autoSave);
+  document.getElementById('duet-input-usage-enabled').addEventListener('change', autoSave);
   document.getElementById('folders-enabled').addEventListener('change', autoSave);
   document.getElementById('chatgpt-sidebar-usage-enabled').addEventListener('change', autoSave);
   document.getElementById('chatgpt-input-usage-enabled').addEventListener('change', autoSave);

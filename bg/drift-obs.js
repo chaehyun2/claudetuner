@@ -318,6 +318,9 @@ export const CLAUDE_USAGE_KNOWN = [
   // Reset-pass block, sent when the collector asks `/usage?cedar_ember=1` (#2092). Known, not
   // watched: adding a name here leaves the cl2 signature unchanged, so no new keyset id.
   'cedar_ember',
+  // Claude Duet credit block (#3533), parsed by parseClaudeDuetCredit for the in-page Duet card only.
+  // Known, not watched: no new keyset id.
+  'maple_sundial',
 ];
 
 /**

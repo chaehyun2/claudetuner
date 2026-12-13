@@ -451,6 +451,13 @@
               <td><input type="checkbox" id="input-usage-enabled" data-i18n-title="input_usage_desc" checked></td>
               <td class="col-folders"><span id="folders-enabled-row" style="display:none"><input type="checkbox" id="folders-enabled" data-i18n-title="folders_enabled_desc" checked></span></td>
             </tr>
+            <!-- #3533: Claude Duet (claude.ai/duet) — the Duet credit card + composer chip (duet-usage.js). -->
+            <tr>
+              <td data-i18n="page_usage_duet"></td>
+              <td><input type="checkbox" id="duet-sidebar-usage-enabled" data-i18n-title="duet_sidebar_usage_desc" checked></td>
+              <td><input type="checkbox" id="duet-input-usage-enabled" data-i18n-title="duet_input_usage_desc" checked></td>
+              <td class="col-folders cell-na">&ndash;</td>
+            </tr>
             <tr>
               <td data-i18n="page_usage_chatgpt"></td>
               <td><input type="checkbox" id="chatgpt-sidebar-usage-enabled" data-i18n-title="chatgpt_sidebar_usage_desc" checked></td>
@@ -467,6 +474,7 @@
         </table>
         <div class="form-hint usage-hints">
           <div><b data-i18n="page_usage_claude"></b> · <span data-i18n="claude_usage_hint"></span></div>
+          <div><b data-i18n="page_usage_duet"></b> · <span data-i18n="duet_usage_hint"></span></div>
           <div><b data-i18n="page_usage_chatgpt"></b> · <span data-i18n="chatgpt_usage_hint"></span></div>
           <div><b data-i18n="page_usage_gemini"></b> · <span data-i18n="gemini_usage_hint"></span></div>
         </div>

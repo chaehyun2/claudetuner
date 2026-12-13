@@ -34,13 +34,14 @@ import { isAccountDeleted, markAccountDeleted, getConfig, setStatus, getLastStat
 import { maybeSendFirstGatedBeacon } from './install-beacon.js';
 // Pure response parsing lives in its own chrome-free module so the contract runner can import
 // it (#1315). Names unchanged — the call sites below are what the guards match on.
-import { normalizeExtraUsage, resolveScopedWeeklySlots, parseClaudeUsageWindows, claudeUsageWithheld, parseClaudeResetPasses, parseClaudeSurfaceBreakdown } from './parse-claude.js';
+import { normalizeExtraUsage, resolveScopedWeeklySlots, parseClaudeUsageWindows, claudeUsageWithheld, parseClaudeResetPasses, parseClaudeSurfaceBreakdown, parseClaudeDuetCredit } from './parse-claude.js';
 import { unknownResetPassSummary } from './reset-pass-model.js';
 import { resetPassField } from './reset-pass-payload.js';
 import { attachResetPassDetail } from './reset-pass-wire.js';
 import { claudeUsagePath, isCedarEmberQueryOn } from './claude-usage-path.js';
 import { syncVatStatus } from './vat.js';
 import { syncClaudeSurfaceUsage } from './surface-usage.js';
+import { saveDuetCredit } from './duet-credit.js';
 import { claudeUsageShape, claudeCapsReport } from './drift-obs.js';
 import { noteDriftOutcome, buildDriftRider, buildDriftEventsRider } from './drift-store.js';
 import { planDisplayName } from '../ui/util.js';
@@ -1010,6 +1011,11 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     if (!skipServer && !blockServerNewUser && !userPaused) {
       void trackPendingSend(syncClaudeSurfaceUsage(bestOrg?.uuid, parseClaudeSurfaceBreakdown(usageData), userEmail));
     }
+
+    // #3533 — the primary org's Claude Duet credit for the in-page Duet card. LOCAL ONLY and
+    // ungated (it is the user's own reading, drawn in their own tab — no send involved), so it runs
+    // before the local-only/synced split and both paths get it. Never throws.
+    await saveDuetCredit(bestOrg?.uuid, parseClaudeDuetCredit(usageData));
 
     // 4. Send to server (local save only when skipServer/boost, gated new user, or user-paused)
     if (skipServer || blockServerNewUser || userPaused) {

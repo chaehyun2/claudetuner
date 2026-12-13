@@ -1,0 +1,106 @@
+/* Claude Tuner — Claude Duet credit card + chip (duet-usage.js, #3533).
+   Duet's page (claude.ai/duet) uses claude.ai's newer design system, so this sheet carries its own
+   colors instead of borrowing the classic panels' Tailwind classes. Everything is scoped under the
+   card / chip / tooltip ids. */
+
+#ct-duet-card {
+  --du-ink: #1f1e1c; --du-muted: #6b6a65; --du-faint: #8a8983; --du-line: rgba(31, 30, 28, 0.09);
+  --du-bg: rgba(255, 255, 255, 0.72); --du-track: rgba(31, 30, 28, 0.09);
+  --du-g: #2f8f5b; --du-a: #c77d1a; --du-x: #b9b6ad;
+  flex-shrink: 0; margin: 4px 8px; padding: 6px 10px 8px; border: 1px solid var(--du-line); border-radius: 10px;
+  background: var(--du-bg); color: var(--du-ink); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums;
+}
+#ct-duet-card.ct-du-dark {
+  --du-ink: #ecebe6; --du-muted: #b1afa7; --du-faint: #8f8d86; --du-line: rgba(236, 235, 230, 0.12);
+  --du-bg: rgba(255, 255, 255, 0.04); --du-track: rgba(236, 235, 230, 0.14); --du-x: #6c6a64;
+}
+#ct-duet-card.ct-folded { padding: 4px 10px; }
+.ct-du-header { display: flex; align-items: center; gap: 6px; min-height: 20px; color: var(--du-faint); font-size: 11px; }
+.ct-du-logo-link { display: inline-flex; flex-shrink: 0; }
+.ct-du-logo { width: 14px; height: 14px; border-radius: 3px; display: block; }
+.ct-du-title { white-space: nowrap; }
+.ct-du-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: auto; }
+.ct-folded .ct-du-actions { display: none; }
+.ct-du-header .ct-fold-btn { margin-left: 2px; }
+.ct-folded .ct-du-header .ct-fold-btn { margin-left: auto; }
+.ct-du-icon-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.ct-du-icon-btn:hover, .ct-du-icon-btn:focus-visible { background: rgba(127, 127, 127, 0.15); color: var(--du-ink); }
+.ct-du-bell-badge { position: absolute; top: 0; right: 0; min-width: 12px; height: 12px; padding: 0 3px; border-radius: 6px; background: #ef4444; color: #fff; font-size: 9px; line-height: 12px; text-align: center; }
+.ct-du-content { margin-top: 3px; }
+.ct-du-mode { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.ct-du-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+.ct-du-dot.ct-du-g { background: var(--du-g); }
+.ct-du-dot.ct-du-a { background: var(--du-a); }
+.ct-du-dot.ct-du-x { background: var(--du-x); }
+.ct-du-note { margin-top: 2px; color: var(--du-muted); font-size: 11px; line-height: 1.4; }
+.ct-du-line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-top: 5px; color: var(--du-muted); font-size: 11.5px; }
+.ct-du-line b { color: var(--du-ink); font-size: 12.5px; font-weight: 600; }
+.ct-du-line i { font-style: normal; color: var(--du-faint); font-size: 11px; }
+.ct-du-line .ct-du-rel { white-space: nowrap; }
+/* One line per budget in any language: the amount never wraps, the label gives way with an ellipsis. */
+.ct-du-line > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-du-line > span:last-child { flex-shrink: 0; white-space: nowrap; }
+.ct-du-bar { height: 3px; margin-top: 3px; border-radius: 2px; background: var(--du-track); overflow: hidden; }
+.ct-du-bar i { display: block; height: 100%; border-radius: 2px; }
+.ct-du-bar .ct-du-g { background: var(--du-g); }
+.ct-du-bar .ct-du-a { background: var(--du-a); }
+.ct-du-bar .ct-du-x { background: var(--du-x); }
+.ct-du-row { margin-top: 4px; color: var(--du-faint); font-size: 11px; }
+.ct-du-notice { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--du-line); font-size: 11.5px; }
+.ct-du-notice-icon { flex-shrink: 0; font-size: 11px; }
+.ct-du-notice-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; color: var(--du-ink); }
+.ct-du-notice-text:hover { text-decoration: underline; }
+.ct-du-notice-close { flex-shrink: 0; padding: 0 2px; border: 0; background: transparent; color: var(--du-faint); cursor: pointer; font-size: 13px; line-height: 1; }
+.ct-du-sum-part { display: inline-flex; align-items: center; gap: 4px; color: var(--du-ink); }
+#ct-duet-card .ct-fold-sum { gap: 6px; font-size: 11.5px; opacity: 1; }
+
+/* Remaining-credit ring: a donut drawn with a conic gradient and a radial mask (no image). */
+.ct-du-ring { --c: #2f8f5b; display: inline-block; flex-shrink: 0; width: 13px; height: 13px; border-radius: 50%;
+  background: conic-gradient(var(--c) calc(var(--p) * 1%), rgba(127, 127, 127, 0.22) 0);
+  -webkit-mask: radial-gradient(circle, transparent 3.6px, #000 4.1px); mask: radial-gradient(circle, transparent 3.6px, #000 4.1px); }
+.ct-du-ring.ct-du-g { --c: #2f8f5b; }
+.ct-du-ring.ct-du-a { --c: #c77d1a; }
+.ct-du-ring.ct-du-x { --c: #b9b6ad; }
+
+/* Composer chip — its own row right under the input card (the chin below can collapse). The
+   composer band is pointer-events: none around its card, so the row turns them back on. */
+#ct-duet-chiprow { position: relative; z-index: 1; display: flex; min-width: 0; padding: 6px 0 0 var(--cmp-pad-x, 8px); pointer-events: auto; }
+#ct-duet-chip { display: inline-flex; align-items: center; flex-shrink: 1; min-width: 0; max-width: 100%; border: 1px solid rgba(31, 30, 28, 0.12); border-radius: 999px; background: #fff; color: #3d3c38; font-size: 11.5px; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#ct-duet-chip.ct-du-chip-warn { border-color: #efd3a8; background: #fdf6ea; }
+#ct-duet-chip.ct-du-dark { border-color: rgba(236, 235, 230, 0.16); background: rgba(255, 255, 255, 0.05); color: #dcdad3; }
+#ct-duet-chip.ct-du-dark.ct-du-chip-warn { border-color: rgba(199, 125, 26, 0.5); background: rgba(199, 125, 26, 0.12); }
+.ct-du-brand { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px 3px 8px; border-right: 1px solid rgba(127, 127, 127, 0.25); color: #8a8983; }
+.ct-du-brand .ct-du-logo { width: 12px; height: 12px; }
+.ct-du-chip-main { display: inline-flex; align-items: center; gap: 9px; min-width: 0; overflow: hidden; padding: 4px 10px 4px 8px; border: 0; border-radius: 0 999px 999px 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.ct-du-chip-main:focus-visible { outline: 2px solid #2f8f5b; outline-offset: 1px; }
+.ct-du-chip-mode { font-weight: 600; }
+.ct-du-tone-ok { color: #2f8f5b; }
+.ct-du-tone-warn { color: #a8620c; }
+.ct-du-tone-na { color: #8a8983; }
+.ct-du-dark .ct-du-tone-ok { color: #5cc08a; }
+.ct-du-dark .ct-du-tone-warn { color: #e2a24f; }
+.ct-du-it { display: inline-flex; align-items: center; gap: 4px; }
+.ct-du-it small { color: #8a8983; font-size: 11px; }
+
+.ct-du-tip { position: fixed; z-index: 2147483000; max-width: 320px; padding: 9px 11px; border-radius: 8px; background: #2b2a27; color: #f2f1ec; font-size: 12px; line-height: 1.5; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.12s ease; }
+.ct-du-tip.ct-du-tip-on { opacity: 1; visibility: visible; }
+.ct-du-tip-brand { display: flex; align-items: center; gap: 5px; margin-top: 7px; padding-top: 6px; border-top: 1px solid #45443f; color: #b5b3ab; font-size: 11px; }
+.ct-du-tip-brand .ct-du-logo { width: 12px; height: 12px; }
+@media (prefers-reduced-motion: reduce) { .ct-du-tip { transition: none; } }
+
+/* <sidebar-fold> Header fold toggle (CORE.renderSidebarFold). This block is identical in
+   sidebar-usage.css, chatgpt-usage.css, gemini-usage.css and duet-usage.css — test/sidebar-fold-guard.mjs. */
+.ct-folded > .ct-fold-hide { display: none !important; }
+.ct-fold-sum { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; line-height: 16px; opacity: 0.85; }
+.ct-fold-sum b { font-weight: 600; }
+.ct-fold-sep { opacity: 0.5; }
+.ct-fold-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; margin-left: auto; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; opacity: 0.6; cursor: pointer; }
+.ct-fold-btn:hover, .ct-fold-btn:focus-visible { opacity: 1; background: rgba(127, 127, 127, 0.15); }
+.ct-fold-btn svg { transition: transform 0.15s ease; }
+.ct-folded .ct-fold-btn svg { transform: rotate(-90deg); }
+/* Folded: the summary (with the 5h countdown) takes the title's room — the logo still names the panel. */
+.ct-folded .ct-sb-title, .ct-folded .ct-cg-title, .ct-folded .ct-gm-title, .ct-folded .ct-du-title { display: none; }
+/* …and starts where the title did: the header already spaces the logo (claude margin, ChatGPT/Gemini gap) — the summary's own lead is for following a title, and doubled it to ~21px (user screenshot). */
+.ct-folded .ct-fold-sum { margin-left: 0; }
+.ct-fold-dot { position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: #ef4444; }
+/* </sidebar-fold> */

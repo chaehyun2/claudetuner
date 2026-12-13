@@ -888,6 +888,8 @@
     // one signal a content script gets; the key lives in `local`.
     // Folded/expanded in another tab → follow it here.
     if (CORE && CORE.syncSidebarFoldChange && CORE.syncSidebarFoldChange(changes, area)) syncFold();
+    // Notices read in another claude.ai panel (the Duet card shares the key) → drop the badge here too.
+    if (area === 'local' && changes.ct_last_seen_notice_id) { _lastSeenId = changes.ct_last_seen_notice_id.newValue ?? null; updateBellBadge(); }
     if (area === 'local' && changes.ct_entitlement) { if (_enabled) fetchAds(); return; } // a disabled panel has no slot to refresh (Codex U3 2R #7)
     if (area !== 'sync') return;
     if (changes.sidebarUsageEnabled) {

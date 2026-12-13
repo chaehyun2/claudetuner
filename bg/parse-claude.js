@@ -183,6 +183,73 @@ export function parseClaudeSurfaceBreakdown(usageData) {
   return { window_started_at: windowStart, surfaces };
 }
 
+// ── Claude Duet credits (#3533) ─────────────────────────────────────────────────────────────────
+// `maple_sundial` (live capture 2026-12-13, Ultra): the promotional Duet credit that claude.ai's
+// settings screen shows as 「Claude Duet 크레딧」 — a weekly dollar budget (`limit_dollars`,
+// `remaining_dollars`, `resets_at`) with a rolling 24-hour cap inside it (`daily_limit_dollars`,
+// `daily_remaining_dollars`, `daily_resets_at`). The numbers matched the settings screen exactly.
+//
+// 🔴 LOCAL ONLY. This feeds the in-page Duet card and chip; it is never put on a snapshot and
+// never sent to the server (no route accepts it, and none should without a privacy decision).
+//
+// The response says nothing about WHICH budget Duet is drawing from right now — the panel derives
+// that (usage-shared.js duetCreditView) from these numbers and the terms text: credits first,
+// then the plan once either credit cap is spent.
+const DUET_MAX_DOLLARS = 1e6; // a dollar figure past this is not a credit balance
+
+function duetDollars(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= DUET_MAX_DOLLARS
+    ? Math.round(v * 100) / 100 : null;
+}
+function duetTime(v) {
+  if (typeof v !== 'string') return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+function duetPercent(v) {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100 ? v : null;
+}
+// `state` is a provider enum we have seen only as "available". It is kept only when it is a short
+// lowercase token, so an unexpected value is shown as unknown rather than echoed into the page.
+const DUET_STATE_RE = /^[a-z][a-z_]{0,31}$/;
+
+/**
+ * The Duet credit block, normalized, or null when the response carries none (not offered on this
+ * account, or no usable weekly budget). Pure; never throws.
+ */
+export function parseClaudeDuetCredit(usageData) {
+  if (!usageData || typeof usageData !== 'object') return null;
+  const m = usageData.maple_sundial;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const limit = duetDollars(m.limit_dollars);
+  if (!limit) return null; // no budget → nothing to draw
+  const used = duetDollars(m.used_dollars);
+  let remaining = duetDollars(m.remaining_dollars);
+  if (remaining === null && used !== null) remaining = Math.max(0, Math.round((limit - used) * 100) / 100);
+  if (remaining === null) return null;
+  const dailyLimit = duetDollars(m.daily_limit_dollars);
+  const dailyRemaining = dailyLimit ? duetDollars(m.daily_remaining_dollars) : null;
+  const extra = usageData.extra_usage;
+  return {
+    state: typeof m.state === 'string' && DUET_STATE_RE.test(m.state) ? m.state : 'unknown',
+    limit,
+    remaining: Math.min(remaining, limit),
+    resets_at: duetTime(m.resets_at),
+    daily_limit: dailyLimit,
+    daily_remaining: dailyRemaining === null ? null : Math.min(dailyRemaining, dailyLimit),
+    daily_resets_at: dailyLimit ? duetTime(m.daily_resets_at) : null,
+    available_again_at: duetTime(m.available_again_at),
+    ends_at: duetTime(m.ends_at),
+    // The plan's own weekly reading and the extra-usage switch, for the 「플랜 한도로 작동 중」 view.
+    plan_week: duetPercent(usageData.seven_day?.utilization),
+    plan_week_resets_at: duetTime(usageData.seven_day?.resets_at),
+    // The 5-hour plan window too: either plan window at 100% sends work to extra usage (R1-B1).
+    plan_5h: duetPercent(usageData.five_hour?.utilization),
+    plan_5h_resets_at: duetTime(usageData.five_hour?.resets_at),
+    extra_enabled: !!(extra && typeof extra === 'object' && extra.is_enabled === true),
+  };
+}
+
 export function parseClaudeUsageWindows(usageData) {
   const scopedSlots = resolveScopedWeeklySlots(usageData);
   return {

@@ -1783,7 +1783,7 @@
   // One boolean key PER SITE (`ct_sidebar_folded_claude` …), so two sites toggling at the same moment
   // never read-modify-write the same object and erase each other's choice (Codex R1-B1).
   const SIDEBAR_FOLD_KEY = 'ct_sidebar_folded_'; // + site; true = folded, absent = expanded
-  const SIDEBAR_FOLD_SITES = ['claude', 'chatgpt', 'gemini'];
+  const SIDEBAR_FOLD_SITES = ['claude', 'chatgpt', 'gemini', 'duet']; // duet = claude.ai/duet card (#3533)
   const FOLD_TEXT = {
     ko: { fold: '접기', unfold: '펼치기', h5: '5h', d7: '주', notice: '새 공지' },
     en: { fold: 'Collapse', unfold: 'Expand', h5: '5h', d7: '7d', notice: 'New notice' },
@@ -1861,7 +1861,7 @@
    * `prefix` names the panel's own containers (`#<prefix>-content`, `#<prefix>-notice`);
    * `onToggle` re-renders the caller after a click.
    */
-  function renderSidebarFold(panel, header, { site, prefix, data, lang, unseen, onToggle }) {
+  function renderSidebarFold(panel, header, { site, prefix, data, lang, unseen, onToggle, summaryHtml }) {
     if (!panel || !header) return;
     const tx = _foldText(lang);
     for (const id of [`${prefix}-content`, `${prefix}-notice`]) {
@@ -1896,9 +1896,109 @@
     btn.title = (folded ? tx.unfold : tx.fold) + (hasNew ? ` · ${tx.notice}` : '');
     btn.setAttribute('aria-label', btn.title);
     btn.querySelector('.ct-fold-dot').style.display = hasNew ? '' : 'none';
-    const html = folded ? sidebarFoldSummaryHtml(data, lang) : '';
+    // `summaryHtml` (already escaped) lets a panel that is not a 5h/7d gauge (the Duet credit card)
+    // supply its own folded line; the others keep the shared 5h/7d summary.
+    const html = folded ? (typeof summaryHtml === 'string' ? summaryHtml : sidebarFoldSummaryHtml(data, lang)) : '';
     if (sum.innerHTML !== html) sum.innerHTML = html;
     sum.style.display = html ? '' : 'none';
+  }
+
+  // ── Claude Duet credit (#3533) — the view the Duet card and chip draw (duet-usage.js) ──
+  //
+  // The stored record (bg/duet-credit.js, from parseClaudeDuetCredit) holds the weekly credit and its
+  // rolling 24-hour cap as last read. Which budget Duet is drawing from is NOT in the response; the
+  // terms on claude.ai's settings screen say: Duet work uses the credit first, and once the credit or
+  // its 24-hour cap is spent it uses the plan's limits (then extra usage, if that is switched on).
+  // That rule is applied here, once, for both surfaces.
+  //
+  // Projection: a reading can be minutes old. A reset time already passed means that budget has
+  // refilled (the 24-hour cap back to its limit, never above what is left this week); the next
+  // collection replaces the projection with the real number.
+  const DUET_WARN_FRACTION = 0.1;      // 「곧 플랜 한도로 전환」 below 10% of the binding budget
+  const DUET_EMPTY_DOLLARS = 0.005;    // under half a cent is spent
+  const DUET_STALE_MS = 6 * 60 * 60 * 1000; // older than this is not drawn at all
+  const _duetMs = (t) => { const ms = typeof t === 'string' ? Date.parse(t) : NaN; return Number.isFinite(ms) ? ms : null; };
+  const _duetNum = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+  /**
+   * @returns null (nothing to draw: no record, wrong org, too old, malformed) or
+   *   { mode: 'credit'|'plan'|'extra'|'unknown', warn, week:{remaining,limit,frac,resetsAt},
+   *     day:{…}|null, backAt, planWeek, planWeekResetsAt, endsAt, observedAt }
+   */
+  function duetCreditView(rec, { now = Date.now(), orgId = null } = {}) {
+    if (!rec || typeof rec !== 'object') return null;
+    if (orgId && rec.org && rec.org !== orgId) return null;
+    const observed = _duetMs(rec.observed_at);
+    if (observed === null || now - observed > DUET_STALE_MS) return null;
+    // The promotion is over: there is no credit to draw from, whatever the last reading said (R1-B3).
+    const endsAt = _duetMs(rec.ends_at);
+    if (endsAt !== null && now >= endsAt) return null;
+    const limit = _duetNum(rec.limit);
+    let remaining = _duetNum(rec.remaining);
+    if (!limit || remaining === null) return null;
+    let resetsAt = _duetMs(rec.resets_at);
+    if (resetsAt !== null && now >= resetsAt) { remaining = limit; resetsAt = null; }
+    remaining = Math.min(remaining, limit);
+    const week = { remaining, limit, frac: remaining / limit, resetsAt };
+    let day = null;
+    let dayOwnRemaining = null; // the 24-hour cap's own balance, before the weekly clamp (R2-B1)
+    const dLimit = _duetNum(rec.daily_limit);
+    let dRemaining = _duetNum(rec.daily_remaining);
+    if (dLimit && dRemaining !== null) {
+      let dResetsAt = _duetMs(rec.daily_resets_at);
+      if (dResetsAt !== null && now >= dResetsAt) { dRemaining = dLimit; dResetsAt = null; }
+      dayOwnRemaining = Math.min(dRemaining, dLimit);
+      dRemaining = Math.min(dayOwnRemaining, remaining);
+      day = { remaining: dRemaining, limit: dLimit, frac: dRemaining / dLimit, resetsAt: dResetsAt };
+    }
+    const weekEmpty = remaining < DUET_EMPTY_DOLLARS;
+    // The day is spent on its own cap — not because the week clamped it (that block lifts with the week).
+    const dayEmpty = !!day && dayOwnRemaining < DUET_EMPTY_DOLLARS;
+    const againAt = _duetMs(rec.available_again_at);
+    const paused = againAt !== null && againAt > now;
+    let mode;
+    if (weekEmpty || dayEmpty || paused) mode = 'plan';
+    else if (rec.state === 'available') mode = 'credit';
+    else mode = 'unknown'; // a state we have not seen, with credit left: do not claim either way
+    // A plan window whose reset has passed is empty again (R1-B2) — the same projection as the credit.
+    const planWindow = (pct, resetsAt) => {
+      const v = _duetNum(pct);
+      const r = _duetMs(resetsAt);
+      return v !== null && r !== null && now >= r ? 0 : v;
+    };
+    const planWeek = planWindow(rec.plan_week, rec.plan_week_resets_at);
+    const plan5h = planWindow(rec.plan_5h, rec.plan_5h_resets_at);
+    // Either plan window spent → extra usage, when it is switched on (R1-B1).
+    const planSpent = (planWeek !== null && planWeek >= 100) || (plan5h !== null && plan5h >= 100);
+    if (mode === 'plan' && rec.extra_enabled === true && planSpent) mode = 'extra';
+    // When the credit comes back: every block must have lifted, so the LATEST of the spent budgets'
+    // resets and the provider's 「available again」 time (R1-B4). Unknown when a spent budget has no
+    // reset time.
+    let backAt = null;
+    if (mode === 'plan' || mode === 'extra') {
+      const blocks = [];
+      if (weekEmpty) blocks.push(week.resetsAt);
+      if (dayEmpty) blocks.push(day.resetsAt);
+      if (paused) blocks.push(againAt);
+      backAt = blocks.length && blocks.every((x) => x !== null) ? Math.max(...blocks) : null;
+    }
+    const binding = day ? Math.min(day.frac, week.frac) : week.frac;
+    return {
+      mode,
+      warn: mode === 'credit' && binding < DUET_WARN_FRACTION,
+      week, day, backAt,
+      planWeek,
+      planWeekResetsAt: _duetMs(rec.plan_week_resets_at),
+      endsAt,
+      observedAt: observed,
+    };
+  }
+  /** "$2.09" / "$1,234.50", and whole dollars without cents ("$75") — the credit is in US dollars
+   *  on claude.ai's own screen. */
+  function formatDuetDollars(v) {
+    const n = Math.round((_duetNum(v) ?? 0) * 100) / 100;
+    const cents = Number.isInteger(n) ? 0 : 2;
+    return '$' + n.toLocaleString('en-US', { minimumFractionDigits: cents, maximumFractionDigits: cents });
   }
 
   // Build stamp for background's liveness probe (#2672 revivePanelsInTab): an orphan left by
@@ -1981,5 +2081,8 @@
     syncSidebarFoldChange,
     sidebarFoldSummaryHtml,
     renderSidebarFold,
+    // ── Claude Duet credit (#3533) ──
+    duetCreditView,
+    formatDuetDollars,
   };
 })();

@@ -409,7 +409,7 @@ html.dark .ct-sb-rp .ct-rp-hot, html[data-theme="dark"] .ct-sb-rp .ct-rp-hot, ht
 html.light .ct-sb-rp .ct-rp-hot, html[data-theme="light"] .ct-sb-rp .ct-rp-hot, html[data-mode="light"] .ct-sb-rp .ct-rp-hot { color: #b45309; }
 
 /* <sidebar-fold> Header fold toggle (CORE.renderSidebarFold). This block is identical in
-   sidebar-usage.css, chatgpt-usage.css and gemini-usage.css — test/sidebar-fold-guard.mjs. */
+   sidebar-usage.css, chatgpt-usage.css, gemini-usage.css and duet-usage.css — test/sidebar-fold-guard.mjs. */
 .ct-folded > .ct-fold-hide { display: none !important; }
 .ct-fold-sum { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; line-height: 16px; opacity: 0.85; }
 .ct-fold-sum b { font-weight: 600; }
@@ -419,7 +419,7 @@ html.light .ct-sb-rp .ct-rp-hot, html[data-theme="light"] .ct-sb-rp .ct-rp-hot, 
 .ct-fold-btn svg { transition: transform 0.15s ease; }
 .ct-folded .ct-fold-btn svg { transform: rotate(-90deg); }
 /* Folded: the summary (with the 5h countdown) takes the title's room — the logo still names the panel. */
-.ct-folded .ct-sb-title, .ct-folded .ct-cg-title, .ct-folded .ct-gm-title { display: none; }
+.ct-folded .ct-sb-title, .ct-folded .ct-cg-title, .ct-folded .ct-gm-title, .ct-folded .ct-du-title { display: none; }
 /* …and starts where the title did: the header already spaces the logo (claude margin, ChatGPT/Gemini gap) — the summary's own lead is for following a title, and doubled it to ~21px (user screenshot). */
 .ct-folded .ct-fold-sum { margin-left: 0; }
 .ct-fold-dot { position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: #ef4444; }
