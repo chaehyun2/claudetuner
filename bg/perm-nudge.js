@@ -124,3 +124,15 @@ export function createPermNudge({ chrome, sendGAEvent, openGrantTab, now = () =>
   return { handle, missingProviders };
 }
 
+// grant.html's outcome report (#3575): each action at most ONCE per page. Denying and then allowing
+// on a second press reads as one denial and one grant, not two denials; a request that THREW is
+// `grant_error`, not the user's "no"; access already there when the page opens (granted elsewhere
+// after the card's [Allow]) is `already_granted`, so the funnel's success is not lost.
+export function createGrantOutcomeReporter(send) {
+  const sent = new Set();
+  return (action) => {
+    if (sent.has(action)) return;
+    sent.add(action);
+    send(action);
+  };
+}

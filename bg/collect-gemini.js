@@ -1,6 +1,6 @@
 import { fetchGeminiRpc, isGeminiLoggedIn, getGeminiUserInfo, listGeminiAccounts, invalidateGeminiAccounts, geminiAccountAt,
   isGeminiUsageDenied, GEMINI_USAGE_DENIED_CODE } from './api-gemini.js';
-import { platformField } from './platform.js';
+import { platformField, installTypeField } from './platform.js';
 // The plan-policy RPC (`otAQ7b`) — the same call the vendored client reads the model picker from
 // (#2054), so its id is spelled once.
 import { GEMINI_PICKER_RPC_ID } from '../vendor-ai/models.js';
@@ -462,6 +462,7 @@ async function sendGeminiSnapshot(org, geminiEmail, plan, { identityEmail = null
     // and never lets it overwrite what it derived from the request's own headers.
     // Spread, not assigned: an unreadable platform must be ABSENT, never `null`.
     ...(await platformField()),
+    ...(await installTypeField()), // #3593 — how Chrome installed this extension (company policy = 'admin')
     // Force = "store, don't dedup": the server's usage-only dedup keys on h5/d7/r7, so a plan
     // change with flat usage would otherwise be dropped. Set only on force/plan-change sends.
     ...(force ? { force: true } : {}),

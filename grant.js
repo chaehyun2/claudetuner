@@ -6,7 +6,7 @@
 // chrome.permissions.request needs. On success it hands focus back to the tab that asked and
 // closes itself, so the user lands where they were with the row already flipped to granted.
 import { GRANTABLE, parseGrantProviders } from './bg/grantable.js';
-import { PERM_NUDGE_SOURCES, permNudgeGaProvider } from './bg/perm-nudge.js';
+import { PERM_NUDGE_SOURCES, permNudgeGaProvider, createGrantOutcomeReporter } from './bg/perm-nudge.js';
 import { sendGAEvent } from './bg/analytics.js';
 
 const GO_BACK_DELAY_MS = 900;
@@ -17,9 +17,9 @@ const fromTabId = Number(params.get('from'));
 // Which surface sent us here, for its GA funnel (#3570). Only known surfaces report — the URL is
 // typeable. The welcome page counts its own outcome (welcome_grant_done), so it passes no `src`.
 const src = PERM_NUDGE_SOURCES.includes(params.get('src')) ? params.get('src') : null;
-function reportOutcome(action) {
+const reportOutcome = createGrantOutcomeReporter((action) => {
   if (src) sendGAEvent('perm_banner_action', { action, provider: permNudgeGaProvider(providers), surface: src }).catch(() => {});
-}
+});
 
 const $ = (id) => document.getElementById(id);
 
@@ -64,17 +64,19 @@ async function init() {
   $('grant-desc').textContent = t('grant_desc', label);
   btn.textContent = t('grant_btn');
 
-  if (await chrome.permissions.contains({ origins })) { showGranted(label); return; }
+  if (await chrome.permissions.contains({ origins })) { reportOutcome('already_granted'); showGranted(label); return; }
 
   btn.onclick = async () => {
     btn.disabled = true;
     let granted = false;
+    let threw = false;
     try {
       granted = await chrome.permissions.request({ origins });
     } catch (e) {
+      threw = true;
       console.warn('[Claude Tuner] Permission request failed:', e && e.message);
     }
-    reportOutcome(granted ? 'grant' : 'grant_denied');
+    reportOutcome(granted ? 'grant' : threw ? 'grant_error' : 'grant_denied');
     if (!granted) {
       btn.disabled = false;
       setStatus(t('grant_denied'), false);

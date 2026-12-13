@@ -1,6 +1,7 @@
 // === ES Module Imports ===
 import { accountDeletedLifted } from './bg/block-state.js';
-import { sendGAEvent, pinnedState, authState, providerPermState, installTypeState, sidebarFoldTransitions } from './bg/analytics.js';
+import { sendGAEvent, pinnedState, authState, providerPermState, sidebarFoldTransitions } from './bg/analytics.js';
+import { installTypeState } from './bg/platform.js';
 import {
   ALARM_NAME, ALARM_EXPIRE_PREFIX, RESET_ALARM_KEYS, ALARM_BOOST, ALARM_WEEKLY_REPORT, ALARM_REC,
   VISIBILITY_THROTTLE_MS, POPUP_COLLECT_THROTTLE_MS,

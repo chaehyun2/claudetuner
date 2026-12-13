@@ -244,19 +244,32 @@
   let _adRound = 0;
   async function fetchAds() {
     if (!isCurrent()) return; // superseded instance — don't fetch or rotate
+    // Panel switched off = no round: the rotation timer keeps ticking, and a `pick` would spend the
+    // access card's one showing of the day, with its GA impression, on a card nobody sees (#3574/#3584).
+    if (_enabled !== true) return;
     const round = ++_adRound;
     // The ChatGPT/Gemini access card takes this round's slot when the SW says so (#3570) — asked
-    // BEFORE the Premium gate: it is our own notice, not an ad, so ad-free users see it too.
-    const nudge = await askPermNudge('pick');
+    // BEFORE the Premium gate: it is our own notice, not an ad, so ad-free users see it too. Not
+    // asked before the panel has mounted (the first round runs ahead of the mount): that round
+    // still fetches its ads, which the mount draws (syncBanners).
+    const mounted = !!document.getElementById('ct-sb-ad');
+    const nudge = mounted ? await askPermNudge('pick') : null;
     if (!isCurrent()) return;
+    // A card already decided (e.g. answered while the panel was off) waits for the mount, which
+    // re-asks and draws it (syncBanners → resyncPermNudge) — a pre-mount round must not drop it (R2-B1).
+    if (!mounted && _nudge) return;
     // A "show" is drawn even from an overtaken round: the SW has already counted it as today's one
     // showing, so dropping it would spend the day with no card. It then owns the slot over any
     // later round still in flight.
     if (nudge && nudge.show && Array.isArray(nudge.providers) && nudge.providers.length) {
+      const overtaken = round !== _adRound;
       _adRound++;
       _nudge = nudge.providers;
       _ads = []; // this round has no ads; never re-draw the last round's (Codex R1-B1)
       renderInlineAd();
+      // An overtaken round's answer may predate an answer given since (popup "I don't use it"
+      // while it was in flight) — re-ask once right away instead of waiting for the next refresh (#3585).
+      if (overtaken) resyncPermNudge();
       return;
     }
     if (round !== _adRound) return; // a later round owns the slot now
@@ -320,23 +333,38 @@
   // A re-render (usage refresh, re-mount) re-asks before drawing the card again: it may have been
   // answered elsewhere since (popup "I don't use it", × in another tab, access granted — R1-B3).
   // Only a definite "no" removes it; no answer keeps the card as it was (R2-B3).
+  // A re-render while an ask is in flight is not dropped: its answer may predate whatever made the
+  // re-render (an answer given elsewhere), so one more ask follows (#3578).
   let _nudgeChecking = false;
+  let _nudgeRecheck = false;
   function resyncPermNudge() {
-    if (!_nudge || _nudgeChecking) return;
+    if (!_nudge) return;
+    if (_nudgeChecking) { _nudgeRecheck = true; return; }
     _nudgeChecking = true;
+    _nudgeRecheck = false;
     const asked = _nudge;
     askPermNudge('still', asked).then((resp) => {
       _nudgeChecking = false;
-      if (!isCurrent() || _nudge !== asked) return;
-      if (resp && resp.ok === true && !resp.show) { _nudge = null; renderInlineAd(); return; }
+      if (!isCurrent()) return;
+      // The card was replaced while this was in flight: a re-ask queued meanwhile is for the NEW
+      // card (e.g. its re-mount) — run it rather than drop it with this stale answer (R3-B1).
+      if (_nudge !== asked) { if (_nudgeRecheck) resyncPermNudge(); return; }
+      // A definite "no" is applied even with a re-ask pending: a later failed ask must not undo it (R2-B3).
+      // The card held the slot in place of ads (_ads = []): refill it now rather than leave it empty
+      // until the next rotation — e.g. the panel re-enabled with the card already answered (deploy-1.59.3 R1-B2).
+      if (resp && resp.ok === true && !resp.show) { _nudge = null; renderInlineAd(); if (!_ads || !_ads.length) fetchAds(); return; }
       // A click on the drawn card is being answered: leave that card and _nudge alone, or the
       // answer would remove a card that was already swapped out and the new one would stay.
       const drawn = document.querySelector('#ct-sb-ad .ct-sb-nudge');
-      if (drawn && drawn.dataset.busy) return;
+      if (drawn && drawn.dataset.busy) { if (_nudgeRecheck) resyncPermNudge(); return; }
       const fresh = resp && resp.ok === true && Array.isArray(resp.providers) && resp.providers.length ? resp.providers : null;
+      // A narrower definite answer (one service granted meanwhile) is applied BEFORE a queued re-ask:
+      // that re-ask may fail, and must not leave the already-granted service on the card (deploy-1.59.3 R1-B3).
+      const changed = !!fresh && fresh.join() !== asked.join();
+      if (changed) { _nudge = fresh; renderPermNudge(document.getElementById('ct-sb-ad')); }
+      if (_nudgeRecheck) { resyncPermNudge(); return; }
       // Same card as drawn (or no answer): keep the drawn element, so a focused button keeps focus.
-      if (drawn && (!fresh || fresh.join() === asked.join())) return;
-      if (fresh) _nudge = fresh;
+      if (changed || drawn) return;
       renderPermNudge(document.getElementById('ct-sb-ad'));
     });
   }
@@ -1046,8 +1074,11 @@
     if (area !== 'sync') return;
     if (changes.sidebarUsageEnabled) {
       _enabled = changes.sidebarUsageEnabled.newValue !== false;
-      if (!_enabled) unmount();
-      else requestUsageData();
+      // Off: drop the last round's ads too — on re-enable only a fresh round (Premium gate
+      // included) may fill the slot, never ads picked before the switch (R2-B2) — a round still in
+      // flight is retired too, or its late answer would refill _ads behind the switch.
+      if (!_enabled) { _adRound++; _ads = []; unmount(); }
+      else { requestUsageData(); fetchAds(); } // rounds stop while off (#3574) — start one on re-enable
     }
     if (changes.lang) {
       const v = changes.lang.newValue;

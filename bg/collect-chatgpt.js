@@ -1,6 +1,6 @@
 import { fetchChatGPTApi, fetchChatGPTApiWithToken, fetchChatGPTWithKeptToken, isChatGPTLoggedIn } from './api-chatgpt.js';
 import { keepChatGPTToken, keptChatGPTToken, forgetChatGPTToken } from './chatgpt-token-cache.js';
-import { platformField } from './platform.js';
+import { platformField, installTypeField } from './platform.js';
 // Pure response parsing lives in its own chrome-free module so the contract runner can import it
 // (#1315). Names are unchanged on purpose: the call sites below are what several guards match on.
 import {
@@ -680,6 +680,7 @@ async function sendChatGPTSnapshot(org, chatgptEmail, plan, { forceExtraOrg = fa
     // and never lets it overwrite what it derived from the request's own headers.
     // Spread, not assigned: an unreadable platform must be ABSENT, never `null`.
     ...(await platformField()),
+    ...(await installTypeField()), // #3593 — how Chrome installed this extension (company policy = 'admin')
     // Reset-pass summary (#2092 P0b) — the disclosed fields only, never the org object's summary
     // itself. Extra workspaces carry none (absent → `{}`).
     ...resetPassField(org.resetPasses),

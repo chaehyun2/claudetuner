@@ -1,7 +1,7 @@
 import { sendGAEvent } from './analytics.js';
 import { setUninstallUrl } from './uninstall-url.js';
 import { trackPendingSend } from './collect-lock.js';
-import { platformField } from './platform.js';
+import { platformField, installTypeField } from './platform.js';
 import {
   ALARM_NAME, DEFAULT_INTERVAL_MINUTES, FREE_PLAN_INTERVAL_MINUTES,
   HEARTBEAT_TIMEOUT_MS, NON_PERSONAL_PLANS,
@@ -969,6 +969,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // and never lets it overwrite what it derived from the request's own headers.
       // Spread, not assigned: an unreadable platform must be ABSENT, never `null`.
       ...(await platformField()),
+      ...(await installTypeField()), // #3593 — how Chrome installed this extension (company policy = 'admin')
     };
 
     // Include ref_source (removed after first send)
@@ -1793,6 +1794,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             // and never lets it overwrite what it derived from the request's own headers.
             // Spread, not assigned: an unreadable platform must be ABSENT, never `null`.
             ...(await platformField()),
+            ...(await installTypeField()), // #3593 — how Chrome installed this extension (company policy = 'admin')
           };
 
           // Usage API success — populate orgUsageMap/successOrgs immediately (regardless of server POST result)

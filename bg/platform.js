@@ -217,3 +217,38 @@ export async function platformField() {
   const p = await getPlatformEnv();
   return p ? { platform: p } : {};
 }
+
+/**
+ * How Chrome installed this extension — chrome.management.getSelf().installType, which needs no
+ * permission: 'admin' (enterprise policy force-install, e.g. the Google Admin console or
+ * ExtensionSettings — the /team-install/ guide) | 'normal' (Web Store) | 'development' (unpacked)
+ * | 'sideload' | 'other', or 'unknown' when the probe fails.
+ *
+ * WHY. Whether a Workspace admin actually applied the force-install policy happens on Google's
+ * side, so the site's GA can only see who read the guide. The installs themselves can tell: a
+ * policy install reports 'admin'. In GA it is counts only — no org, email or install id rides with it.
+ * The snapshot payload carries it too (installTypeField below) so the team members screen can show
+ * who the policy reached (#3593).
+ */
+export async function installTypeState() {
+  // Same deadline as getPlatformEnv: it is awaited on the collection path, and a getSelf() that
+  // never settles must read as 'unknown', not hold the snapshot (deploy-1.59.3 R1-B1).
+  const read = (async () => {
+    const self = await chrome.management.getSelf();
+    return typeof self?.installType === 'string' ? self.installType : 'unknown';
+  })();
+  return withDeadline(read, READ_DEADLINE_MS, 'unknown');
+}
+
+/** The values the server accepts (worker/src/utils/client-env.ts INSTALL_TYPES). */
+const REPORTED_INSTALL_TYPES = new Set(['admin', 'normal', 'development', 'sideload', 'other']);
+
+/**
+ * Snapshot-payload field for {@link installTypeState}. Spread, not assigned: an unreadable value
+ * ('unknown') must be ABSENT, so the server keeps what it already recorded (COALESCE) instead of
+ * receiving a value it would discard anyway.
+ */
+export async function installTypeField() {
+  const t = await installTypeState();
+  return REPORTED_INSTALL_TYPES.has(t) ? { install_type: t } : {};
+}
