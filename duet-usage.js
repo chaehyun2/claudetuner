@@ -25,7 +25,7 @@
   if (!CORE || typeof CORE.duetCreditView !== 'function') return;
 
   const CARD_ID = 'ct-duet-card';
-  const CHIP_ID = 'ct-duet-chip';
+  const CHIP_CLASS = 'ct-du-chip';
   const TIP_ID = 'ct-duet-tip';
   const PREFIX = 'ct-du';
   const FOLD_SITE = 'duet';
@@ -38,7 +38,8 @@
   // 「Claude Duet 서비스는 AI이며…」 line, holding ai-line) collapses to 0 rows in some states, so the
   // chip gets its own row between the input card and the chin instead of living inside the chin.
   const COMPOSER_SEL = '[data-part="composer-line-and-card"]';
-  const CHIP_ROW_ID = 'ct-duet-chiprow';
+  // One chip per composer: a channel and an open session pane each have their own input box.
+  const CHIP_ROW_CLASS = 'ct-du-chiprow';
   const PROMO_SOON_MS = 7 * 24 * 60 * 60 * 1000; // the promotion end shows only in its last week
   const STORE_KEY = 'ct_duet_credit';
   const RERENDER_MS = 30 * 1000;           // reset times passing, "N분 전" ageing
@@ -356,59 +357,75 @@
     return { body, brand: t('tip_brand', { ago: ago(v.observedAt) }) };
   }
 
-  // The composer column (input card + chin): the textarea's ancestor two levels under the wrapper.
-  function composerColumn() {
-    const wrap = document.querySelector(COMPOSER_SEL);
-    let e = wrap && wrap.querySelector('textarea, [contenteditable="true"]');
-    while (e && e.parentElement && e.parentElement.parentElement !== wrap) e = e.parentElement;
-    return e && e.parentElement && e.parentElement.parentElement === wrap ? e : null;
+  // The composer columns (input card + chin): each textarea's ancestor two levels under its
+  // wrapper. A session opened from a channel adds a second composer next to the channel's.
+  function composerColumns() {
+    const cols = [];
+    for (const wrap of document.querySelectorAll(COMPOSER_SEL)) {
+      let e = wrap.querySelector('textarea, [contenteditable="true"]');
+      while (e && e.parentElement && e.parentElement.parentElement !== wrap) e = e.parentElement;
+      if (e && e.parentElement && e.parentElement.parentElement === wrap && !cols.includes(e)) cols.push(e);
+    }
+    return cols;
+  }
+  // A row is in place when it sits right under its column's input card and holds a chip.
+  function chipRowOk(row, cols) {
+    return cols.includes(row.parentElement) && row.previousElementSibling === row.parentElement.firstElementChild
+      && !!row.querySelector(`:scope > .${CHIP_CLASS}`);
+  }
+  function chipsInPlace(cols) {
+    const rows = [...document.querySelectorAll(`.${CHIP_ROW_CLASS}`)];
+    return rows.length === cols.length && rows.every((r) => chipRowOk(r, cols));
   }
   function removeChip() {
-    document.getElementById(CHIP_ROW_ID)?.remove();
-    document.getElementById(CHIP_ID)?.remove();
+    document.querySelectorAll(`.${CHIP_ROW_CLASS}, .${CHIP_CLASS}`).forEach((n) => n.remove());
     hideTip();
   }
 
   function renderChip(v) {
-    const col = composerColumn();
-    let row = document.getElementById(CHIP_ROW_ID);
-    let chip = document.getElementById(CHIP_ID);
-    if (!v || !_inputOn || !onDuetPage() || !col) { removeChip(); return; }
-    // Right under the input card (the column's first child), above the chin.
-    const inputBox = col.firstElementChild;
-    if (!row || row.parentElement !== col || row.previousElementSibling !== inputBox) {
-      if (row) row.remove();
-      row = document.createElement('div');
-      row.id = CHIP_ROW_ID;
-      inputBox.after(row);
-    }
-    if (!chip || chip.parentElement !== row) {
-      if (chip) chip.remove();
-      // A wrapper, not one button: the logo is its own link (dashboard), and a link inside a
-      // button is invalid markup that screen readers announce as one control.
-      chip = document.createElement('span');
-      chip.id = CHIP_ID;
-      chip.innerHTML = `<span class="${PREFIX}-brand">${logoHtml('duet_input')}<span>Tuner</span></span>`
-        + `<button type="button" class="${PREFIX}-chip-main"></button>`;
+    const cols = composerColumns();
+    if (!v || !_inputOn || !onDuetPage() || !cols.length) { removeChip(); return; }
+    // Drop rows whose composer went away or that drifted out of place.
+    for (const r of document.querySelectorAll(`.${CHIP_ROW_CLASS}`)) if (!chipRowOk(r, cols)) r.remove();
+    for (const col of cols) {
+      // Right under the input card (the column's first child), above the chin.
+      const inputBox = col.firstElementChild;
+      let row = inputBox.nextElementSibling;
+      if (!row || !row.classList.contains(CHIP_ROW_CLASS)) {
+        row = document.createElement('div');
+        row.className = CHIP_ROW_CLASS;
+        inputBox.after(row);
+      }
+      let chip = row.querySelector(`:scope > .${CHIP_CLASS}`);
+      if (!chip) {
+        // A wrapper, not one button: the logo is its own link (dashboard), and a link inside a
+        // button is invalid markup that screen readers announce as one control.
+        chip = document.createElement('span');
+        chip.innerHTML = `<span class="${PREFIX}-brand">${logoHtml('duet_input')}<span>Tuner</span></span>`
+          + `<button type="button" class="${PREFIX}-chip-main"></button>`;
+        const main = chip.querySelector(`.${PREFIX}-chip-main`);
+        main.addEventListener('click', () => window.open(SETTINGS_USAGE_URL, '_blank', 'noopener'));
+        main.addEventListener('mouseenter', () => showTip(chip));
+        main.addEventListener('focus', () => showTip(chip));
+        main.addEventListener('mouseleave', hideTip);
+        main.addEventListener('blur', hideTip);
+        row.appendChild(chip);
+      }
+      chip.className = `${CHIP_CLASS} ${PREFIX}-chip-${chipTone(v)}` + (isDark() ? ` ${PREFIX}-dark` : '');
       const main = chip.querySelector(`.${PREFIX}-chip-main`);
-      main.addEventListener('click', () => window.open(SETTINGS_USAGE_URL, '_blank', 'noopener'));
-      main.addEventListener('mouseenter', () => showTip(chip));
-      main.addEventListener('focus', () => showTip(chip));
-      main.addEventListener('mouseleave', hideTip);
-      main.addEventListener('blur', hideTip);
-      row.appendChild(chip);
+      const html = chipHtml(v);
+      if (main.innerHTML !== html) main.innerHTML = html;
+      chip._ctTip = tipText(v);
+      main.setAttribute('aria-label', `${t('brand')}: ${t('mode_' + v.mode)}. ${chip._ctTip.body}`);
     }
-    chip.className = `${PREFIX}-chip ${PREFIX}-chip-${chipTone(v)}` + (isDark() ? ` ${PREFIX}-dark` : '');
-    const main = chip.querySelector(`.${PREFIX}-chip-main`);
-    const html = chipHtml(v);
-    if (main.innerHTML !== html) main.innerHTML = html;
-    chip._ctTip = tipText(v);
-    main.setAttribute('aria-label', `${t('brand')}: ${t('mode_' + v.mode)}. ${chip._ctTip.body}`);
   }
 
+  // The chip the open tooltip points at: a session pane closing takes its chip with it.
+  let _tipChip = null;
   function showTip(chip) {
     const tip0 = chip && chip._ctTip;
     if (!tip0) return;
+    _tipChip = chip;
     let tip = document.getElementById(TIP_ID);
     if (!tip) {
       tip = document.createElement('div');
@@ -426,6 +443,7 @@
     tip.style.top = `${Math.max(8, Math.round(r.top - tip.offsetHeight - 8))}px`;
   }
   function hideTip() {
+    _tipChip = null;
     const tip = document.getElementById(TIP_ID);
     if (tip) tip.classList.remove(`${PREFIX}-tip-on`);
   }
@@ -465,11 +483,10 @@
       const arrived = location.pathname !== _renderedPath;
       const needCard = _hasView && _sidebarOn && !document.getElementById(CARD_ID) && document.querySelector(RAIL_FOOT_SEL);
       // Missing, or no longer right under the input card (the composer re-rendered around it).
-      const chipRow = document.getElementById(CHIP_ROW_ID);
-      const col = composerColumn();
-      const needChip = _hasView && _inputOn && ((col && (!chipRow || !document.getElementById(CHIP_ID)
-        || chipRow.parentElement !== col || chipRow.previousElementSibling !== col.firstElementChild)) || (!col && chipRow));
-      const offPage = !onDuetPage() && (document.getElementById(CARD_ID) || document.getElementById(CHIP_ROW_ID));
+      // One per composer (channel + open session pane); a row left without its composer goes too.
+      const needChip = _hasView && _inputOn && !chipsInPlace(composerColumns());
+      if (_tipChip && !_tipChip.isConnected) hideTip();
+      const offPage = !onDuetPage() && (document.getElementById(CARD_ID) || document.querySelector(`.${CHIP_ROW_CLASS}`));
       if (arrived || needCard || needChip || offPage) render();
     });
   }
