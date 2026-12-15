@@ -8,7 +8,7 @@
 // rather than re-implementing them. The detail renderer itself is left untouched — the
 // overview only hides the detail sections via a body class, so removing that class
 // restores each section to whatever its own logic last set (zero regression risk).
-import { chatgptUsageUnread, escHtml, gaugeColor, _isDark, refreshDashboardLinks, planDisplayName, windowLabel } from './util.js';
+import { chatgptUsageUnread, escHtml, gaugeColor, _isDark, refreshDashboardLinks, planDisplayName, windowLabel, windowUnitLabel, formatResetAbsolute, formatCountdown } from './util.js';
 import { state, OVERVIEW_CLASS, isDetailHidden } from './state.js';
 import { popupForecastCache } from './prediction-core.js';
 import { planOrderRank } from './plan-order.js';
@@ -17,14 +17,17 @@ import {
   isAtRiskOfCap, isNearLimit, isRisingNotice, isStableLook, viewerTzOffsetMin, capEtaHours,
 } from './prediction.js';
 import { buildWaitFactsHtml, buildResetFactsHtml, buildCappedFactsHtml } from './gauge-facts.js';
-import { selectOrg } from './org-selector.js';
+import { selectOrg, _providerOrgLabel } from './org-selector.js';
+import { PROVIDER_LABELS } from '../bg/constants.js';
+import { elapsedMarkerParts } from './gauge-elapsed.js';
+import { WINDOW_SECONDS } from './usage-tiers.js';
+import { overviewVerdict } from './overview-summary.js';
 import { blockedSlotsOf, clearNowCall, holdsAny, liveResetPasses, pastWeeklyBlocks, resetPassSiteUrl } from '../bg/reset-pass-model.js';
 import { SITE_ORIGINS } from '../vendor-ai/sites.js';
 
 // Drag-reorder state (module-level so the cross-device onChanged handler can tell a
 // drag is in progress and skip a re-render that would yank the card mid-gesture).
 let _dragSrc = null;   // the card element currently being dragged
-let _dropped = false;  // a successful drop landed inside the container this gesture
 
 export function isDragging() {
   return _dragSrc !== null;
@@ -173,26 +176,40 @@ function _gaugeRow(label, key, current, pred, resetAt, capHitMs, spanSeconds) {
     const icon = isAlertTier(approx) ? '⚠️' : '📈';
     nearLimitLine = `<div class="gauge-sub" style="color:${tierColor(approx)}">${icon} ${escHtml(t('predict_at_reset', Math.round(Math.min(approx, 100))))}</div>`;
   }
+  // ▲ = how much of the window's time has passed (ui/gauge-elapsed.js), against the bar's usage.
+  const elapsed = elapsedMarkerParts(key, resetAt, spanSeconds, escHtml);
   return '<div class="gauge-row">'
     + '<div class="gauge-header">'
     + `<span class="gauge-label">${escHtml(label)}</span>`
     + `<span class="gauge-value" style="color:${valColor}">${cur}%</span>`
     + _predictBadge(cur, pred, approx)
     + '</div>'
-    + '<div class="gauge-bar">'
+    + `<div class="gauge-bar${elapsed.barClass}"${elapsed.barTitle}>`
     + `<div class="gauge-fill" style="width:${Math.min(cur, 100)}%;background:${valColor}"></div>`
     + predFill
+    + elapsed.markerHtml
     + '</div>'
     + facts
     + nearLimitLine
     + '</div>';
 }
 
+// The spend cap a usage-based Enterprise card shows: the collected spendLimit, or the one extraUsage
+// carries when that is all a cycle kept (sync paused, an adaptive skip — deploy-1.59.5 R1-B2/R2-B2).
+// The card and the summary line both read it, so they cannot disagree. null = no cap known.
+function _spendCap(org) {
+  if (org.spendLimit > 0) return { used: org.spendUsed || 0, limit: org.spendLimit };
+  const xu = org.extraUsage;
+  if (xu && xu.monthly_limit > 0) return { used: xu.used_credits || 0, limit: xu.monthly_limit };
+  return null;
+}
+
 // Usage-based Enterprise: a single spend-cap gauge row (no 5h/7d).
 function _spendRow(org) {
-  const used = Math.round((org.spendUsed || 0) / 100);
-  const limit = Math.round(org.spendLimit / 100);
-  const pct = Math.round((org.spendUsed || 0) / org.spendLimit * 100);
+  const cap = _spendCap(org);
+  const used = Math.round(cap.used / 100);
+  const limit = Math.round(cap.limit / 100);
+  const pct = Math.round(cap.used / cap.limit * 100);
   const color = gaugeColor(pct);
   return '<div class="gauge-row">'
     + '<div class="gauge-header"><span class="gauge-label">Enterprise</span>'
@@ -300,45 +317,65 @@ function _resetPassIcon(org, sameProviderCount, hist) {
     + `${now ? RP_RESET_SVG : ''}<span class="ov-rp-l">${escHtml(t('rp_ov_badge'))}</span><span class="ov-rp-n">${rp.available}</span></button>`;
 }
 
-// `hist` is this org's pre-bucketed history slice (see _historyByOrg). `sameProviderCount` is how
-// many cards this service has (the reset-pass tooltip's account-switch note needs it).
-function _renderCard(org, hist, sameProviderCount = 1) {
+// What a card shows, decided ONCE per render and shared by the card and the summary line above the
+// cards (ui/overview-summary.js) — so the line can never read a different forecast than the card.
+// `windows` carry the same calcPredictedAtReset results the gauges draw.
+function _cardModel(org, hist) {
   const provider = org.provider || 'claude';
   const isEnterprise = /Enterprise/i.test(org.plan);
   // No-limit plan (Gemini Workspace seats, unmetered ChatGPT Enterprise pilot) — see selectOrg.
   const isNoLimitPlan = (provider === 'gemini' || provider === 'chatgpt') && !!org.noLimits;
   const isUsageUnread = chatgptUsageUnread(org);
   const isUsageBased = isEnterprise && org.h5 == null && org.d7 == null && !isNoLimitPlan && !isUsageUnread;
+  // Usage-based Enterprise: spend cap instead of 5h/7d. Branch on isUsageBased FIRST — without a
+  // spendLimit there are no 5h/7d values either, so falling through to the h5/d7 branch would
+  // render a card with no rows at all.
+  if (isUsageBased) return { mode: _spendCap(org) ? 'spend' : 'unlimited', windows: [] };
+  // Listed, not read (deploy-1.56.2 R1-B2): say so instead of a card with no rows.
+  if (isUsageUnread) return { mode: 'unread', windows: [] };
+  // Gemini plan with no 5h/7d limits: single "no usage limits" row.
+  if (isNoLimitPlan) return { mode: 'nolimit', windows: [] };
+  // Per-org memo scope (#1268): the overview renders every org in one pass, so the key must name
+  // the org. The `ov:` prefix keeps these entries apart from the detail view's (scoped by the bare
+  // selectedOrgId) — the two feed different history slices into a lossy fingerprint.
+  const memo = { cache: popupForecastCache, scope: `ov:${org.uuid}` };
+  const p5 = calcPredictedAtReset(hist, 'h5', org.h5 ?? null, org.resetsAt5h, memo);
+  const p7 = calcPredictedAtReset(hist, 'd7', org.d7 ?? null, org.resetsAt7d,
+    { ...memo, windowSeconds: org.w7s, tzOffsetMin: viewerTzOffsetMin(), provider });
+  return {
+    mode: 'gauges',
+    windows: [
+      { key: 'h5', label: windowLabel(org.w5s, 'usage_5h'), unit: windowUnitLabel(org.w5s || WINDOW_SECONDS.h5),
+        cur: org.h5, pred: p5, resetAt: org.resetsAt5h, span: org.w5s },
+      { key: 'd7', label: windowLabel(org.w7s, 'usage_7d'), unit: windowUnitLabel(org.w7s || WINDOW_SECONDS.d7),
+        cur: org.d7, pred: p7, resetAt: org.resetsAt7d, span: org.w7s },
+    ],
+  };
+}
+
+// `hist` is this org's pre-bucketed history slice (see _historyByOrg). `sameProviderCount` is how
+// many cards this service has (the reset-pass tooltip's account-switch note needs it).
+function _renderCard(org, hist, model, sameProviderCount = 1) {
+  const provider = org.provider || 'claude';
   // The brand logo identifies the provider, so the plan name no longer needs a
   // "GPT "/"Gemini " text prefix.
   const beta = (provider === 'chatgpt' || provider === 'gemini') ? '<span class="org-chip-beta">Beta</span>' : '';
   const pin = org.isPrimary ? '<span class="ov-pin" title="primary">📌</span>' : '';
 
   let rows = '';
-  if (isUsageBased) {
-    // Usage-based Enterprise: spend cap instead of 5h/7d. Branch on isUsageBased
-    // FIRST — without a spendLimit there are no 5h/7d values either, so falling
-    // through to the h5/d7 branch would render a card with no rows at all.
-    rows = org.spendLimit > 0
-      ? _spendRow(org)
-      // No spend cap configured: Enterprise unlimited fallback (mirrors selectOrg).
-      : `<div class="gauge-row"><span class="ov-unlimited">${escHtml(t('enterprise_unlimited'))}</span></div>`;
-  } else if (isUsageUnread) {
-    // Listed, not read (deploy-1.56.2 R1-B2): say so instead of a card with no rows.
+  if (model.mode === 'spend') {
+    rows = _spendRow(org);
+  } else if (model.mode === 'unlimited') {
+    // No spend cap configured: Enterprise unlimited fallback (mirrors selectOrg).
+    rows = `<div class="gauge-row"><span class="ov-unlimited">${escHtml(t('enterprise_unlimited'))}</span></div>`;
+  } else if (model.mode === 'unread') {
     rows = `<div class="gauge-row"><span class="ov-unlimited">${escHtml(t('org_usage_unread'))}</span></div>`;
-  } else if (isNoLimitPlan) {
-    // Gemini plan with no 5h/7d limits: single "no usage limits" row.
+  } else if (model.mode === 'nolimit') {
     rows = `<div class="gauge-row"><span class="ov-unlimited">${escHtml(t('gemini_no_limit'))}</span></div>`;
   } else {
-    // Per-org memo scope (#1268): the overview renders every org in one pass, so the key must name
-    // the org. The `ov:` prefix keeps these entries apart from the detail view's (scoped by the bare
-    // selectedOrgId) — the two feed different history slices into a lossy fingerprint.
-    const memo = { cache: popupForecastCache, scope: `ov:${org.uuid}` };
-    const p5 = calcPredictedAtReset(hist, 'h5', org.h5 ?? null, org.resetsAt5h, memo);
-    rows += _gaugeRow(windowLabel(org.w5s, 'usage_5h'), 'h5', org.h5, p5, org.resetsAt5h, estimateCapHitTime(hist, 'h5'), org.w5s);
-    const p7 = calcPredictedAtReset(hist, 'd7', org.d7 ?? null, org.resetsAt7d,
-      { ...memo, windowSeconds: org.w7s, tzOffsetMin: viewerTzOffsetMin(), provider: org.provider || 'claude' });
-    rows += _gaugeRow(windowLabel(org.w7s, 'usage_7d'), 'd7', org.d7, p7, org.resetsAt7d, estimateCapHitTime(hist, 'd7'), org.w7s);
+    for (const w of model.windows) {
+      rows += _gaugeRow(w.label, w.key, w.cur, w.pred, w.resetAt, estimateCapHitTime(hist, w.key), w.span);
+    }
   }
 
   return `<div class="ov-card${org.isPrimary ? ' primary' : ''}" data-org-id="${escHtml(org.uuid)}">`
@@ -352,6 +389,90 @@ function _renderCard(org, hist, sameProviderCount = 1) {
     + '</div>'
     + `<div class="ov-gauges">${rows}</div>`
     + _scopedEscalationRow(org)
+    + '</div>';
+}
+
+// === Summary line (모아 보기 맨 위 한 줄) ===================================================
+// "Claude Max" for a service's only card (the same label the org chips use); "Claude Acme" when it
+// has several (the plan alone would not say which account).
+function _accountName(org, sameProviderCount) {
+  if (sameProviderCount >= 2 && org.name) return `${PROVIDER_LABELS[org.provider || 'claude'] || ''} ${org.name}`.trim();
+  return _providerOrgLabel(org);
+}
+
+// One account as overviewVerdict() reads it. `hitMs` is set exactly when the card draws the
+// at-risk wait block (the same isAtRiskOfCap gate and capEtaHours, on the same forecast), and
+// `nearPct` exactly when it draws the near-limit line.
+function _summaryAccount(org, model, sameProviderCount, nowMs) {
+  const who = _accountName(org, sameProviderCount);
+  const provider = org.provider || 'claude';
+  // A provider whose collection is failing to READ (signed out, no permission — the popup's error
+  // banner) keeps its last numbers on the card; they say nothing about now (deploy-1.59.5 R1-B4).
+  if (state.summaryUnreadProviders && state.summaryUnreadProviders.has(provider)) return { who, known: false, windows: [] };
+  if (model.mode === 'spend') {
+    // The card's own cap (_spendCap — extraUsage too, deploy-1.59.5 R1-B2). Unrounded: 99.6% is not
+    // "limit reached", even though the card prints 100% (R1-B3).
+    const cap = _spendCap(org);
+    const pct = cap.used / cap.limit * 100;
+    return { who, known: true, windows: [{ label: 'Enterprise', cur: pct, resetMs: null, hitMs: null }] };
+  }
+  if (model.mode !== 'gauges') return { who, known: model.mode !== 'unread', windows: [] };
+  const windows = [];
+  for (const w of model.windows) {
+    if (w.cur === null || w.cur === undefined) continue;
+    // Gemini rounds its percent for the card (99.6 → 100) while quota remains: the summary reads the
+    // unrounded one, so 「한도 도달」 means reached (deploy-1.59.5 R1-B3).
+    const raw = provider === 'gemini' ? org[w.key === 'h5' ? 'pct5hRaw' : 'pct7dRaw'] : null;
+    const cur = Number.isFinite(raw) && Math.round(raw * 100) === w.cur ? raw * 100 : w.cur;
+    const resetMs = w.resetAt ? Date.parse(w.resetAt) : null;
+    let hitMs = null;
+    let nearPct = null;
+    if (w.cur < 100 && w.pred && isAtRiskOfCap(w.pred.predicted, w.pred.rate, w.cur)) {
+      // The card's wait block exists only when the hit lands before the reset ON THE FORECAST'S
+      // OWN CLOCK (buildWaitFactsHtml: hoursToReset - hoursTo100 > 0). Decide with the same two
+      // numbers, not against a resetMs re-read at another instant (R1-B2).
+      const hoursTo100 = capEtaHours(w.pred, w.cur);
+      if (hoursTo100 < w.pred.hoursToReset) hitMs = nowMs + hoursTo100 * 3600000;
+    } else if (w.cur < 100 && w.pred && isNearLimit(w.pred.predicted, w.pred.rate, w.cur)) {
+      // The same gate as the card's "⚠️ near limit at reset" line (_gaugeRow).
+      nearPct = Math.floor(w.pred.predicted);
+    }
+    windows.push({ label: w.unit, cur, resetMs: Number.isFinite(resetMs) ? resetMs : null, hitMs, nearPct });
+  }
+  // No window reported a value (e.g. a Claude Free account with no usage read): its state is
+  // unknown, not "usable" (R1-B1).
+  return { who, known: windows.length > 0, windows };
+}
+
+function _summaryHtml(v, nowMs) {
+  if (!v) return '';
+  const abs = (ms) => formatResetAbsolute(ms);
+  const inDur = (ms) => formatCountdown(ms);
+  let tone = '';
+  let main;
+  let sub = '';
+  if (v.kind === 'blocked') {
+    tone = ' ov-sum-blocked';
+    main = v.untilMs != null
+      ? t('ov_sum_blocked', v.who, v.label, abs(v.untilMs))
+      : t('ov_sum_blocked_nountil', v.who, v.label);
+    if (v.othersFree) sub = t('ov_sum_others_free');
+    else if (v.untilMs != null) sub = t('ov_sum_wait', inDur(v.untilMs));
+  } else if (v.kind === 'risk') {
+    tone = ' ov-sum-risk';
+    main = t('ov_sum_risk', v.who, v.label, abs(v.hitMs));
+    if (v.resetMs != null) sub = t('ov_sum_reset', abs(v.resetMs), inDur(v.resetMs));
+  } else if (v.kind === 'tight') {
+    tone = ' ov-sum-risk';
+    main = t('ov_sum_tight', v.who, v.label, v.pct);
+    if (v.resetMs != null) sub = t('ov_sum_reset', abs(v.resetMs), inDur(v.resetMs));
+  } else {
+    main = t('ov_sum_ok');
+    if (v.next) sub = t('ov_sum_next', `${v.next.who} ${v.next.label}`, abs(v.next.resetMs), inDur(v.next.resetMs));
+  }
+  return `<div class="ov-sum${tone}" role="status">`
+    + `<div class="ov-sum-main">${escHtml(main)}</div>`
+    + (sub ? `<div class="ov-sum-sub">${escHtml(sub)}</div>` : '')
     + '</div>';
 }
 
@@ -470,7 +591,6 @@ function _bindDelegation(sec) {
     const card = grip.closest('.ov-card');
     if (!card) return;
     _dragSrc = card;
-    _dropped = false;
     card.classList.add('ov-dragging');
     e.dataTransfer.effectAllowed = 'move';
     try { e.dataTransfer.setData('text/plain', card.dataset.orgId); } catch (_) { /* some browsers require a payload */ }
@@ -479,13 +599,14 @@ function _bindDelegation(sec) {
   sec.ondragend = () => {
     if (!_dragSrc) return;
     _dragSrc.classList.remove('ov-dragging');
-    const dropped = _dropped;
     _dragSrc = null;
-    _dropped = false;
     // Order is committed in the drop handler. If the drag was cancelled (Esc) or
-    // released outside the container, no drop fired — revert the live dragover
-    // shuffle by re-rendering from the last saved order.
-    if (!dropped) renderOverview();
+    // released outside the container, no drop fired — re-rendering from the last saved order
+    // reverts the live dragover shuffle. After a real drop it is still needed: renderOverview()
+    // skips while a drag is in flight, so data collected during the drag would otherwise wait for
+    // the next storage event (a same-order drop writes nothing). Identical markup in the saved
+    // order is a no-op (_lastHtml / _domInSync).
+    renderOverview();
   };
 
   // Container-level dragover/drop reorder the dragged card live.
@@ -502,7 +623,6 @@ function _bindDelegation(sec) {
   sec.ondrop = e => {
     if (!_dragSrc) return;
     e.preventDefault();
-    _dropped = true;
     _persistOrder(sec);
   };
 }
@@ -526,6 +646,9 @@ function _domInSync(sec, orgs) {
 export function renderOverview() {
   const sec = document.getElementById('overview-section');
   if (!sec) return;
+  // Never rebuild under a drag: the dragged card would be replaced mid-gesture. dragend re-renders
+  // (or the drop's storage write does), so nothing is lost by skipping here (R1-B5).
+  if (_dragSrc) return;
   const orgs = _orderedOrgs(state.collectedOrgs || []);
   const byOrg = _historyByOrg(orgs);
   // One-time hint teaching that a card click drills into the detail view (so users
@@ -536,7 +659,15 @@ export function renderOverview() {
       + `<button class="ov-hint-x" id="ov-hint-x" aria-label="dismiss">✕</button></div>`;
   const perProvider = new Map();
   for (const o of orgs) perProvider.set(o.provider || 'claude', (perProvider.get(o.provider || 'claude') || 0) + 1);
-  const html = hint + orgs.map(o => _renderCard(o, byOrg.get(o.uuid) || [], perProvider.get(o.provider || 'claude'))).join('');
+  const nowMs = Date.now();
+  const cards = orgs.map((o) => {
+    const hist = byOrg.get(o.uuid) || [];
+    const count = perProvider.get(o.provider || 'claude');
+    const model = _cardModel(o, hist);
+    return { html: _renderCard(o, hist, model, count), acct: _summaryAccount(o, model, count, nowMs) };
+  });
+  const summary = _summaryHtml(overviewVerdict(cards.map((c) => c.acct), nowMs), nowMs);
+  const html = summary + hint + cards.map((c) => c.html).join('');
 
   // renderOverview() re-runs on every storage change (background collection, cross-device
   // order sync, ...). When the markup is unchanged, skip the innerHTML teardown entirely —

@@ -609,6 +609,15 @@ export function debateSlowFor(provider, first) {
 // own only after this many debater turns — before it, like 「깊게」, only on the user's word. Between the
 // measured runs (D1 compare_debates, 2026-09-29): 「빠르게」 ended at ~8.5 turns, 「깊게」's median user-ended run at ~23.
 export const DEBATE_BALANCED_MIN_TURNS = 12;
+// Before that minimum the balanced moderator may still end once the debaters AGREE (or the user wants to
+// wrap up) — a shared run (2026-12-15) had both sides agreeing at turn 9, the user asking 「when does this
+// end?」, and the moderator promising a summary it was then not allowed to write. Floor: a few turns, so
+// each side has answered the other at least once before agreement can end it.
+export const DEBATE_CONSENSUS_MIN_TURNS = 6;
+// How many moderator answers the user's 「마무리해 줘」 stays good for (2026-12-15): a moderator that answered
+// it with 「one more turn, then we wrap up」 must still be allowed to END on its next call — with a window
+// of one answer it was not, and it asked the user again instead of concluding.
+export const DEBATE_WRAP_REQUEST_ANSWERS = 2;
 // How often an AI moderator may stop the debate to ask the USER something (#1843) — one run's cap:
 // past it an ASK is read as no control (the rule picks the next speaker), so it cannot stall the run.
 export const DEBATE_MAX_ASKS = 2;

@@ -4,6 +4,7 @@
 import { state, _filteredHistory } from './state.js';
 import { _isDark, formatResetAbsolute, windowUnitLabel } from './util.js';
 import { renderGaugeWait, renderGaugeCapped } from './gauge-facts.js';
+import { syncElapsedMarker } from './gauge-elapsed.js';
 import {
   blockedSlots, resetPassHeadlineLink, appendResetPassHeadlineLink,
   noteResetPassForecast, renderResetPassAdvice,
@@ -137,6 +138,11 @@ function _renderProjectionLine(lineEl, predicted, rate, currentUtil) {
 export function renderGaugePrediction(id, history, key, currentUtil, resetsAt, spanSeconds) {
   // Every exit below without a projected wall leaves this null; the at-risk branch sets it.
   if (id === '7d') noteResetPassForecast(null, null);
+  // The ▲ elapsed-time marker is independent of the forecast (it needs only the window), so it is
+  // placed before any of the early exits below. Every detail path calls this function — with a
+  // null util when the window is gone — so this is also where a stale marker is removed.
+  const fillBar = document.getElementById(`gauge-${id}-fill`);
+  syncElapsedMarker(fillBar && fillBar.parentElement, key, currentUtil == null ? null : resetsAt, spanSeconds);
   const marker = document.getElementById(`gauge-${id}-predict`);
   const label = document.getElementById(`gauge-${id}-predict-label`);
   const inlineEl = document.getElementById(`gauge-${id}-predict-inline`);

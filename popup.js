@@ -17,6 +17,7 @@ import { isUpgradeBlocked } from './bg/upgrade-gate.js';
 import { createCapDropBanner, CAP_DROP_KEY, CAP_DROP_ACK_KEY } from './ui/capdrop-banner.js';
 import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY } from './bg/constants.js';
 import { planDisplayName, dashboardUrl, refreshDashboardLinks, _isDark, applyGaugeWindowLabels, dismissPrivacyRow } from './ui/util.js';
+import { relabelElapsedMarkers } from './ui/gauge-elapsed.js';
 import { loadFitnessMatrix, fmView, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
 import { loadCollapseState, initCollapsibles } from './ui/collapsible.js';
 import { renderPlanAutoCard, watchPlanAutoCards } from './ui/plan-auto-card.js';
@@ -111,6 +112,14 @@ let _lastPermMissing = null;
 // banner it no longer owns.
 let _provErrRenderSeq = 0;
 
+// The overview summary reads state.summaryUnreadProviders; repaint it only when the set changed.
+function setSummaryUnread(next) {
+  const prev = state.summaryUnreadProviders;
+  if (prev && prev.size === next.size && [...next].every((k) => prev.has(k))) return;
+  state.summaryUnreadProviders = next;
+  if (isOverviewActive() && !isDragging()) renderOverview();
+}
+
 async function checkProviderErrors(permMissing) {
   _lastPermMissing = permMissing || _lastPermMissing;
   const banner = document.getElementById('prov-err-banner');
@@ -132,7 +141,12 @@ async function checkProviderErrors(permMissing) {
   if (seq !== _provErrRenderSeq) return;
   const enabled = { chatgpt: providerWanted(sync, 'chatgpt', cgGranted), gemini: providerWanted(sync, 'gemini', gmGranted) };
   const lines = [];
+  const unread = new Set(); // providers whose last numbers say nothing about now (deploy-1.59.5 R1-B4)
+  const granted = { chatgpt: cgGranted, gemini: gmGranted };
   for (const key of ['chatgpt', 'gemini']) {
+    // Not collecting (no permission — probed just above, not the last banner's set — or turned off):
+    // its cards keep old numbers, so the summary must not read them as now (deploy-1.59.5 R2-B3/B4).
+    if (!granted[key] || !enabled[key]) unread.add(key);
     if (!enabled[key]) continue;                 // the user turned this provider off — not a fault
     if (permMissing && permMissing.has(key)) continue;   // the permission banner already owns this
     const st = providerCollectionState[key];
@@ -150,10 +164,15 @@ async function checkProviderErrors(permMissing) {
     // the single top answer matters: read failures outrank send failures, so taking only the top
     // one and skipping the provider when it was dismissed also muted a live `err_send_*` the user
     // never dismissed — a different problem with a different fix (Codex DEPLOY-BLOCKER).
-    const err = liveProviderErrors(st, undefined, syncPaused).find((e) => !providerErrorSnoozed(st, e.code));
+    const live = liveProviderErrors(st, undefined, syncPaused);
+    // A READ failure (signed out, auth) — not our server's send failure — means the card is stale,
+    // dismissed or not: the overview summary must not call it usable.
+    if (live.some((e) => !/^err_send_/.test(e.code))) unread.add(key);
+    const err = live.find((e) => !providerErrorSnoozed(st, e.code));
     if (!err) continue;
     lines.push({ key, code: err.code });
   }
+  setSummaryUnread(unread);
   if (!lines.length) return;
   // ONE ROW PER MESSAGE, not per provider (#1134).
   //
@@ -1063,6 +1082,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const langSelOrg = (r.collectedOrgs || state.collectedOrgs || [])
           .find(o => o.uuid === state.selectedOrgId);
         if (langSelOrg) applyGaugeWindowLabels(langSelOrg.w5s, langSelOrg.w7s);
+        relabelElapsedMarkers(); // ▲ tooltips are imperative t() text too (ui/gauge-elapsed.js)
         // Same class of string as the gauge labels above: the per-bucket `title` notes are
         // imperative text built from CORE at render time, so a live language switch would otherwise
         // leave the previous language's tooltip on a row whose label already changed.

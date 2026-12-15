@@ -13,6 +13,7 @@ export const state = {
   collectedOrgs: [], // cached collectedOrgs (for _filteredHistory, selectOrg, etc.)
   overviewOrder: [], // user's saved overview card order (uuid list, chrome.storage.sync)
   lastView: 'overview', // last-viewed multi-account screen ('overview' | 'detail'), restored on open
+  summaryUnreadProviders: null, // Set of providers whose collection fails to READ (popup.js checkProviderErrors) — the overview summary treats their cards as unknown
   overviewHintDismissed: false, // user dismissed the one-time "click a card for detail" hint
   claudeNoticeDismissed: false, // ms timestamp the demoted Claude-disconnected notice was dismissed (24h snooze, bg/claude-notice.js; reset when Claude recovers)
   dashNudgeEvaluated: false, // one-time dashboard nudge already evaluated this popup open (avoid rebinding listeners)

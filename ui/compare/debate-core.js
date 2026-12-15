@@ -13,7 +13,7 @@
 
 import { neutraliseQuoted, mdInlineText } from './helpers.js';
 import { CLAUDE_FAST_MODEL, CLAUDE_SONNET_MODEL, isPaidClaudePlan } from '../../vendor-ai/models.js';
-import { TURN_KIND_DEBATE, COMPARE_PROVIDERS, colIdOf, parseColId, MAX_COLUMNS, DEBATE_BALANCED_MIN_TURNS, DEBATE_MAX_ASKS, DEBATE_BUDGET_CONTINUE } from './constants.js';
+import { TURN_KIND_DEBATE, COMPARE_PROVIDERS, colIdOf, parseColId, MAX_COLUMNS, DEBATE_BALANCED_MIN_TURNS, DEBATE_CONSENSUS_MIN_TURNS, DEBATE_MAX_ASKS, DEBATE_BUDGET_CONTINUE } from './constants.js';
 import { usagePeak } from './usage-floor.js';
 
 export const DEBATE_ALIAS_MAX = 20;
@@ -100,7 +100,8 @@ export const DEBATE_TONE_MAX = 300;
 // turn and ends only when the user asks; 「빠르게 결론」 — the earlier behaviour (it may end once no new
 // point comes up). 「충분히 논의 후 결론」 (balanced, the default since 2026-09-29 — user request: the two
 // were far apart, ~8.5 turns vs. a debate only the user could end) raises new angles like 「깊게」, and
-// past DEBATE_BALANCED_MIN_TURNS may conclude on its own once what is left would not change the answer.
+// past DEBATE_BALANCED_MIN_TURNS may conclude on its own once what is left would not change the answer;
+// from DEBATE_CONSENSUS_MIN_TURNS it may already conclude once the debaters agree (2026-12-15, END_CONSENSUS).
 // Only an AI moderator reads it; the other kinds never end by themselves. PACES is the panel's order.
 export const PACE_DEEP = 'deep';
 export const PACE_BALANCED = 'balanced';
@@ -1081,13 +1082,16 @@ export function moderatorPrompt({ t, names, lastName, delta, first, topic, canEn
 
 // Who decides an AI moderator's END (the wrap-up aside, which must end): the moderator once no new point
 // comes up (「빠르게」), the moderator once the angles left would not change the answer (「충분히」 past its
-// minimum turns), or the USER only (「깊게」, and 「충분히」 before its minimum).
+// minimum turns), the moderator once the debaters agree (「충분히」 between its consensus floor and its
+// minimum — END_CONSENSUS), or the USER only (「깊게」, and 「충분히」 below its consensus floor).
 export const END_SELF = 'self';
 export const END_ENOUGH = 'enough';
+export const END_CONSENSUS = 'consensus';
 export const END_ON_REQUEST = 'on_request';
 export function endRule({ pace, turnsUsed }) {
   if (pace === PACE_QUICK) return END_SELF;
   if (pace === PACE_BALANCED && turnsUsed >= DEBATE_BALANCED_MIN_TURNS) return END_ENOUGH;
+  if (pace === PACE_BALANCED && turnsUsed >= DEBATE_CONSENSUS_MIN_TURNS) return END_CONSENSUS;
   return END_ON_REQUEST;
 }
 /**
@@ -1095,7 +1099,7 @@ export function endRule({ pace, turnsUsed }) {
  * offered only when the page would accept it (`canEnd`), worded by who decides it (`end` — endRule),
  * and ASK only while the run has asks left.
  */
-const CONTROL_BY_END = { [END_SELF]: 'debate_mod_control', [END_ENOUGH]: 'debate_mod_control_enough', [END_ON_REQUEST]: 'debate_mod_control_on_request' };
+const CONTROL_BY_END = { [END_SELF]: 'debate_mod_control', [END_ENOUGH]: 'debate_mod_control_enough', [END_CONSENSUS]: 'debate_mod_control_consensus', [END_ON_REQUEST]: 'debate_mod_control_on_request' };
 export function controlKey({ canEnd, wrapUp, end, canAsk }) {
   if (wrapUp) return 'debate_mod_control';
   const base = !canEnd ? 'debate_mod_control_no_end' : CONTROL_BY_END[end] || CONTROL_BY_END[END_ON_REQUEST];
@@ -1103,28 +1107,52 @@ export function controlKey({ canEnd, wrapUp, end, canAsk }) {
 }
 /**
  * May an AI moderator END now (the wrap-up aside)? After `minTurns` debater turns, never with the
- * user's words still queued — and while endRule says END_ON_REQUEST (「깊게」, 「충분히」 before its
- * minimum) only right after the USER spoke (#1843, 1R): the prompt tells it to end only when the user
+ * user's words still queued — and while endRule says END_ON_REQUEST (「깊게」, 「충분히」 below its
+ * consensus floor) only right after the USER spoke (#1843, 1R): the prompt tells it to end only when the user
  * asks, and the page holds it to that, so a moderator that concludes on its own is read as no control
  * (the rule picks the next speaker).
  */
 /**
- * Has the user spoken since the moderator last ANSWERED (#1843)? Read backwards through the
- * transcript: a user line first → yes; an answered moderator line first → no. A moderator call that
- * is still pending, failed (no words — 3R), or is the one being judged (`skip`) does not count as an
- * answer: the user's 「마무리해 줘」 is still waiting for one.
+ * Has the user spoken within the moderator's last `answers` ANSWERS (#1843; default 1 = since it last
+ * answered)? Read backwards through the transcript: a user line before `answers` answered moderator
+ * lines → yes. A moderator call that is still pending, failed (no words — 3R), or is the one being
+ * judged (`skip`) does not count as an answer: the user's 「마무리해 줘」 is still waiting for one. A
+ * conclusion closes the window whatever `answers` says.
  */
-export function userSpokeSince(transcript, skip = null) {
+export function userSpokeSince(transcript, skip = null, answers = 1) {
+  let seen = 0;
   for (let i = (transcript || []).length - 1; i >= 0; i--) {
     const e = transcript[i];
     if (!e || e.seq === skip) continue;
     if (e.role === ROLE_USER) return true;
-    if (e.role === ROLE_MODERATOR && !e.pending && String(e.text || '').trim()) return false;
+    if (e.pending || !String(e.text || '').trim()) continue;
+    // A conclusion — the moderator's or a debater's (#3716) — answered the request in full: ▶ 계속 after it
+    // needs new words (Codex R1 B1).
+    if (e.conclusion) return false;
+    if (e.role === ROLE_MODERATOR && ++seen >= answers) return false;
   }
   return false;
 }
-export function moderatorCanEnd({ pace, turnsUsed, minTurns, queued, userSpoke }) {
-  return turnsUsed >= minTurns && !queued && (endRule({ pace, turnsUsed }) !== END_ON_REQUEST || !!userSpoke);
+// `paceTurns` = the debater turns since the last conclusion (deploy-1.59.5 R1-B1: ▶ 계속 after a consensus END
+// must not END again before anyone spoke) — the pace rule counts those; the base minimum counts the whole run.
+/**
+ * Debater turns in a stored record log after its last conclusion (a moderator END or a debater's), or
+ * null when the log holds none — how a restore finds where the pace count restarts (deploy-1.59.5 R2-B1:
+ * a run resumed after a conclusion and stopped again kept that count only in memory).
+ */
+export function turnsSinceConclusion(log) {
+  const list = Array.isArray(log) ? log : [];
+  let n = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i];
+    if (!e) continue;
+    if (e.end || e.ce) return n;
+    if (!e.mod && e.u === undefined) n += 1;
+  }
+  return null;
+}
+export function moderatorCanEnd({ pace, turnsUsed, paceTurns = turnsUsed, minTurns, queued, userSpoke }) {
+  return turnsUsed >= minTurns && !queued && (endRule({ pace, turnsUsed: paceTurns }) !== END_ON_REQUEST || !!userSpoke);
 }
 
 // ── the moderator's control line ──

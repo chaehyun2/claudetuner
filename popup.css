@@ -209,6 +209,11 @@
     .gauge-bar { height: 8px; background: var(--bg-hover); border-radius: 4px; position: relative; overflow: visible; margin-top: 1px; }
     .gauge-fill { height: 100%; border-radius: 4px; transition: width 0.3s ease; overflow: hidden; }
     .gauge-predict-fill { position: absolute; top: 0; height: 100%; border-radius: 0 4px 4px 0; opacity: 0.25; background: repeating-linear-gradient(90deg, transparent, transparent 2px, currentColor 2px, currentColor 4px); }
+    /* ▲ under the bar = share of the window's TIME elapsed (ui/gauge-elapsed.js). Below the bar,
+       not on it, so it never collides with the striped projection fill or the forecast tick. */
+    .gauge-bar.has-elapsed { margin-bottom: 4px; }
+    .gauge-elapsed { position: absolute; top: calc(100% + 1px); width: 0; height: 0; transform: translateX(-50%); pointer-events: none;
+      border-left: 3.5px solid transparent; border-right: 3.5px solid transparent; border-bottom: 4px solid var(--text-muted); }
     .gauge-predict { position: absolute; top: -2px; width: 2px; height: 12px; border-radius: 1px; transform: translateX(-1px); }
     .gauge-predict-label { position: absolute; top: -13px; font-size: 8px; font-weight: 600; transform: translateX(-50%); white-space: nowrap; }
     /* Gauge fact block (E-1). Both the normal reset line and the at-risk wait block
@@ -262,7 +267,7 @@
     @media (min-width: 640px) {
       .overview-section { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); align-items: start; }
       /* Full-bleed header rows; everything else is a card and takes one cell. */
-      .overview-section > .ov-hint, .overview-section > .ov-title { grid-column: 1 / -1; }
+      .overview-section > .ov-hint, .overview-section > .ov-title, .overview-section > .ov-sum { grid-column: 1 / -1; }
     }
     .ov-title { font-size: 11px; font-weight: 700; color: var(--text-secondary); padding: 0 2px; }
     .ov-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; cursor: pointer; transition: border-color .15s, background .15s; }
@@ -299,6 +304,13 @@
     .ov-rp-now:hover, .ov-rp-now:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
     [data-theme="dark"] .ov-rp-now { color: #0f1419; }
     /* One-time hint banner teaching the card→detail interaction. */
+    /* One-line verdict over all accounts (ui/overview-summary.js). Text, not a card: it is the
+       heading of the list below, so no border or fill — colour carries the tone only when it matters. */
+    .ov-sum { padding: 0 2px 2px; }
+    .ov-sum-main { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+    .ov-sum-sub { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+    .ov-sum-risk .ov-sum-main { color: #d97706; }
+    .ov-sum-blocked .ov-sum-main { color: #dc2626; }
     .ov-hint { display: flex; align-items: center; gap: 6px; background: var(--accent-light); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px 6px 10px; font-size: 11px; color: var(--text-secondary); margin-bottom: 2px; }
     .ov-hint span { flex: 1; }
     .ov-hint-x { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 12px; padding: 0 2px; line-height: 1; flex-shrink: 0; }

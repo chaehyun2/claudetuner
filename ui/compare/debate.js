@@ -18,7 +18,7 @@
 //   wins; Stop aborts the stream and pauses, the queue survives. ⏸ 멈춤 (#1816) never aborts: it
 //   lets the turn in flight finish and stops before the next one (`pauseAfter`).
 
-import { TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
+import { TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
 import { BRAND_MARK_VIEWBOX, BRAND_MARK_PATHS, BRAND_WORDMARK } from './brand-marks.js';
 import { answeredTurn, exampleSentCode, sendMessage, storageGet } from './helpers.js';
 import { usageFloorHit, USAGE_FLOOR_PCT, USAGE_MAX_AGE_MS } from './usage-floor.js';
@@ -28,7 +28,7 @@ import {
   openingPrompt, turnPrompt, moderatorPrompt, splitControl, tightenConclusion, conclusionLabels, mentionOf, autoNext, chooseAfterModerator, moderatorMayEnd, owedAfterForced, tierOf, secondsBetween, metaLine, servedModelText, subjectParticle, budgetStep, hiddenMsOf, finishReport, awayTooLong, idleAfter, hardCapStep,
   DEBATE_RECORD_LOG_MAX, transcriptFromRecord, trimRecordLog, debateMarkdown,
   MODE_CROSSCHECK, MODE_DEBATE, MODES, TAB_CONFIRM, TAB_LOCKED, initialMode, tabSwitchAction,
-  unsearchedLinks, SETTING_MODERATOR, SETTING_STANCE, SETTING_ROLES, SETTING_TONE, SETTING_PACE, SETTING_LENGTH, SETTING_AWAY, SETTING_BUDGET, SETTING_NOTIFY, LENGTHS, LENGTH_NORMAL, PACES, PACE_QUICK, PACE_DEFAULT, moderatorCanEnd, userSpokeSince, autoWrapDue, autoWrapTurns, pickConcluder, changedSettings, problemInSettings, defaultModerator, moderatorOrder, seatPassed, seatCrowded, tierSlug,
+  unsearchedLinks, SETTING_MODERATOR, SETTING_STANCE, SETTING_ROLES, SETTING_TONE, SETTING_PACE, SETTING_LENGTH, SETTING_AWAY, SETTING_BUDGET, SETTING_NOTIFY, LENGTHS, LENGTH_NORMAL, PACES, PACE_QUICK, PACE_DEFAULT, moderatorCanEnd, turnsSinceConclusion, userSpokeSince, autoWrapDue, autoWrapTurns, pickConcluder, changedSettings, problemInSettings, defaultModerator, moderatorOrder, seatPassed, seatCrowded, tierSlug,
 } from './debate-core.js';
 import { REVIEW_SOURCE_DEBATE } from './review-nudge.js';
 import { foldSaveBy, SAVE_MODE_KEPT } from './save-mode.js';
@@ -1941,7 +1941,7 @@ export function installDebate(ctx) {
           d.modFails = 0;
           // 🔴 Words the user sent while the moderator was answering outrank its END (Codex 1R
           // blocker): ending here would strand them in the queue, never delivered.
-          const pick = chooseAfterModerator({ control, candidates: candidates(), order: d.debaters, eligible: d.eligible, prev: d.prev, lastSpoke: d.lastSpoke, numbered: cur.numbered, canEnd: cur.wrapUp ? moderatorMayEnd({ turnsUsed: Infinity, minTurns: 0, queued: d.queue.length }) : mayEnd(d, cur.seq), canAsk: mayAsk(d, cur) });
+          const pick = chooseAfterModerator({ control, candidates: candidates(), order: d.debaters, eligible: d.eligible, prev: d.prev, lastSpoke: d.lastSpoke, numbered: cur.numbered, canEnd: cur.wrapUp ? moderatorMayEnd({ turnsUsed: Infinity, minTurns: 0, queued: d.queue.length + (d.forced ? 1 : 0) }) : mayEnd(d, cur.seq), canAsk: mayAsk(d, cur) });
           if (pick.ask) {
             d.asks += 1;
             if (entry) entry.ask = true; // the record keeps it (snapshot → `ask`): a reload redraws the question and its count
@@ -1966,8 +1966,9 @@ export function installDebate(ctx) {
             return false;
           }
           // The wrap-up call MUST conclude: its answer is the conclusion even without the END line (Codex U2 1R #3 —
-          // a wrap-up that came back as a NEXT slipped back into turns). Queued user words still come first.
-          if (pick.end || (cur.wrapUp && !d.queue.length)) { if (entry) entry.conclusion = true; tightenConclusionTurn(turn, entry); markConclusion(turn); offerFeedback(turn, 'moderator'); d.phase = PHASE_DONE; d.legStart = d.turnsUsed; renderBar(); track('debate_end', { turns: d.turnsUsed, by: 'moderator' }); reportFinish('moderator'); notify(NOTIFY_DONE); return false; }
+          // a wrap-up that came back as a NEXT slipped back into turns). Queued user words — and a debater the user
+          // picked meanwhile (Codex R2) — still come first.
+          if (pick.end || (cur.wrapUp && !d.queue.length && !d.forced)) { d.wrapNow = false; if (entry) entry.conclusion = true; tightenConclusionTurn(turn, entry); markConclusion(turn); offerFeedback(turn, 'moderator'); d.phase = PHASE_DONE; d.legStart = d.turnsUsed; d.endBase = d.turnsUsed; renderBar(); track('debate_end', { turns: d.turnsUsed, by: 'moderator' }); reportFinish('moderator'); notify(NOTIFY_DONE); return false; }
           d.pendingNext = pick.id;
           // 「NEXT: n LONG」: that speaker may answer at length this once (#1862).
           d.longFor = pick.long && pick.id ? pick.id : null;
@@ -1997,6 +1998,7 @@ export function installDebate(ctx) {
             markConclusion(turn);
             offerFeedback(turn, 'debater');
             d.legStart = d.turnsUsed;
+            d.endBase = d.turnsUsed;
             track('debate_end', { turns: d.turnsUsed, by: 'concluder' });
             // Words the user sent while the conclusion was being written are answered, not stranded (Codex U2
             // 1R #1): the debate goes on into a new leg, like the user speaking after the end.
@@ -2256,11 +2258,11 @@ export function installDebate(ctx) {
     renderBar();
   }
   /**
-   * May the AI moderator END now — while endRule says on-request (「깊게」, 「충분히」 before its minimum)
-   * only when the user has spoken since its last answered call (#1843). Read off the transcript, not kept as a flag (2R: a flag did not survive a history
+   * May the AI moderator END now — while endRule says on-request (「깊게」, 「충분히」 below its consensus floor)
+   * only when the user has spoken within its last DEBATE_WRAP_REQUEST_ANSWERS answered calls (#1843; 2026-12-15 — one deferral). Read off the transcript, not kept as a flag (2R: a flag did not survive a history
    * restore, so a 「마무리해 줘」 stored before a reload was refused). `skip` = the call being judged.
    */
-  const mayEnd = (d, skip = null) => moderatorCanEnd({ pace: d.pace, turnsUsed: d.turnsUsed, minTurns: DEBATE_MIN_TURNS_TO_END, queued: d.queue.length, userSpoke: userSpokeSince(d.transcript, skip) });
+  const mayEnd = (d, skip = null) => moderatorCanEnd({ pace: d.pace, turnsUsed: d.turnsUsed, paceTurns: d.turnsUsed - (d.endBase || 0), minTurns: DEBATE_MIN_TURNS_TO_END, queued: d.queue.length + (d.forced ? 1 : 0), userSpoke: userSpokeSince(d.transcript, skip, DEBATE_WRAP_REQUEST_ANSWERS) });
   /**
    * May this moderator reply stop the run to ask the user (#1843)? Not on the wrap-up (it must
    * conclude), not past the run's cap, and not while the user's own words wait in the queue — they
@@ -2280,7 +2282,7 @@ export function installDebate(ctx) {
     const order = d.debaters.filter((x) => d.eligible.has(x));
     const names = order.map(nameOf);
     const services = order.map((x) => { const c = colOf(x); return c && PROVIDER_META[c.provider] ? PROVIDER_META[c.provider].label : ''; });
-    const text = moderatorPrompt({ t, names, lastName: d.prev ? nameOf(d.prev) : null, delta, first: !d.modStarted, topic: d.topic, canEnd: mayEnd(d), tone: d.tone, wrapUp, freeStance: freeSides(d.stance), pace: d.pace, turnsUsed: d.turnsUsed, canAsk: mayAsk(d, { wrapUp }), services, length: d.length });
+    const text = moderatorPrompt({ t, names, lastName: d.prev ? nameOf(d.prev) : null, delta, first: !d.modStarted, topic: d.topic, canEnd: mayEnd(d), tone: d.tone, wrapUp, freeStance: freeSides(d.stance), pace: d.pace, turnsUsed: d.turnsUsed - (d.endBase || 0), canAsk: mayAsk(d, { wrapUp }), services, length: d.length });
     d.seq += 1;
     d.transcript.push({ seq: d.seq, speaker: id, role: ROLE_MODERATOR, name: nameOf(id), text: '', pending: true });
     // The PHASE stays 「speaking」 (the debate is running); what is in flight is `current.kind` — a
@@ -2518,6 +2520,11 @@ export function installDebate(ctx) {
    * debate is not offered (`compare_debate` off): the flag is the rollback lever, and a stored debate
    * must not bring the room (nor the account photo it requests) back past it (1.38 batch review).
    */
+  /** Where a restored run's pace count restarts: its last conclusion's turn count, 0 when it never concluded. */
+  function restoredEndBase(record) {
+    const since = turnsSinceConclusion(record.log);
+    return since === null ? 0 : Math.max(0, record.turns - since);
+  }
   function restoreBegin(record) {
     if (!debateOn()) return false;
     const cast = [...record.debaters, ...(record.modCol ? [record.modCol] : [])];
@@ -2527,7 +2534,7 @@ export function installDebate(ctx) {
     state.debate = {
       topic: state.question, debaters: record.debaters.slice(), modCol: record.modCol, names, stances: stancesOf(record.debaters, record.stance), stance: record.stance, pace: record.pace, length: record.length, asks: 0, longFor: null,
       // A restore's 「계속」 is a new run (#1842); its turn count starts where the record left off (1R).
-      run: ctx.clock.now(), userMsgs: 0, restored: true, reported: null, reportSeq: 0, turnsAtRun: record.turns, legStart: record.turns,
+      run: ctx.clock.now(), userMsgs: 0, restored: true, reported: null, reportSeq: 0, turnsAtRun: record.turns, legStart: record.turns, endBase: restoredEndBase(record), // the pace rule counts from the last conclusion (deploy-1.59.5 R1-B1 · R2-B1)
       modKind: record.modKind,
       transcript: [], seq: 0,
       delivered: new Map(), lastSpoke: new Map(), prev: record.prev, limited: record.lim || null,

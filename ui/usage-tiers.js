@@ -236,7 +236,7 @@ export function projectFlatWindow({ samples, currentUtil, hoursToReset, nowMs })
 
 // === Window verdict for the banner =========================================================
 // How long each window runs, for the degraded projection below.
-const WINDOW_SECONDS = { h5: 5 * 3600, d7: 7 * 24 * 3600 };
+export const WINDOW_SECONDS = { h5: 5 * 3600, d7: 7 * 24 * 3600 };
 // Below this share of the window elapsed, an average over it is noise, not a pace.
 const DEGRADED_MIN_ELAPSED_FRAC = 0.10;
 
