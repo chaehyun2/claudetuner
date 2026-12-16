@@ -41,12 +41,24 @@ export function extractGeminiPolicies(node, acc) {
 // Observed AI Pro per-window quota (the 1x baseline). full_quota = remaining/(1-percent) is a
 // tier constant; its ratio to Pro is the capacity multiplier. See docs/DESIGN §13–14.
 export const GEMINI_PRO_QUOTA = { d7: 48384, h5: 2400 };
+// Every AI Pro weekly baseline Google currently serves. Since 2026-12-11 Google is moving accounts,
+// in stages and across every tier, to a weekly quota of exactly 8 five-hour windows: Pro 19,200
+// (= 8 x 2,400), Plus 9,600, Free 4,800, the 5h quota unchanged (AE claude_gemini_signals
+// 2026-12-16: 27 Pro / 15 Plus / 90 Free accounts, rising daily). The tier RATIOS are unchanged, so
+// a weekly quota is judged against each baseline and the CLOSEST band wins. The two sets' ±15% bands
+// do overlap at their edges (old Plus 24,192 vs new Pro 19,200 = 1.26x apart), so "first baseline
+// that bands" would misjudge an edge value; the observed values are the exact constants (±1).
+export const GEMINI_PRO_D7_QUOTAS = [GEMINI_PRO_QUOTA.d7, 8 * GEMINI_PRO_QUOTA.h5];
 
 // Capacity relative to AI Pro (full quota / Pro full quota), or null when unreadable. Prefers the
 // 7d window; both windows yield the same ratio (AE 2026-10: 5h 600/1200/2400/12000/48000 and 7d
-// 12,096/24,192/48,384/241,920/967,680 → 0.25/0.5/1/5/20).
+// 12,096/24,192/48,384/241,920/967,680 → 0.25/0.5/1/5/20). The 7d ratio is taken against the
+// baseline whose closest band fits best, else against the original baseline.
 function geminiCapacityRatio(rem7d, pct7d, rem5h, pct5h) {
-  if (Number.isFinite(rem7d) && Number.isFinite(pct7d) && pct7d < 0.99) return (rem7d / (1 - pct7d)) / GEMINI_PRO_QUOTA.d7;
+  if (Number.isFinite(rem7d) && Number.isFinite(pct7d) && pct7d < 0.99) {
+    const full = rem7d / (1 - pct7d);
+    return full / (geminiClosestBand(full, GEMINI_PRO_D7_QUOTAS)?.base ?? GEMINI_PRO_QUOTA.d7);
+  }
   if (Number.isFinite(rem5h) && Number.isFinite(pct5h) && pct5h < 0.99) return (rem5h / (1 - pct5h)) / GEMINI_PRO_QUOTA.h5;
   return null;
 }
@@ -62,8 +74,9 @@ const GEMINI_CAPACITY_TOLERANCE = 0.15;
 export function geminiUltraSubTier(rem7d, pct7d, rem5h, pct5h) {
   const q = geminiCapacityRatio(rem7d, pct7d, rem5h, pct5h);
   if (q == null) return null;
-  if (Math.abs(q - 20) <= 3) return 'AI Ultra 20x';     // 20x ± ~15%
-  if (Math.abs(q - 5) <= 0.75) return 'AI Ultra 5x';    // 5x ± ~15%
+  // Epsilon: an exact edge (326,400 / 19,200 = 17) evaluates to 16.999999999999996 (deploy-1.59.6 R1-B1).
+  if (Math.abs(q - 20) <= 3 + GEMINI_BAND_EPSILON) return 'AI Ultra 20x';     // 20x ± ~15%
+  if (Math.abs(q - 5) <= 0.75 + GEMINI_BAND_EPSILON) return 'AI Ultra 5x';    // 5x ± ~15%
   return null;
 }
 
@@ -78,18 +91,36 @@ export function geminiTierFromQuota(rem7d, pct7d, rem5h, pct5h) {
   // Each window is judged on its own; when both are readable they must agree, because a wrong
   // positive moves the multiplier and a null only defers to planId (Codex R1-B1).
   // Compared by band, not tier word: Ultra 5x and 20x share the word 'ultra' (Codex R2-B1).
-  const b7 = geminiBandOfWindow(rem7d, pct7d, GEMINI_PRO_QUOTA.d7);
+  const b7 = geminiBandOfWindow(rem7d, pct7d, GEMINI_PRO_D7_QUOTAS);
   const b5 = geminiBandOfWindow(rem5h, pct5h, GEMINI_PRO_QUOTA.h5);
   if (b7 && b5 && b7 !== b5) return null;
   return (b7 || b5 || [null])[0];
 }
 
+// Absorbs float error so a quota exactly on a ±15% edge is inside (16,320 / 19,200 − 1 evaluates to
+// 0.15000000000000002).
+const GEMINI_BAND_EPSILON = 1e-9;
+
+// The band closest to a full quota (relative distance) across the given Pro baselines, within the
+// ±15% tolerance: { band, base } or null.
+function geminiClosestBand(full, bases) {
+  let best = null, bestDist = Infinity;
+  for (const base of bases) {
+    const q = full / base;
+    for (const band of GEMINI_CAPACITY_TIERS) {
+      const dist = Math.abs(q - band[1]) / band[1];
+      if (dist <= GEMINI_CAPACITY_TOLERANCE + GEMINI_BAND_EPSILON && dist < bestDist) { best = { band, base }; bestDist = dist; }
+    }
+  }
+  return best;
+}
+
 // The GEMINI_CAPACITY_TIERS band one window falls in, or null when unreadable or in no band.
+// proQuota is one Pro baseline or a list of them (GEMINI_PRO_D7_QUOTAS); the closest band wins.
 // Exported for the Worker's daily AE watch (label vs observed quota, #2732).
 export function geminiBandOfWindow(rem, pct, proQuota) {
   if (!Number.isFinite(rem) || rem <= 0 || !Number.isFinite(pct) || pct < 0 || pct >= 0.99) return null;
-  const q = (rem / (1 - pct)) / proQuota;
-  return GEMINI_CAPACITY_TIERS.find(([, ratio]) => Math.abs(q - ratio) <= ratio * GEMINI_CAPACITY_TOLERANCE) || null;
+  return geminiClosestBand(rem / (1 - pct), Array.isArray(proQuota) ? proQuota : [proQuota])?.band ?? null;
 }
 
 // Convert [seconds, nanos] timestamp to ISO string, then normalize to minute precision

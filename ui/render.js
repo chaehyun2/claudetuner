@@ -597,8 +597,9 @@ export function _updateUICore(status) {
       showPrivacyRow('claude');
     } else {
       hidePrivacyRow();
-      // grove turned off — clear dismiss so it re-appears if turned on again
-      chrome.storage.local.remove(PRIVACY_DISMISS_KEYS.claude);
+      // grove turned off — clear dismiss so it re-appears if turned on again. Only on a read OFF:
+      // null is a failed Grove read, not a change, and must keep the user's dismiss (deploy-1.59.6 R1-B2).
+      if (s.grove_enabled === false) chrome.storage.local.remove(PRIVACY_DISMISS_KEYS.claude);
     }
 
     // Pass null when absent so a previously-shown renewal (e.g. before the

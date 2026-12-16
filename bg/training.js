@@ -63,6 +63,9 @@ export async function readChatGPTTrainingFields(activeUsageAccountId, activeUsag
       // Only this account's entry is kept — older accounts' entries have nothing left to say.
       await chrome.storage.local.set({ [KEYS.cache]: { [cacheKey]: next } });
     }
+    // 🔴 A failed read keeps the cached result for display only. It is NOT sent: the server stamps every
+    // stored value as "re-confirmed now", and the policy-violation alerts trust that stamp (Codex R1-B1).
+    if (!next.ok) return {};
     const r = next.result;
     if (r === null) return CLEAR;
     if (!r || r === 'undecidable') return {};

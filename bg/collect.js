@@ -793,7 +793,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             }
           } catch (ce) {
             console.warn('[Claude Tuner] grove cookie fallback failed:', ce.message);
-            if (groveC) {
+            // 🔴 Only a cache still inside its TTL: an expired value sent as grove_enabled would be stored as
+            // "re-confirmed now" and keep a long-gone ON in the policy-violation alerts (Codex R1-B2).
+            if (groveC && (Date.now() - groveC.ts) < GROVE_CACHE_TTL) {
               groveEnabled = groveC.value ?? null;
               groveDetected = groveC.detected ?? false;
             }
