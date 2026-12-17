@@ -74,7 +74,9 @@ export async function googleSignIn(hint = null, via = 'login_first') {
       return { success: false, error: 'nonce_mismatch' };
     }
 
-    const res = await exchangeGoogleIdToken(idToken, { conditional: via === 'notification' });
+    // Both the notification and the sidebar card (#3751) answer after a delay in which the person may have
+    // chosen 「local only」 or signed in another way — store only if they still want this sign-in.
+    const res = await exchangeGoogleIdToken(idToken, { conditional: via === 'notification' || via === 'sidebar' });
     if (!res.ok) return { success: false, error: res.error };
     // #3070: did the offer turn into a sign-in, and as the offered account?
     if (hint) sendGAEvent(SILENT_GA_EVENT, { kind: res.email?.toLowerCase() === hint.toLowerCase() ? 'offer_accept' : 'offer_other', reason: via }).catch(() => {});

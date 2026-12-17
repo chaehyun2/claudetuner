@@ -3,6 +3,7 @@
 import { PROVIDER_LABELS, PROVIDER_ORDER } from './constants.js';
 import { bt } from './i18n.js';
 import { SILENT_RECOVERED_KEY } from './silent-relogin.js';
+import { SIDEBAR_LOGIN_SIGNED_KEY } from './sidebar-login.js';
 import { logNotification, bumpNotifCounter, clearSupersededNotifications, claimNudgeSlot, releaseNudgeSlot, isMacPlatform, macUserAway, DAY_MS } from './notifications.js';
 
 
@@ -358,8 +359,10 @@ export function authBlockRecoveryParams(st = {}) {
   // #2997: the click-free Google re-login recovered it — nobody signed in by hand, so neither
   // 'tab' nor 'no_tab' would be true. Same episode rule as the tab marker.
   const silentAt = asTime(st[SILENT_RECOVERED_KEY]);
+  // #3751: signed in from the claude.ai sidebar card — a click, but not in the tab.
+  const sidebarAt = asTime(st[SIDEBAR_LOGIN_SIGNED_KEY]);
   return {
-    kind: since && silentAt >= since ? 'silent' : since && tabAt >= since ? 'tab' : 'no_tab',
+    kind: since && silentAt >= since ? 'silent' : since && sidebarAt >= since ? 'sidebar' : since && tabAt >= since ? 'tab' : 'no_tab',
     reason: `stage${asStage(st.authBlockedStage)}`,
   };
 }

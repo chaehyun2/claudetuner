@@ -21,6 +21,7 @@ import { fetchClaudeApi } from './bg/api.js';
 import { CWS_EXT_ID } from './ui/compare/constants.js';
 import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from './bg/grantable.js';
 import { createPermNudge, PERM_NUDGE_MSG } from './bg/perm-nudge.js';
+import { createSidebarLogin, SIDEBAR_LOGIN_MSG, SIDEBAR_LOGIN_SIGNED_KEY } from './bg/sidebar-login.js';
 import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip, setCseBadgeProgress, repaintCseBadge, isCseBadgeText } from './bg/badge.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-notice.js';
 import { REC_SEEN_KEY, REC_NOTICE_KEY, recNoticeKey } from './bg/rec-notice.js';
@@ -103,6 +104,31 @@ async function acceptLoginOffer(email, notifId) {
   if (res.error !== 'cancelled' && res.error !== 'raced') chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
 }
 
+// ONE copy for the click-free re-login (#2997) and the sidebar sign-in card (#3751).
+// The account this install collects for. There is no token in this state (that is the
+// precondition), so this resolves to the provider profile — the address the server blocked.
+// 🔴 A local Claude alias link OUTRANKS that for Claude posts (bg/storage.js pickIngestIdentity:
+// linkedCanonical first), so with a link naming ANOTHER address the profile is not who this
+// install posts as: a token for it would 403 every Claude snapshot (Codex R1-B2). Step aside;
+// the dashboard recovery (RECOVER_EXT_TOKEN) handles that case with the server's alias check.
+async function loginIdentity(state) {
+  // 🔴 token_lost: back to the account the person was SIGNED IN AS (independentAccount, written
+  // by every login), never the provider profile — Claude as A + Tuner as B would otherwise come
+  // back as A (Codex wide-R1-B1). No record → no guess.
+  const { independentAccount = null, claudeAliasLink = null } =
+    await chrome.storage.local.get({ independentAccount: null, claudeAliasLink: null });
+  // 🔴 Whoever SIGNED IN here before wins (independentAccount, written by every login) for both
+  // withheld states — an install that lost its token can also read as login_first when it was
+  // never grandfathered (deploy-1.56.30 R1-B1). Only a blocked install, which never signed in,
+  // uses the address the server blocked (the provider profile).
+  const email = state === 'auth_blocked'
+    ? (await resolveSyncIdentity()).email
+    : (independentAccount?.email || (state === 'login_first' ? (await resolveSyncIdentity()).email : null));
+  const canon = claudeAliasLink?.canonicalEmail;
+  if (canon && (!email || String(canon).toLowerCase() !== String(email).toLowerCase())) return { skip: 'alias_link' };
+  return email;
+}
+
 // #2997: click-free re-login for any tokenless install that needs a login (blocked, token lost, or
 // not signed in yet). Invariants live in bg/silent-relogin.js; this only wires the dependencies.
 // Fire-and-forget by design — every caller is a wake path that must not wait on accounts.google.com.
@@ -114,29 +140,7 @@ function trySilentRelogin() {
       if (authBlocked === true) return 'auth_blocked';
       return serverSyncWithheldReason();   // 'login_first' | 'token_lost' | null
     },
-    // The account this install collects for. There is no token in this state (that is the
-    // precondition), so this resolves to the provider profile — the address the server blocked.
-    // 🔴 A local Claude alias link OUTRANKS that for Claude posts (bg/storage.js pickIngestIdentity:
-    // linkedCanonical first), so with a link naming ANOTHER address the profile is not who this
-    // install posts as: a token for it would 403 every Claude snapshot (Codex R1-B2). Step aside;
-    // the dashboard recovery (RECOVER_EXT_TOKEN) handles that case with the server's alias check.
-    identity: async (state) => {
-      // 🔴 token_lost: back to the account the person was SIGNED IN AS (independentAccount, written
-      // by every login), never the provider profile — Claude as A + Tuner as B would otherwise come
-      // back as A (Codex wide-R1-B1). No record → no guess.
-      const { independentAccount = null, claudeAliasLink = null } =
-        await chrome.storage.local.get({ independentAccount: null, claudeAliasLink: null });
-      // 🔴 Whoever SIGNED IN here before wins (independentAccount, written by every login) for both
-      // withheld states — an install that lost its token can also read as login_first when it was
-      // never grandfathered (deploy-1.56.30 R1-B1). Only a blocked install, which never signed in,
-      // uses the address the server blocked (the provider profile).
-      const email = state === 'auth_blocked'
-        ? (await resolveSyncIdentity()).email
-        : (independentAccount?.email || (state === 'login_first' ? (await resolveSyncIdentity()).email : null));
-      const canon = claudeAliasLink?.canonicalEmail;
-      if (canon && (!email || String(canon).toLowerCase() !== String(email).toLowerCase())) return { skip: 'alias_link' };
-      return email;
-    },
+    identity: loginIdentity,
     exchange: (idToken) => exchangeGoogleIdToken(idToken, { silent: true }),
     decode: decodeJwtPayload,
     ga: (name, params) => { sendGAEvent(name, params); },
@@ -484,6 +488,15 @@ function openGrantTab(providers, opener, src) {
 }
 
 const permNudge = createPermNudge({ chrome, sendGAEvent, openGrantTab });
+// #3751 the claude.ai sidebar's sign-in card for blocked installs. The hint is the address the
+// server blocked (loginIdentity('auth_blocked')); an alias link naming another address → no hint,
+// the plain chooser (the server's alias check then decides, as with the popup button).
+const sidebarLogin = createSidebarLogin({
+  chrome, sendGAEvent,
+  signIn: (hint) => googleSignIn(hint, 'sidebar'),
+  hint: async () => { const id = await loginIdentity('auth_blocked'); return typeof id === 'string' ? id : null; },
+  afterSignIn: () => collectAndSend({ force: true }),
+});
 
 // Options-page sections the site may open directly (OPEN_OPTIONS_PAGE `hash`). Element ids in options.html.
 const EXTERNAL_OPTIONS_HASHES = new Set(['rp-auto-block']);
@@ -1600,6 +1613,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     permNudge.handle(message, _sender).then(sendResponse);
     return true;
   }
+  // #3751 the same sidebar's sign-in card for blocked installs (bg/sidebar-login.js checks the sender).
+  if (message?.type === SIDEBAR_LOGIN_MSG) {
+    sidebarLogin.handle(message, _sender).then(sendResponse);
+    return true;
+  }
   // #2821 the popup's 「팀 스킬 업데이트」 line and the options switch — extension pages only (a content script's sender.url is the site's), never a content script.
   if (message?.type === 'ct_skill_update' && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
     // #3016: the popup's required-skill line ([삭제] / ×) and the options' 「필수 팀 스킬 자동 추가」.
@@ -2200,8 +2218,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     // read sees the old episode and nothing can land between the two. 🔴 Do NOT await the read
     // before removing — a re-block arriving in that gap stamps a fresh authBlockedSince that the
     // late remove would then erase, skipping the next episode's stage-1 card (Codex R1-B1).
-    const episode = chrome.storage.local.get([...AUTH_LADDER_KEYS, AUTH_TAB_MARKER_KEY, SILENT_RECOVERED_KEY]);
-    chrome.storage.local.remove([...AUTH_LADDER_KEYS, SILENT_RECOVERED_KEY]);
+    const episode = chrome.storage.local.get([...AUTH_LADDER_KEYS, AUTH_TAB_MARKER_KEY, SILENT_RECOVERED_KEY, SIDEBAR_LOGIN_SIGNED_KEY]);
+    chrome.storage.local.remove([...AUTH_LADDER_KEYS, SILENT_RECOVERED_KEY, SIDEBAR_LOGIN_SIGNED_KEY]);
     episode.then((st) => sendGAEvent('authblock_recovered', authBlockRecoveryParams(st))).catch(() => {});
   }
 });

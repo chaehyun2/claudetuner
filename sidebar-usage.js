@@ -67,6 +67,7 @@
   let _lastSeenId = null; // last seen notice ID (persisted)
   let _ads = [];          // selected in-house ad banners for this placement
   let _nudge = null;      // providers named by the ChatGPT/Gemini access card holding the ad slot (#3570)
+  let _login = null;      // { email } of the sign-in card for a blocked install holding the ad slot (#3751)
 
   // ── i18n (minimal, sidebar only) ──
   const I18N = {
@@ -101,6 +102,11 @@
       nudge_not_using: '안 써요',
       nudge_close: '닫기',
       nudge_and: '·',
+      login_text: '사용 기록이 서버에 저장되지 않고 있어요. 한 번만 로그인하면 대시보드에 다시 쌓여요.',
+      login_as: '{0}(으)로 계속하기',
+      login_google: 'Google로 로그인',
+      login_later: '나중에',
+      login_busy: '로그인 중…',
     },
     en: {
       session: 'Session (5h)',
@@ -129,6 +135,11 @@
       nudge_not_using: "I don't use it",
       nudge_close: 'Close',
       nudge_and: ' and ',
+      login_text: "Your usage isn't being saved to your account. Sign in once and your dashboard fills up again.",
+      login_as: 'Continue as {0}',
+      login_google: 'Sign in with Google',
+      login_later: 'Later',
+      login_busy: 'Signing in…',
     },
   };
 
@@ -248,6 +259,28 @@
     // access card's one showing of the day, with its GA impression, on a card nobody sees (#3574/#3584).
     if (_enabled !== true) return;
     const round = ++_adRound;
+    // The sign-in card for a blocked install (#3751) comes first — ahead of the access card and the
+    // Premium gate. Asked before the mount too: unlike the access card, a pick spends nothing but a
+    // once-a-day GA count, and the mount draws what it decided (syncBanners).
+    const login = await askSidebarLogin('pick');
+    if (!isCurrent()) return;
+    // A "show" is taken even from an overtaken round (Codex R1-B5): the card outranks everything
+    // a later round could put in the slot, and an earlier round's access-card answer bumping
+    // _adRound must not throw it away. Re-asked at once: state that changed while this pick was in
+    // flight (sync paused, signed in) fired no listener, as no card was up yet (R1-B4).
+    if (login && login.ok === true && login.show) {
+      _login = { email: typeof login.email === 'string' ? login.email : null };
+      // _nudge is kept underneath (render prefers _login): the access card's one showing of the day is
+      // already spent, so clearing it here would lose it for the day once this card goes (Codex R2-B1).
+      _ads = [];
+      renderInlineAd();
+      resyncLogin();
+      return;
+    }
+    if (round !== _adRound) return; // a later round owns the slot now
+    // No answer keeps a card already up (a failed ask is not a "no"); a definite "no" frees the slot.
+    if (_login && !(login && login.ok === true)) return;
+    _login = null;
     // The ChatGPT/Gemini access card takes this round's slot when the SW says so (#3570) — asked
     // BEFORE the Premium gate: it is our own notice, not an ad, so ad-free users see it too. Not
     // asked before the panel has mounted (the first round runs ahead of the mount): that round
@@ -284,10 +317,131 @@
   }
 
   function renderInlineAd() {
+    if (_login) { renderLoginCard(document.getElementById('ct-sb-ad')); return; }
     if (_nudge) { renderPermNudge(document.getElementById('ct-sb-ad')); return; }
     if (!CORE || !CORE.renderSidebarAds) return;
     CORE.renderSidebarAds(document.getElementById('ct-sb-ad'), _ads,
       { placementKey: AD_PLACEMENT, lang: _lang, guard: _guard, utm: 'claude_sidebar' });
+  }
+
+  // ── Sign-in card for a blocked install (#3751) ──
+  // The SW (bg/sidebar-login.js) owns every decision — who is blocked, the [Later] snooze, the hint
+  // address, GA — and runs the Google sign-in itself. This only draws the card and relays the buttons.
+  const SIDEBAR_LOGIN_MSG = 'sidebar_login';
+  // Storage keys whose change may end the card (signed in, local-only chosen, [Later] in another tab).
+  const SIDEBAR_LOGIN_KEYS = ['extToken', 'authBlocked', 'account_deleted', 'loginCtaCollapsed', 'serverSyncPaused', 'authSilentOptOut', 'sidebarLogin'];
+  function askSidebarLogin(op, email) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: SIDEBAR_LOGIN_MSG, op, email }, (resp) => {
+          void chrome.runtime.lastError;
+          resolve(resp || null);
+        });
+      } catch { resolve(null); }
+    });
+  }
+  // The card is gone: free the slot and let a fresh round refill it (ads, or the access card).
+  function dropLogin() {
+    _login = null;
+    const slot = document.getElementById('ct-sb-ad');
+    const card = slot && slot.querySelector('.ct-sb-login');
+    if (card) card.remove();
+    if (slot && !slot.firstChild) slot.style.display = 'none';
+    // An access card that was waiting underneath comes back (re-asked, it may be answered by now).
+    if (_nudge) { renderInlineAd(); resyncPermNudge(); return; }
+    fetchAds();
+  }
+  let _loginChecking = false;
+  let _loginRecheck = false;
+  function resyncLogin() {
+    if (!_login) return;
+    if (_loginChecking) { _loginRecheck = true; return; }
+    _loginChecking = true;
+    _loginRecheck = false;
+    askSidebarLogin('still').then((resp) => {
+      _loginChecking = false;
+      if (!isCurrent() || !_login) return;
+      const drawn = document.querySelector('#ct-sb-ad .ct-sb-login');
+      // A click is being answered: that answer decides the card.
+      if (drawn && drawn.dataset.busy) { if (_loginRecheck) resyncLogin(); return; }
+      if (resp && resp.ok === true && !resp.show) { dropLogin(); return; }
+      if (_loginRecheck) { resyncLogin(); return; }
+      // A definite answer's address wins even when it is null (hint withdrawn — Codex R1-B6); only no
+      // answer keeps the one drawn.
+      const email = resp && resp.ok === true ? (typeof resp.email === 'string' ? resp.email : null) : _login.email;
+      // Same card as drawn: keep the element, so a focused button keeps focus.
+      if (drawn && email === _login.email) return;
+      _login = { email };
+      renderLoginCard(document.getElementById('ct-sb-ad'));
+    });
+  }
+  async function answerLogin(op, cardEl, buttons, primary) {
+    if (cardEl.dataset.busy) return;
+    cardEl.dataset.busy = '1';
+    buttons.forEach((b) => { b.disabled = true; });
+    const label = primary.textContent;
+    if (op === 'signin') primary.textContent = t('login_busy');
+    const resp = await askSidebarLogin(op, _login ? _login.email : null);
+    delete cardEl.dataset.busy;
+    buttons.forEach((b) => { b.disabled = false; });
+    primary.textContent = label;
+    if (!isCurrent()) return;
+    // Signed in, snoozed, or no longer blocked: the card goes. A cancelled or failed sign-in keeps it.
+    if (resp && resp.ok === true && !resp.show) { dropLogin(); return; }
+    // Kept: re-ask, because what happened elsewhere while this click was open was not applied to a
+    // busy card ([Later] in another tab, a popup sign-in — Codex R1-B3), and the address may have
+    // changed (R1-B1: the SW refused to sign in as the old one).
+    resyncLogin();
+  }
+  function renderLoginCard(slot) {
+    if (!slot || !_login) return;
+    slot.textContent = '';
+    slot.style.display = '';
+    const cardEl = document.createElement('div');
+    cardEl.className = 'ct-sb-login';
+    cardEl.style.cssText = 'position:relative;box-sizing:border-box;width:100%;margin:6px 0;padding:8px 10px;'
+      + 'border:1px solid rgba(128,128,128,0.28);border-radius:10px;font-size:12px;line-height:1.45;';
+    const tag = document.createElement('div');
+    tag.className = 'text-text-500';
+    tag.style.cssText = 'font-size:10px;font-weight:600;margin-bottom:3px;padding-right:18px;';
+    tag.textContent = t('nudge_tag');
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'text-text-500';
+    close.setAttribute('aria-label', t('login_later'));
+    close.title = t('login_later');
+    close.textContent = '×';
+    close.style.cssText = 'position:absolute;top:2px;right:4px;width:24px;height:24px;border:none;background:none;'
+      + 'cursor:pointer;font-size:14px;line-height:24px;padding:0;color:inherit;';
+    const text = document.createElement('div');
+    text.className = 'text-text-300';
+    text.textContent = t('login_text');
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;';
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.textContent = _login.email ? t('login_as').replace('{0}', _login.email) : t('login_google');
+    go.style.cssText = 'border:none;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;'
+      + 'background:#7C3AED;color:#fff;cursor:pointer;max-width:100%;overflow-wrap:anywhere;text-align:left;';
+    const later = document.createElement('button');
+    later.type = 'button';
+    later.className = 'text-text-500';
+    later.textContent = t('login_later');
+    later.style.cssText = 'border:none;background:none;padding:4px 6px;font-size:12px;cursor:pointer;color:inherit;';
+    const buttons = [close, go, later];
+    // 🔴 Only a click the person made (Codex R1-B2): claude.ai's own scripts can dispatch a click on
+    // this button, and the sign-in may need no window at all (prompt=none for the named account).
+    const onReal = (op) => (ev) => { if (ev && ev.isTrusted === true) answerLogin(op, cardEl, buttons, go); };
+    go.addEventListener('click', onReal('signin'));
+    later.addEventListener('click', onReal('later'));
+    close.addEventListener('click', onReal('later'));
+    row.appendChild(go);
+    row.appendChild(later);
+    cardEl.appendChild(tag);
+    cardEl.appendChild(close);
+    cardEl.appendChild(text);
+    cardEl.appendChild(row);
+    slot.appendChild(cardEl);
   }
 
   // ── ChatGPT/Gemini access card (#3570) ──
@@ -338,7 +492,8 @@
   let _nudgeChecking = false;
   let _nudgeRecheck = false;
   function resyncPermNudge() {
-    if (!_nudge) return;
+    // The sign-in card (#3751) outranks this one: never draw over it. dropLogin re-asks once it goes (R3-B1).
+    if (!_nudge || _login) return;
     if (_nudgeChecking) { _nudgeRecheck = true; return; }
     _nudgeChecking = true;
     _nudgeRecheck = false;
@@ -346,6 +501,7 @@
     askPermNudge('still', asked).then((resp) => {
       _nudgeChecking = false;
       if (!isCurrent()) return;
+      if (_login) return; // the sign-in card took the slot while this was in flight (R3-B1)
       // The card was replaced while this was in flight: a re-ask queued meanwhile is for the NEW
       // card (e.g. its re-mount) — run it rather than drop it with this stale answer (R3-B1).
       if (_nudge !== asked) { if (_nudgeRecheck) resyncPermNudge(); return; }
@@ -639,7 +795,8 @@
   // exit of renderPanelBody(), including its early return for the no-data state.
   function syncBanners() {
     if (_notices.length > 0) renderInlineNotice();
-    if (_nudge) resyncPermNudge();
+    if (_login) resyncLogin();
+    else if (_nudge) resyncPermNudge();
     else if (_ads.length > 0) renderInlineAd();
   }
 
@@ -1070,6 +1227,7 @@
     if (CORE && CORE.syncSidebarFoldChange && CORE.syncSidebarFoldChange(changes, area)) syncFold();
     // Notices read in another claude.ai panel (the Duet card shares the key) → drop the badge here too.
     if (area === 'local' && changes.ct_last_seen_notice_id) { _lastSeenId = changes.ct_last_seen_notice_id.newValue ?? null; updateBellBadge(); }
+    if (area === 'local' && _login && SIDEBAR_LOGIN_KEYS.some((k) => changes[k])) resyncLogin();
     if (area === 'local' && changes.ct_entitlement) { if (_enabled) fetchAds(); return; } // a disabled panel has no slot to refresh (Codex U3 2R #7)
     if (area !== 'sync') return;
     if (changes.sidebarUsageEnabled) {
