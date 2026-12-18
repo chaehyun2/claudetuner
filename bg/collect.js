@@ -26,6 +26,7 @@ import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUT
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS, isUsableTab } from '../vendor-ai/sites.js';
 import { upsertClaudeOrg, shouldKeepSkippedOrg } from './org-merge.js';
+import { claudeCollectTargets } from './plan-label.js';
 import { noteProviderSuccess, reportClaudeCollectFail } from './provider-state.js';
 import { getRecDismiss, recDismissActive } from './rec-dismiss.js';
 import { isHeartbeatDue, nextHeartbeatRetry, HEARTBEAT_RETRY_KEY } from './heartbeat.js';
@@ -1641,13 +1642,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // Determine target orgs: exclude API + exclude Free if multi-org.
       // No client-side count cap — the server's selected_orgs decides what is
       // persisted; non-selected orgs come back as {skipped:true, skip_org:true}.
-      const isMultiOrg = orgList.filter(o => detectPlan(o) !== 'API').length > 1;
-      const monitorableOrgs = orgList.filter(o => {
-        const p = detectPlan(o);
-        if (p === 'API') return false;
-        if (isMultiOrg && p === 'Free') return false;
-        return true;
-      });
+      const monitorableOrgs = claudeCollectTargets(orgList); // bg/plan-label.js — shared with the desktop app
       const targetOrgs = monitorableOrgs;
 
       // Collect additional orgs beyond primary (continue collecting other orgs on individual failure)

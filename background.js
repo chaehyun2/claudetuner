@@ -68,6 +68,9 @@ import { registerPromptsHandler, handlePromptExternal } from './bg/prompts.js';
 import { handleSkillImportExternal, SKILL_APPLY, SKILL_REMOVE } from './bg/skills-import.js';
 import { handleSkillTrackExternal } from './bg/skill-update.js';
 import { refreshSeatChecks, getSeatChecks, answerSeatCheck, seatCheckIdFromNotif } from './bg/seat-checks.js';
+import { runSeatOrders, maybeRunSeatOrders } from './bg/team-seat-orders.js';
+import { refreshTeamBilling } from './bg/team-billing.js';
+import { refreshTeamActivity } from './bg/team-activity.js';
 import { refreshVatNotices, getVatNotices, dismissVatNotice, isVatNoticeNotif } from './bg/vat-notices.js';
 import { buildWelcomeUrl, runWhatsNewOnUpdate, reportWhatsNewLogin, accountAppeared, WN_OPTOUT_KEY } from './bg/whats-new.js';
 import { REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './bg/review-nudge.js';
@@ -1402,6 +1405,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     // Server-signaled push: run every poll tick, independent of collection success, so a
     // momentary collection failure never suppresses a launch push (throttled + deduped inside).
     checkPromoPush();
+    // #3781 claude.ai Team seat orders — only for a browser that recently looked like a Team admin, ≤ every 5 min.
+    await maybeRunSeatOrders().catch(() => {});
   }
   // Weekly report
   if (alarm.name === ALARM_WEEKLY_REPORT) {
@@ -1416,6 +1421,9 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     // #3089 B3: an admin's seat-confirmation request — the same slow timer, never the collection hot path.
     await refreshSeatChecks().catch(() => {});
     await refreshVatNotices().catch(() => {});   // #3418 team admin's VAT note — the same slow timer
+    await runSeatOrders().catch(() => {});       // #3781 seat orders this account placed — the same slow timer
+    await refreshTeamBilling().catch(() => {});  // #3791 a claude.ai Team owner's bill, once a day — the same slow timer
+    await refreshTeamActivity().catch(() => {}); // claude.ai Team members' 30-day activity, once a day — the same slow timer
     return;
   }
   if (alarm.name === ALARM_SKILL_UPDATE) {
@@ -1627,6 +1635,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       : message.op === 'req_dismiss' ? skillUpdater.reqDismiss(message.team_id)
       : skillUpdater.state();
     run.then(sendResponse, () => sendResponse({ ok: false }));
+    return true;
+  }
+  // #3781 the 「Team 시트 관리」 page asks to run this account's open seat orders now — extension pages only.
+  if (message?.type === 'SEAT_ORDERS_RUN'
+    && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
+    runSeatOrders().then((ran) => sendResponse({ ran }), () => sendResponse(null));
     return true;
   }
   // #3089 B3 the popup's seat-confirmation card — extension pages only (same check as ct_skill_update above).

@@ -1,11 +1,11 @@
-import { PLAN_HIERARCHY, PLAN_API_MAP, SEAT_TIER_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY } from './constants.js';
+import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY } from './constants.js';
 import { bt } from './i18n.js';
 import { fetchClaudeApi } from './api.js';
 import { getConfig, getLastStatus, authedFetch } from './storage.js';
 import { logNotification, createCountedNotification } from './notifications.js';
 import { resetIcon , badgeLockedByAuthBlock, updateBadgeForSelectedOrg } from './badge.js';
 import { recordRecDismiss, clearDismissedClaudeRec } from './rec-dismiss.js';
-import { detectPlan } from './plan-label.js';
+import { detectPlan, planFromSeatTier } from './plan-label.js';
 import { planDisplayName } from '../ui/util.js';
 import { pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS } from '../vendor-ai/sites.js';
@@ -113,33 +113,9 @@ export async function fetchSubscriptionInfo(orgUuid) {
   return info;
 }
 
-// === Plan detection === (bg/plan-label.js — import-light, shared with bg/compare.js)
-export { detectPlan };
-
-// Plans a `team_*` seat must not override: Enterprise seats are reported as-is, and an API-only
-// org has no claude.ai seat to speak of.
-const SEAT_TIER_OVERRIDE_EXEMPT = ['Enterprise', 'API'];
-
-// Seat tier → plan label. A `team_*` seat outranks capabilities (#1891): variant Team orgs
-// (nonprofit, labs) carry capabilities containing "pro"/"max", so detectPlan() calls them Pro or
-// Max 5x, and the refinement that only ran for plan === 'Team' never got to see the seat.
-// 🔴 The caller must pass the seat tier of THIS org's membership. A tier borrowed from another org
-// (the memberships[0] fallback) would turn a personal Pro into Team.
-// No seat tier → plan unchanged, so a bare 'Team' stays bare: the caller has NOT observed Standard,
-// it has observed nothing, and keeping the two distinguishable is what lets #969 be fixed at the
-// source rather than guessed at downstream.
-export function planFromSeatTier(plan, seatTier) {
-  if (!seatTier) return plan;
-  const teamSeat = seatTier.startsWith('team_');
-  if (plan !== 'Team' && !(teamSeat && !SEAT_TIER_OVERRIDE_EXEMPT.includes(plan))) return plan;
-  if (SEAT_TIER_MAP[seatTier]) return SEAT_TIER_MAP[seatTier];
-  if (teamSeat && seatTier.endsWith('_premium')) return 'Team Premium';
-  if (teamSeat && seatTier.endsWith('_standard')) return 'Team Standard';
-  // An unmapped tier (a new 'team_tier_N' Anthropic adds) would otherwise become Team Standard
-  // with no trace — the same silent downgrade as a missing tier, just from a different cause.
-  console.warn(`[Claude Tuner] unmapped seat_tier "${seatTier}" — falling back to Team Standard (#969)`);
-  return 'Team Standard';
-}
+// === Plan detection === (bg/plan-label.js — import-light, shared with bg/compare.js and the desktop app)
+// planFromSeatTier moved there verbatim (#2153 A0) so the desktop collector refines plans with the SAME rule.
+export { detectPlan, planFromSeatTier };
 
 // Does this account hold a CONSUMER workspace (Free/Pro/Max)? The Grove "help improve Claude"
 // setting is account-level but only applies to consumer workspaces — Team/Enterprise run under

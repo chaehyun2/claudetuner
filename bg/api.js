@@ -34,6 +34,17 @@ function httpError(status, code) {
 /** A write pinned with `expectAccount` was not sent: claude.ai is signed in as another account (or could not say).
  *  The throws below spell it out — test/claude-ga-reason-guard.mjs reads literal codes. */
 export const ERR_ACCOUNT_MISMATCH = 'err_account_mismatch';
+/** A write with `guardGets` ([{path, expect}], `expect` = canonJson text of the planned answer) was not sent: one of the
+ *  guarded reads no longer answered that. Text, not the object: executeScript drops null-valued keys from its args. */
+export const ERR_GUARD_CHANGED = 'err_guard_changed';
+
+// Key-order-free JSON text, for `guardGets`. 🪤 fetchViaTab's injected function cannot call this (it runs in the page),
+// so it carries the same few lines inline — change both together.
+export function canonJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonJson).join(',')}]`;
+  if (v && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonJson(v[k])}`).join(',')}}`;
+  return JSON.stringify(v);
+}
 
 export async function fetchClaudeApi(path, options = {}) {
   const fullUrl = `${CLAUDE_API_BASE}${path}`;
@@ -62,7 +73,14 @@ export async function fetchClaudeApi(path, options = {}) {
     console.log('[Claude Tuner] No Claude.ai tab, using cookie fallback');
   }
 
-  // Fallback: cookie-based direct call. A write pinned to an account checks it first on this path too (R1-B1).
+  // Fallback: cookie-based direct call. Guarded reads first, then the account as the LAST request before the write
+  // (R1-B1 · deploy-1.59.8 R1-B3: an account check before the guarded reads let a sign-in switched during them write as
+  // another owner of the same org — the org's reads answer the same for both).
+  for (const g of options.guardGets || []) {
+    let now;
+    try { now = await fetchWithCookies(`${CLAUDE_API_BASE}${g.path}`, {}); } catch { throw new Error('err_guard_changed'); }
+    if (canonJson(now) !== g.expect) throw new Error('err_guard_changed');
+  }
   if (options.expectAccount) {
     let who = null;
     try { who = (await fetchWithCookies(`${CLAUDE_API_BASE}/api/account`, {}))?.uuid || null; } catch (e) { who = null; }
@@ -94,7 +112,7 @@ export async function fetchViaTab(tabId, fullUrl, options) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: 'MAIN',
-    func: async (url, method, body, headers, binary, accept, multipart, expectAccount) => {
+    func: async (url, method, body, headers, binary, accept, multipart, expectAccount, guardGets) => {
       try {
         const opts = {
           method: method || 'GET',
@@ -111,15 +129,29 @@ export async function fetchViaTab(tabId, fullUrl, options) {
           form.append(multipart.field, new File([bytes], multipart.name, { type: multipart.type }));
           for (const [k, v] of Object.entries(multipart.fields || {})) form.append(k, v);
           opts.body = form;
-          // The claude.ai account, read here as the request just before the write — no background round trip or tab
-          // re-pick in between (batch 1.56.15 R1-B1). Without a conditional write the race itself remains (§15-2 ⑦).
-          if (expectAccount) {
-            let who = null;
-            try { const a = await fetch('/api/account', { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } }); who = a.ok ? (await a.json())?.uuid : null; } catch { who = null; }
-            if (who !== expectAccount) return { _err: true, status: 0, accountMismatch: true };
-          }
         } else if (body && method && method !== 'GET') {
           opts.body = typeof body === 'string' ? body : JSON.stringify(body);
+        }
+        // Guarded reads, right here before the write with no round trip in between: if any answers something other
+        // than what the caller planned on, nothing is sent (seat reduction R5-B1 — claude.ai has no conditional write).
+        // Same lines as canonJson in this file — keep them together.
+        if (guardGets && guardGets.length && method && method !== 'GET') {
+          const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]`
+            : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v));
+          for (const g of guardGets) {
+            let now = null;
+            try { const r = await fetch(g.path, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } }); now = r.ok ? await r.json() : null; } catch { now = null; }
+            if (now === null || canon(now) !== g.expect) return { _err: true, status: 0, guardChanged: true };
+          }
+        }
+        // The claude.ai account, read here as the LAST request before the write — after the guarded reads, which answer
+        // the same for every owner of the org (deploy-1.59.8 R1-B3) — no background round trip or tab re-pick in between
+        // (batch 1.56.15 R1-B1). Every pinned write, not only uploads: a DELETE or a seat PUT pinned to an account was sent
+        // unchecked on this path (seat admin R1-B3). Without a conditional write the race itself remains (§15-2 ⑦).
+        if (expectAccount && method && method !== 'GET') {
+          let who = null;
+          try { const a = await fetch('/api/account', { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } }); who = a.ok ? (await a.json())?.uuid : null; } catch { who = null; }
+          if (who !== expectAccount) return { _err: true, status: 0, accountMismatch: true };
         }
         const resp = await fetch(url, opts);
         if (!resp.ok) {
@@ -153,11 +185,13 @@ export async function fetchViaTab(tabId, fullUrl, options) {
       }
     },
     args: [fullUrl, options.method || 'GET', options.body || null, options.headers || {}, options.binary || 0,
-      options.binary ? ACCEPT_ANY : 'application/json', options.multipart || null, options.expectAccount || null],
+      options.binary ? ACCEPT_ANY : 'application/json', options.multipart || null, options.expectAccount || null,
+      options.guardGets || null],
   });
 
   const result = results?.[0]?.result;
   if (result && result.accountMismatch) throw new Error('err_account_mismatch');   // nothing was sent
+  if (result && result.guardChanged) throw new Error('err_guard_changed');            // nothing was sent
   if (!result || result._err) {
     const status = result?.status || 'unknown';
     const body = result?.body || '';

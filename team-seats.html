@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Claude Tuner — Team seats</title>
+  <script src="theme-init.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    :root { --bg-body: #f5f5f4; --bg-card: #ffffff; --border: #e5e7eb; --text-primary: #1e1b4b; --text-secondary: #4b5563; --accent: #7c3aed; --accent-hover: #6d28d9; --ok: #15803d; --warn: #b45309; --err: #b91c1c; --row-hi: #f5f3ff; }
+    [data-theme="dark"] { --bg-body: #0f1419; --bg-card: #1a1f2e; --border: #2d3748; --text-primary: #F0F0F0; --text-secondary: #A0AEC0; --accent: #8b5cf6; --accent-hover: #7c3aed; --ok: #4ade80; --warn: #fbbf24; --err: #f87171; --row-hi: #241f3a; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: var(--bg-body); color: var(--text-primary); font-size: 14px; line-height: 1.5; }
+    html[lang="ko"] body { word-break: keep-all; overflow-wrap: break-word; }
+    main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h2 { font-size: 15px; margin: 0 0 10px; }
+    .lead { color: var(--text-secondary); margin: 0 0 20px; }
+    section { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+    .muted { color: var(--text-secondary); }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .err { color: var(--err); }
+    input[type="number"] { width: 80px; }
+    select, input[type="search"], input[type="number"] { font: inherit; color: inherit; background: var(--bg-body); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    th { font-size: 12px; color: var(--text-secondary); font-weight: 600; }
+    td.num { font-variant-numeric: tabular-nums; }
+    tr.changed td { background: var(--row-hi); }
+    .btn { font: inherit; font-weight: 600; border: none; border-radius: 8px; padding: 8px 16px; background: var(--accent); color: #fff; cursor: pointer; }
+    .btn:hover { background: var(--accent-hover); }
+    .btn:disabled { opacity: .5; cursor: default; }
+    .btn-plain { font: inherit; background: none; border: 1px solid var(--border); color: inherit; border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+    ul.plain { margin: 6px 0 0; padding-left: 18px; }
+    .table-wrap { max-height: 520px; overflow: auto; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 data-i18n="ts_title"></h1>
+    <p class="lead" data-i18n="ts_lead"></p>
+
+    <section id="ts-account">
+      <div class="row">
+        <span id="ts-who" class="muted"></span>
+        <label class="row" id="ts-org-wrap" hidden><span data-i18n="ts_org"></span><select id="ts-org"></select></label>
+        <button class="btn-plain" id="ts-reload" type="button" data-i18n="ts_reload"></button>
+      </div>
+      <p id="ts-status" role="status" class="muted"></p>
+      <!-- Outside #ts-body: the outcome of an apply stays visible even when the reload after it fails (R1-B5). -->
+      <ul id="ts-results" class="plain"></ul>
+    </section>
+
+    <div id="ts-body" hidden>
+      <section>
+        <h2 data-i18n="ts_seats_title"></h2>
+        <table>
+          <thead><tr><th data-i18n="ts_col_tier"></th><th data-i18n="ts_col_used"></th><th data-i18n="ts_col_bought"></th><th data-i18n="ts_col_free"></th></tr></thead>
+          <tbody id="ts-seats"></tbody>
+        </table>
+        <p class="muted" data-i18n="ts_billing_note"></p>
+        <p id="ts-perms"></p>
+        <p id="ts-inconsistent" class="warn" data-i18n="ts_inconsistent" hidden></p>
+      </section>
+
+      <!-- Purchased quantity, lowering only (owner, billing:account:update). Hidden without that permission. -->
+      <section id="ts-reduce" hidden>
+        <h2 data-i18n="ts_reduce_title"></h2>
+        <p class="muted" data-i18n="ts_reduce_note"></p>
+        <p id="ts-reduce-sched" class="muted" hidden></p>
+        <p id="ts-reduce-status" class="muted" hidden></p>
+        <table id="ts-reduce-table">
+          <thead><tr><th data-i18n="ts_col_tier"></th><th data-i18n="ts_reduce_col_held"></th><th data-i18n="ts_col_bought"></th><th data-i18n="ts_reduce_col_next"></th><th data-i18n="ts_reduce_col_target"></th></tr></thead>
+          <tbody id="ts-reduce-rows"></tbody>
+        </table>
+        <div class="row" style="margin-top: 12px;">
+          <button class="btn-plain" id="ts-reduce-preview" type="button" data-i18n="ts_reduce_preview" disabled></button>
+        </div>
+        <ul id="ts-reduce-errors" class="plain err"></ul>
+        <p id="ts-reduce-quote" hidden></p>
+        <div id="ts-reduce-apply-row" class="row" style="margin-top: 12px;" hidden>
+          <label class="row"><input type="checkbox" id="ts-reduce-confirm"><span id="ts-reduce-confirm-text"></span></label>
+          <button class="btn" id="ts-reduce-apply" type="button" data-i18n="ts_reduce_apply" disabled></button>
+        </div>
+      </section>
+
+      <section>
+        <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
+          <h2 data-i18n="ts_members_title" style="margin:0"></h2>
+          <div class="row">
+            <input type="search" id="ts-filter" data-i18n-placeholder="ts_filter_ph">
+            <select id="ts-tier-filter"></select>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th data-i18n="ts_col_name"></th><th data-i18n="ts_col_role"></th><th data-i18n="ts_col_current"></th><th data-i18n="ts_col_new"></th></tr></thead>
+            <tbody id="ts-members"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="ts-plan-box">
+        <h2 data-i18n="ts_plan_title"></h2>
+        <p id="ts-plan-empty" class="muted" data-i18n="ts_plan_empty"></p>
+        <ul id="ts-plan" class="plain"></ul>
+        <ul id="ts-plan-errors" class="plain err"></ul>
+        <div id="ts-apply-row" class="row" style="margin-top: 12px;" hidden>
+          <label class="row"><input type="checkbox" id="ts-confirm"><span id="ts-confirm-text"></span></label>
+          <button class="btn" id="ts-apply" type="button" data-i18n="ts_apply" disabled></button>
+          <button class="btn-plain" id="ts-clear" type="button" data-i18n="ts_clear"></button>
+        </div>
+      </section>
+
+      <section>
+        <h2 data-i18n="ts_log_title"></h2>
+        <ul id="ts-log" class="plain muted"></ul>
+      </section>
+    </div>
+  </main>
+  <script src="i18n.js"></script>
+  <script type="module" src="ui/team-seats-page.js"></script>
+</body>
+</html>
