@@ -58,14 +58,17 @@ async function loadPermissions(orgUuid) {
   }
 }
 
+// Each member carries `pagePath`, the members page it was read from — the seat write re-reads that page in the claude.ai
+// tab right before the PUT (guardMember, #3800 seat-exec R4-B3).
 export async function loadMembers(orgUuid) {
-  const rows = [];
+  const out = [];
   for (let page = 0; page < MAX_MEMBER_PAGES; page++) {
-    const res = await api(endpoints.members(orgUuid, page * MEMBERS_PAGE_SIZE, MEMBERS_PAGE_SIZE));
+    const pagePath = endpoints.members(orgUuid, page * MEMBERS_PAGE_SIZE, MEMBERS_PAGE_SIZE);
+    const res = await api(pagePath);
     const data = Array.isArray(res?.data) ? res.data : null;
     if (!data) throw new Error('members_v2 answered without a data list');
-    rows.push(...data);
-    if (data.length < MEMBERS_PAGE_SIZE) return flattenMembers(rows);
+    out.push(...flattenMembers(data).map((m) => ({ ...m, pagePath })));
+    if (data.length < MEMBERS_PAGE_SIZE) return out;
   }
   throw new Error(`more than ${MAX_MEMBER_PAGES * MEMBERS_PAGE_SIZE} members — refusing to work from a partial list`);
 }
@@ -153,21 +156,23 @@ export async function applySeatChanges(orgUuid, changes, { accountUuid, beforeWr
       // never 「outcome unknown」, and the member is not re-read as if it might have been written (deploy-1.59.8 R2-B3).
       let sent = false;
       try {
-        // The member as claude.ai has it now: a seat another admin changed since the plan's read is left alone (R1-B5).
-        const cur = (await loadMembers(orgUuid)).find((m) => m.uuid === mv.uuid);
-        if (!cur || cur.tier !== mv.from || cur.email !== mv.email) {
-          const done = { ...entry, ok: false, error: 'seat_changed', now: cur ? cur.tier : null };
-          results.push(done);
-          await log([done]);
-          failure = 'seat_changed';
-          break;
-        }
         if (mv.to !== NO_SEAT && !((await loadFree(orgUuid))[mv.to] > 0)) {
           // Nothing sent for this move: the seat it needs is gone (R1-B7). Never buy one.
           const done = { ...entry, ok: false, error: 'no_free_seat' };
           results.push(done);
           await log([done]);
           failure = 'no_free_seat';
+          break;
+        }
+        // The member as claude.ai has it now: a seat another admin changed since the plan's read is left alone (R1-B5).
+        // The LAST claude.ai read before the PUT (#3800 R1-B4): read before the free-seat check, a change made during
+        // that check was written over.
+        const cur = (await loadMembers(orgUuid)).find((m) => m.uuid === mv.uuid);
+        if (!cur || cur.tier !== mv.from || cur.email !== mv.email) {
+          const done = { ...entry, ok: false, error: 'seat_changed', now: cur ? cur.tier : null };
+          results.push(done);
+          await log([done]);
+          failure = 'seat_changed';
           break;
         }
         if (beforeWrite && !(await beforeWrite())) {
@@ -184,6 +189,9 @@ export async function applySeatChanges(orgUuid, changes, { accountUuid, beforeWr
           body: JSON.stringify({ seat_tier: mv.to }),
           headers: { 'Content-Type': 'application/json', ...ANTHROPIC_HEADERS },
           expectAccount: accountUuid,
+          // The members are read page by page: a seat changed on an earlier page while a later one was read passed the
+          // check above. The claude.ai tab re-reads this member's page right before the PUT (R4-B3).
+          guardMember: { path: cur.pagePath, uuid: mv.uuid, tier: mv.from, none: NO_SEAT },
         });
         const ok = res?.seat_tier === mv.to;
         const done = { ...entry, ok, got: res?.seat_tier ?? null };
@@ -325,7 +333,7 @@ function quoteDrift(quote, r) {
  * POST itself.
  * @returns {{ ok: boolean, refused?: string[], error?: string, problems?: string[], scheduled?: object, logError?: string }}
  */
-export async function applyReduction(orgUuid, quote, { accountUuid } = {}) {
+export async function applyReduction(orgUuid, quote, { accountUuid, beforeWrite } = {}) {
   return navigator.locks.request(APPLY_LOCK, { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error('team_seats_busy');
     const account = await loadAccount();
@@ -352,6 +360,11 @@ export async function applyReduction(orgUuid, quote, { accountUuid } = {}) {
     if (recheckBeforeWrite({ plan: before.plan, before: before.billing, fresh, want: quote.want }).length) {
       await log({ reduce: 'refused', ok: false, error: 'changed_since_preview' });
       return { ok: false, refused: ['changed_since_preview'], logError };
+    }
+    // The caller's own last word (the order executor: the Tuner sign-in that claimed the order is still this browser's).
+    if (beforeWrite && !(await beforeWrite())) {
+      await log({ reduce: 'refused', ok: false, error: 'caller_changed' });
+      return { ok: false, refused: ['caller_changed'], logError };
     }
     let failure = null;
     try {

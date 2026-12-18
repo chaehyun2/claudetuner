@@ -46,6 +46,18 @@ export function canonJson(v) {
   return JSON.stringify(v);
 }
 
+/** `guardMember` ({path, uuid, tier, none}): one member's seat, read from the members page that held them, must still be
+ *  `tier` (`none` = the value meaning 「no seat」) — the whole page cannot be compared, other rows change on their own
+ *  (#3800 seat-exec R4-B3). 🪤 fetchViaTab's injected function repeats this check inline — change both together. */
+export function memberStillOn(page, g) {
+  const row = (Array.isArray(page?.data) ? page.data : []).find((x) => x?.type === 'member' && x.member?.account?.uuid === g.uuid);
+  return !!row && (row.member.seat_tier || g.none) === g.tier;
+}
+
+/** A claude.ai tab of the regular profile. An incognito tab is another cookie store — another person may be signed in
+ *  there — and what is read through it would be sent as this browser's account (#3800 seat-exec R4-B2). */
+export const isRegularClaudeTab = (t) => isUsableTab(t) && !t.incognito;
+
 export async function fetchClaudeApi(path, options = {}) {
   const fullUrl = `${CLAUDE_API_BASE}${path}`;
 
@@ -53,7 +65,7 @@ export async function fetchClaudeApi(path, options = {}) {
   // 🔴 A discarded/frozen tab has no document — injecting into it operates on nothing (and is the
   // package's browser-crash suspect). Only usable tabs are tried (vendor-ai `isUsableTab`, #2054);
   // none left = the fallback path, as with no tab at all.
-  const tabs = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).filter(isUsableTab);
+  const tabs = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).filter(isRegularClaudeTab);
   let tabErrorMsg = '';
 
   if (tabs.length > 0) {
@@ -80,6 +92,11 @@ export async function fetchClaudeApi(path, options = {}) {
     let now;
     try { now = await fetchWithCookies(`${CLAUDE_API_BASE}${g.path}`, {}); } catch { throw new Error('err_guard_changed'); }
     if (canonJson(now) !== g.expect) throw new Error('err_guard_changed');
+  }
+  if (options.guardMember) {
+    let page = null;
+    try { page = await fetchWithCookies(`${CLAUDE_API_BASE}${options.guardMember.path}`, {}); } catch { page = null; }
+    if (!memberStillOn(page, options.guardMember)) throw new Error('err_guard_changed');
   }
   if (options.expectAccount) {
     let who = null;
@@ -112,7 +129,7 @@ export async function fetchViaTab(tabId, fullUrl, options) {
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: 'MAIN',
-    func: async (url, method, body, headers, binary, accept, multipart, expectAccount, guardGets) => {
+    func: async (url, method, body, headers, binary, accept, multipart, expectAccount, guardGets, guardMember) => {
       try {
         const opts = {
           method: method || 'GET',
@@ -143,6 +160,17 @@ export async function fetchViaTab(tabId, fullUrl, options) {
             try { const r = await fetch(g.path, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } }); now = r.ok ? await r.json() : null; } catch { now = null; }
             if (now === null || canon(now) !== g.expect) return { _err: true, status: 0, guardChanged: true };
           }
+        }
+        // One member's seat, re-read here (same check as memberStillOn in this file — keep them together, R4-B3).
+        if (guardMember && method && method !== 'GET') {
+          let still = false;
+          try {
+            const r = await fetch(guardMember.path, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+            const page = r.ok ? await r.json() : null;
+            const row = (Array.isArray(page?.data) ? page.data : []).find((x) => x?.type === 'member' && x.member?.account?.uuid === guardMember.uuid);
+            still = !!row && (row.member.seat_tier || guardMember.none) === guardMember.tier;
+          } catch { still = false; }
+          if (!still) return { _err: true, status: 0, guardChanged: true };
         }
         // The claude.ai account, read here as the LAST request before the write — after the guarded reads, which answer
         // the same for every owner of the org (deploy-1.59.8 R1-B3) — no background round trip or tab re-pick in between
@@ -186,7 +214,7 @@ export async function fetchViaTab(tabId, fullUrl, options) {
     },
     args: [fullUrl, options.method || 'GET', options.body || null, options.headers || {}, options.binary || 0,
       options.binary ? ACCEPT_ANY : 'application/json', options.multipart || null, options.expectAccount || null,
-      options.guardGets || null],
+      options.guardGets || null, options.guardMember || null],
   });
 
   const result = results?.[0]?.result;

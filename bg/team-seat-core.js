@@ -376,6 +376,28 @@ export function planSeatReduction({ allocations, scheduled, counts, want, now = 
   return { itemAllocations: target, base, current, changes, errors, issues };
 }
 
+/**
+ * #3800 quantity orders: each seat type's next-renewal target = the seats it holds (members + pending invites), never
+ * under the plan's minimum, never over what is bought now (that would buy). `want` names only the types whose target
+ * differs from their base (the scheduled quantity, else bought now) — so nothing is sent when the counts already match.
+ * A type claude.ai does not let us lower at the renewal (sales-managed, another reduction behaviour) is left out: its base
+ * stays as it is. Throws on unreadable counts (planSeatReduction's own rule).
+ */
+export function reduceTargets({ allocations, scheduled, counts }) {
+  const used = counts?.by_seat_tier;
+  const invites = counts?.pending_invites_by_seat_tier;
+  if (!isCountMap(used) || !isCountMap(invites)) throw new Error('members/counts is missing or malformed — refusing to plan');
+  const want = {};
+  for (const a of allocations) {
+    if (a.salesManaged || a.reductionBehavior !== REDUCTION_BEHAVIOR) continue;
+    const held = (used[a.seatTier] || 0) + (invites[a.seatTier] || 0);
+    const target = Math.min(a.current, Math.max(held, a.min));
+    const base = scheduled?.future?.[a.itemType] ?? a.current;
+    if (target !== base) want[a.seatTier] = target;
+  }
+  return want;
+}
+
 // The server's price preview for the plan must show a pure reduction: nothing charged now, every item at the planned
 // quantity, no item going up, and each lowered item taking effect at the next renewal. Returns problems ([] = fine).
 export function checkReductionPreview(preview, plan) {
@@ -547,7 +569,7 @@ const lowerCurrency = (v) => (typeof v === 'string' && /^[a-z]{3}$/i.test(v) ? v
  * @param sub         subscription_details (only status / billing_interval / next_charge_date / currency are read)
  * @param upcoming    /api/stripe/{org}/upcoming_invoice
  */
-export function buildTeamBillingReport({ allocations, scheduled, sub, upcoming }) {
+export function buildTeamBillingReport({ allocations, scheduled, sub, upcoming, counts = null }) {
   if (!Array.isArray(allocations) || !allocations.length) throw new Error('no seat allocations');
   let effective = null;
   if (scheduled) {
@@ -555,9 +577,14 @@ export function buildTeamBillingReport({ allocations, scheduled, sub, upcoming }
     // A schedule we cannot date would show as "no change"; report nothing instead.
     if (!effective) throw new Error('scheduled seat change without a readable effective date');
   }
+  const okCounts = isCountMap(counts?.by_seat_tier) && isCountMap(counts?.pending_invites_by_seat_tier);
   const seats = allocations.map((a) => {
     const f = scheduled ? scheduled.future[a.itemType] : undefined;
-    return { item_type: a.itemType, seat_tier: a.seatTier, bought: a.current, scheduled: Number.isInteger(f) && f >= 0 ? f : null };
+    // #3800: seats in use and pending invites of this type (members/counts) — the team dashboard's 「empty seats」. Unread
+    // counts → null (unknown, never 0).
+    const n = (m) => (okCounts && Number.isInteger(m[a.seatTier] ?? 0) && (m[a.seatTier] ?? 0) >= 0 ? (m[a.seatTier] ?? 0) : null);
+    return { item_type: a.itemType, seat_tier: a.seatTier, bought: a.current, scheduled: Number.isInteger(f) && f >= 0 ? f : null,
+      assigned: n(counts?.by_seat_tier), invites: n(counts?.pending_invites_by_seat_tier) };
   });
   const anyScheduled = seats.some((s) => s.scheduled !== null);
   const inv = upcoming?.invoice;

@@ -13,7 +13,7 @@ import { scopedLimitsForDisplay } from './scoped-limits.js';
 import { noteUpgradeRequired, isUpgradePostSuppressed, clearUpgradeBlocked } from './upgrade-gate.js';
 import { getCadence, isCollectionPaused, applyServerCadence, pruneStreamCadence } from './cadence-config.js';
 import { bgLang, bt } from './i18n.js';
-import { fetchClaudeApi, fetchWithCookies, normalizeResetTime } from './api.js';
+import { fetchClaudeApi, fetchWithCookies, normalizeResetTime, isRegularClaudeTab } from './api.js';
 import { updateBadgeForSelectedOrg, getSelectedOrgUsage, paintClaudeFailureBadge, refreshRecNotice } from './badge.js';
 import { checkCollectFailNotification, checkUsageAlerts, logNotification, createCountedNotification } from './notifications.js';
 import { checkPromoPush } from './notif-promo-push.js';
@@ -24,7 +24,8 @@ import {
 } from './plan.js';
 import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, consentUiFor } from './plan-auto.js';
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
-import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS, isUsableTab } from '../vendor-ai/sites.js';
+import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_SESSION_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS } from '../vendor-ai/sites.js';
+import { browserSessionFingerprint, cacheMatchesSession, provenClaudeAccount, AMBIGUOUS_SESSION } from './claude-account-proof.js';
 import { upsertClaudeOrg, shouldKeepSkippedOrg } from './org-merge.js';
 import { claudeCollectTargets } from './plan-label.js';
 import { noteProviderSuccess, reportClaudeCollectFail } from './provider-state.js';
@@ -329,6 +330,20 @@ async function noteClaudeCollected(account) {
   } catch (_) { /* disclosure bookkeeping must never fail a collection */ }
 }
 
+// #3800: the claude.ai session this cycle runs under, as a one-way fingerprint (bg/claude-account-proof.js) — never sent.
+// Every cookie store is read: a claude.ai tab in incognito is another store, and the usage may be fetched through it (R1-B1).
+async function readClaudeSessionFp() {
+  try {
+    const stores = await chrome.cookies.getAllCookieStores();
+    if (!Array.isArray(stores) || !stores.length) return null;
+    const byStore = await Promise.all(stores.map((st) =>
+      chrome.cookies.getAll({ name: CLAUDE_SESSION_COOKIE, url: SITE_ORIGINS.claude, storeId: st.id }).then((cs) => cs.map((c) => c.value))));
+    return await browserSessionFingerprint(byStore);
+  } catch {
+    return null;
+  }
+}
+
 export async function getLastActiveOrgId() {
   try {
     const cookie = await chrome.cookies.get({ name: CLAUDE_ACTIVE_ORG_COOKIE, url: SITE_ORIGINS.claude });
@@ -579,6 +594,10 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // to notice a provider account-email change: it is the only email signal we get on a cached
     // cycle, so a change in it is our cue that accountCache needs re-fetching.
     const orgDerivedEmail = userEmail === 'unknown' ? null : userEmail;
+    // #3800: the session before the account read — the cache and the provider address are tied to it (read FIRST: a
+    // switch after this is caught by the second read after the usage, before anything is sent).
+    const sessionFpStart = await readClaudeSessionFp();
+    let usedAccountCache = null;
     // Fetch email + seat_tier from /api/account (cached 8 hours)
     // grove_enabled has separate cache (30 min) — may change more frequently
     let seatTier = null;
@@ -612,11 +631,15 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // have no recorded value, so they keep the old behaviour until their next natural refresh.
       const acctOrgEmailChanged = !!cache?.orgEmail && !!orgDerivedEmail && cache.orgEmail !== orgDerivedEmail;
       const acctCacheValid = !force && cache && (Date.now() - cache.ts) < ACCOUNT_CACHE_TTL
-        && cache.orgUuid === bestOrg?.uuid && !acctOrgEmailChanged;
+        && cache.orgUuid === bestOrg?.uuid && !acctOrgEmailChanged
+        // #3800: a cache read under another claude.ai session may be another account's (two people of one Team org
+        // in one browser kept the first one's address) — re-read it.
+        && cacheMatchesSession(cache, sessionFpStart);
       if (acctOrgEmailChanged) {
         console.log('[Claude Tuner] account email changed:', cache.orgEmail, '->', orgDerivedEmail, '— refreshing accountCache');
       }
       if (acctCacheValid) {
+        usedAccountCache = cache;
         if (userEmail === 'unknown' && cache.email) userEmail = cache.email;
         // 🔴 NO LABEL FROM A CACHE HIT. Nothing was verified this cycle: the usage below is
         // fetched with the CURRENT cookie session, while `cache.email` is a profile read that can
@@ -634,6 +657,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           _ts = performance.now();
           const acct = await fetchClaudeApi('/api/account', { quiet: true });
           _timings['2_account'] = Math.round(performance.now() - _ts);
+          // The session right after the read: a sign-in switch during it ties this address to neither session (R1-B2) —
+          // it is neither proven for this cycle nor cached under the session the cycle started with.
+          const acctReadInSession = !!sessionFpStart && sessionFpStart !== AMBIGUOUS_SESSION && (await readClaudeSessionFp()) === sessionFpStart;
           const acctEmail = acct?.email || acct?.email_address;
           const memberships = acct?.memberships || [];
           const bestOrgUuid = bestOrg?.uuid;
@@ -642,7 +668,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           ) || memberships[0];
           seatTier = membership?.seat_tier || null;
           if (acctEmail) userEmail = acctEmail;
-          if (acctEmail) claudeProviderEmail = acctEmail;   // fetched live this cycle
+          if (acctEmail && acctReadInSession) claudeProviderEmail = acctEmail;   // fetched live this cycle, in this session
 
           // 🔴 A seat_tier the response did not carry is UNKNOWN — it is not "Team Standard" (#969).
           // Both readers of this cache collapse those two: refineTeamPlan() returns a bare 'Team',
@@ -691,7 +717,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           // orgEmail = the org-derived address seen alongside this fetch. It is the baseline the
           // cached branch compares against to notice an account-email change (see above); it is
           // NOT the identity — `email` from /api/account is.
-          await chrome.storage.local.set({ accountCache: { email: acctEmail, name: acctName, seatTier, orgUuid: bestOrgUuid, allSeatTiers, orgEmail: orgDerivedEmail, ts: Date.now() } });
+          // sessionFp = the session this read ran under, only when it was the same before and after the read (#3800 R1-B2).
+          await chrome.storage.local.set({ accountCache: { email: acctEmail, name: acctName, seatTier, orgUuid: bestOrgUuid, allSeatTiers, orgEmail: orgDerivedEmail, sessionFp: acctReadInSession ? sessionFpStart : null, ts: Date.now() } });
           console.log('[Claude Tuner] Account API:', acctEmail, 'seat:', seatTier, 'org:', bestOrgUuid);
           // Parse grove_enabled from the same response (no extra API call needed)
           const groveNeedsFresh = force || !groveC || (Date.now() - groveC.ts) >= GROVE_CACHE_TTL;
@@ -704,6 +731,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         } catch (e) {
           console.warn('[Claude Tuner] Account API failed:', e.message);
           if (cache) {
+            usedAccountCache = cache;
             if (userEmail === 'unknown' && cache.email) userEmail = cache.email;
             seatTier = cache.seatTier || null;
             // 🔴 This path is reached with NO ownership check (an expired cache, or one written by
@@ -728,7 +756,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           _ts = performance.now();
           // A discarded/frozen tab has no document to run in (#2064, vendor-ai isUsableTab) —
           // none usable is the same as no tab: grove stays unobserved this cycle.
-          const groveTab = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).find(isUsableTab);
+          // Never an incognito tab: its session is not the one this cycle's account was proven under (#3800 R5-B4).
+          const groveTab = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).find(isRegularClaudeTab);
           if (groveTab) {
             const groveResult = await chrome.scripting.executeScript({
               target: { tabId: groveTab.id },
@@ -928,6 +957,12 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // one). Rationale in full at pickIngestIdentity(); regression covered by test:ingest-identity.
     userEmail = (await resolveIngestIdentity(userEmail, linkedCanonical)) || userEmail;
 
+    // #3800: the claude.ai account this usage belongs to — only when proven (the same session from before the account
+    // read to after the usage read, and an address read under it). null otherwise: the server then moves no seat.
+    const claudeAccountEmail = provenClaudeAccount({
+      fpStart: sessionFpStart, fpEnd: await readClaudeSessionFp(), liveEmail: claudeProviderEmail, cache: usedAccountCache,
+    });
+
     // 3. Build snapshot (resets_at normalized to minute precision)
     const extVersion = chrome.runtime.getManifest().version;
     // Computed on the raw usage response, before buildUsageFields normalises it away.
@@ -959,6 +994,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       has_consumer_org: hasConsumerOrg(orgList, orgSeatTiers),
       claude_org_uuid: bestOrg?.uuid || null,
       claude_org_name: bestOrg?.name || null,
+      provider_email: claudeAccountEmail,
       is_primary_org: !!config.selectedOrgId && config.selectedOrgId === bestOrg?.uuid,
       last_active_org_uuid: cookieOrgId || null,
       install_id: await getOrCreateInstallId(),
@@ -1028,7 +1064,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       console.log(`[Claude Tuner] Local-only collection (${blockServerNewUser ? `login required for server sync: ${withheldReason}` : userPaused ? 'user paused server sync' : 'boost mode'})`);
       // Hoisted so the GA event below reports the SAME fetch mode the status records, without a
       // second chrome.tabs.query on a path that runs on every alarm tick.
-      const withheldFetchMode = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).some(isUsableTab) ? 'tab' : 'cookie';
+      const withheldFetchMode = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).some(isRegularClaudeTab) ? 'tab' : 'cookie';
       await setStatus({
         success: true,
         // 🔴 The COLLECTION succeeded; the SERVER SYNC did not. Recording only `success: true`
@@ -1518,7 +1554,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
 
     // === Local UI update (don't wait for server response) ===
     // Labels the transport fetchClaudeApi actually had: it skips discarded tabs (#2064).
-    const fetchMode = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).some(isUsableTab) ? 'tab' : 'cookie';
+    const fetchMode = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).some(isRegularClaudeTab) ? 'tab' : 'cookie';
 
     // Keep previous recommendation (will be async-updated when server response arrives)
     const prevStatus = await getLastStatus();
@@ -1788,6 +1824,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             grove_detected: false,
             claude_org_uuid: extraOrg.uuid,
             claude_org_name: extraOrg.name || null,
+            // #3800: the same proven account, still under the same session after THIS org's usage read.
+            provider_email: claudeAccountEmail && (await readClaudeSessionFp()) === sessionFpStart ? claudeAccountEmail : null,
             // Reset-pass summary (#2092 P0b) — same single builder as the primary snapshot.
             ...resetPassField(extraResetPasses),
             // Heartbeat = unchanged vs what the server last received (last sent),
