@@ -2,8 +2,8 @@
 // Reads and writes go through bg/team-seat-admin.js (the signed-in claude.ai account); the rules
 // (free seats, never buying, move order) are bg/team-seat-core.js, shared with the CLI.
 // i18n.js is a classic script loaded before this module: t(), initI18n() are globals.
-import { loadAccount, loadOrgState, previewChanges, applySeatChanges, readLog, loadBilling, previewReduction, applyReduction, quoteOf } from '../bg/team-seat-admin.js';
-import { NO_SEAT, billingKey, countsKey } from '../bg/team-seat-core.js';
+import { loadAccount, loadOrgState, previewChanges, applySeatChanges, readLog, loadBilling, previewReduction, applyReduction, quoteOf, previewPurchase, applyPurchase } from '../bg/team-seat-admin.js';
+import { NO_SEAT, billingKey, countsKey, SEAT_PURCHASE_UI_ENABLED, MAX_SEATS_PER_PURCHASE } from '../bg/team-seat-core.js';
 import { noteTeamSeatAdmin } from '../bg/team-seat-orders.js';
 import { SEAT_TIER_MAP } from '../bg/constants.js';
 
@@ -24,6 +24,9 @@ let applying = false;
 let billing = null;
 let quote = null;   // quoteOf(): what the user confirmed — only an unchanged form can be applied
 let quoteSeq = 0;   // a preview answer for an older form is dropped (R2-B4)
+// Buying seats (#3844): its own confirmed quote, same rules as the reduction's.
+let buyQuote = null;
+let buyQuoteSeq = 0;
 const BILLING_PERM = 'billing:account:update';
 const PERM_PREFIX = 'team_seats_missing_perm:';
 
@@ -75,7 +78,8 @@ function renderSeats() {
       el('td', { textContent: tierName(tier) }),
       el('td', { className: 'num', textContent: String(used[tier] || 0) }),
       el('td', { className: 'num', textContent: free === Infinity ? '∞' : String(bought[tier] ?? 0) }),
-      el('td', { className: `num ${free > 0 ? 'ok' : 'muted'}`, textContent: free === Infinity ? '∞' : String(free) }),
+      // Free = after pending invites and a scheduled reduction (#3825); more in use than kept shows as 0, not a minus.
+      el('td', { className: `num ${free > 0 ? 'ok' : 'muted'}`, textContent: free === Infinity ? '∞' : String(Math.max(0, free)) }),
     ]));
   }
   body.append(el('tr', {}, [
@@ -146,7 +150,7 @@ function issueText(i) {
 // member who changed in the meantime (R1-B4).
 // One result row's failure, in words. `no_free_seat` = the move was stopped before its PUT.
 function resultError(r) {
-  if (r.error === 'no_free_seat') return issueText({ code: 'no_free_seat', email: r.email, tier: r.to });
+  if (r.error === 'no_free_seat' || r.error === 'scheduled_reduction') return issueText({ code: r.error, email: r.email, tier: r.to });
   // Stopped before its PUT: another admin changed this member's seat mid-batch (deploy-1.59.8 R1-B5).
   if (r.error === 'seat_changed') return r.now ? issueText({ code: 'changed', email: r.email, tier: r.now }) : issueText({ code: 'not_member', email: r.email });
   const why = errorText(r.error || r.got || '');
@@ -188,6 +192,8 @@ async function renderLog() {
       ? `${when(e.at)} · ${e.orgName} · ${t('ts_log_alert', e.alert)}`
       : e.reduce
         ? `${when(e.at)} · ${e.orgName} · ${t(`ts_log_reduce_${e.reduce}`, e.reduce === 'refused' ? (e.error || '') : allocText(e.itemAllocations))}`
+        : e.buy
+          ? `${when(e.at)} · ${e.orgName} · ${t(`ts_log_buy_${e.buy}`, e.buy === 'refused' ? (e.error || '') : allocText(e.itemAllocations))}`
         : `${when(e.at)} · ${e.orgName} · ${e.email}: ${tierName(e.from)} → ${tierName(e.to)} ${e.ok ? '✓' : `✗ ${e.error || ''}`}`,
   })) : [el('li', { textContent: t('ts_log_empty') })]));
 }
@@ -255,6 +261,8 @@ function renderReduceTable() {
 async function loadReduce(seq) {
   billing = null;
   clearQuote();
+  clearBuyQuote();
+  $('ts-buy').hidden = true;
   const box = $('ts-reduce');
   box.hidden = !state.permissions?.includes(BILLING_PERM);
   if (box.hidden) return;
@@ -268,6 +276,7 @@ async function loadReduce(seq) {
     billing = b;
     reduceStatus('');
     renderReduceTable();
+    renderBuyTable();
   } catch (e) {
     if (seq !== loadSeq) return;
     reduceStatus(t('ts_reduce_load_failed', errorText(e)), 'err');
@@ -342,6 +351,101 @@ $('ts-reduce-apply').addEventListener('click', async () => {
   setBusy(false);
   if (reloaded === 'superseded') return;
   // A failed reload keeps its own reason next to the outcome (R2 follow-up).
+  setStatus(reloaded === 'ok' ? text : `${text} · ${$('ts-status').textContent}`, reloaded === 'ok' ? cls : 'err');
+});
+
+// ---------- buying seats (#3844) — hidden until a live purchase is measured ----------
+function buyWant() {
+  const want = {};
+  for (const input of document.querySelectorAll('#ts-buy-rows input')) want[input.dataset.tier] = input.value.trim();
+  return want;
+}
+
+function clearBuyQuote() {
+  buyQuote = null;
+  buyQuoteSeq++;
+  $('ts-buy-quote').hidden = true;
+  $('ts-buy-errors').replaceChildren();
+  $('ts-buy-apply-row').hidden = true;
+  $('ts-buy-confirm').checked = false;
+  $('ts-buy-apply').disabled = true;
+}
+
+function renderBuyTable() {
+  $('ts-buy').hidden = !SEAT_PURCHASE_UI_ENABLED || !billing;
+  if ($('ts-buy').hidden) return;
+  $('ts-buy').querySelector('[data-i18n="ts_buy_note"]').textContent = t('ts_buy_note', MAX_SEATS_PER_PURCHASE);
+  $('ts-buy-rows').replaceChildren(...billing.allocations.filter((a) => !a.salesManaged).map((a) => {
+    const input = el('input', { type: 'number', min: String(a.current), max: String(a.current + MAX_SEATS_PER_PURCHASE), step: '1', value: String(a.current) });
+    input.dataset.tier = a.seatTier;
+    input.setAttribute('aria-label', `${tierName(a.seatTier)} ${t('ts_buy_col_target')}`);
+    input.addEventListener('input', clearBuyQuote);
+    return el('tr', {}, [
+      el('td', { textContent: tierName(a.seatTier) }),
+      el('td', { className: 'num', textContent: String(a.current) }),
+      el('td', {}, [input]),
+    ]);
+  }));
+  $('ts-buy-preview').disabled = false;
+}
+
+$('ts-buy-preview').addEventListener('click', async () => {
+  if (!SEAT_PURCHASE_UI_ENABLED || !state || !billing || applying) return;
+  const seq = loadSeq;
+  const want = buyWant();
+  clearBuyQuote();
+  const mine = buyQuoteSeq;
+  $('ts-buy-preview').disabled = true;
+  let r;
+  try {
+    r = await previewPurchase(state.orgUuid, want, { accountUuid: account.uuid });
+  } catch (e) {
+    if (seq === loadSeq) { $('ts-buy-preview').disabled = false; reduceStatus(errorText(e), 'err'); }
+    return;
+  }
+  if (seq !== loadSeq) return;
+  $('ts-buy-preview').disabled = false;
+  if (mine !== buyQuoteSeq || JSON.stringify(buyWant()) !== JSON.stringify(want)) return;
+  if (r.plan.errors.length) { $('ts-buy-errors').replaceChildren(...r.plan.errors.map((x) => el('li', { textContent: x }))); return; }
+  if (!r.plan.changes.length) { $('ts-buy-errors').replaceChildren(el('li', { textContent: t('ts_reduce_nothing') })); return; }
+  $('ts-buy-quote').hidden = false;
+  $('ts-buy-quote').textContent = t('ts_buy_quote', usd(r.money.chargedNow), usd(r.money.now), usd(r.money.after));
+  if (r.problems.length) { $('ts-buy-errors').replaceChildren(el('li', { textContent: t('ts_buy_problem', r.problems.join('; ')) })); return; }
+  buyQuote = quoteOf(want, r, 'buy');
+  $('ts-buy-confirm-text').textContent = t('ts_buy_confirm', usd(buyQuote.chargedNow), allocText(buyQuote.itemAllocations));
+  $('ts-buy-apply-row').hidden = false;
+});
+$('ts-buy-confirm').addEventListener('change', () => { $('ts-buy-apply').disabled = !buyQuote || !$('ts-buy-confirm').checked; });
+$('ts-buy-apply').addEventListener('click', async () => {
+  if (!SEAT_PURCHASE_UI_ENABLED || applying || !state || !account || !buyQuote || !$('ts-buy-confirm').checked) return;
+  if (JSON.stringify(buyWant()) !== JSON.stringify(buyQuote.want)) { clearBuyQuote(); return; }
+  const orgUuid = state.orgUuid;
+  const confirmed = buyQuote;
+  clearBuyQuote();
+  setBusy(true);
+  reduceStatus(t('ts_buy_applying'));
+  let out;
+  try {
+    out = await applyPurchase(orgUuid, confirmed, { accountUuid: account.uuid });
+  } catch (e) {
+    setBusy(false);
+    if (await init() !== 'superseded') setStatus(errorText(e), 'err');
+    return;
+  }
+  let text;
+  let cls = 'err';
+  const detail = [out.error, ...(out.problems || [])].filter(Boolean).join('; ');
+  if (out.ok) { text = t('ts_buy_done', allocText(confirmed.itemAllocations)); cls = 'ok'; }
+  else if (out.refused?.includes('changed_since_preview')) text = t('ts_buy_changed');
+  else if (out.refused) text = t('ts_buy_problem', out.refused.join('; '));
+  else if (out.paymentPending) text = t('ts_buy_payment', detail);
+  else if (out.unknown) text = t('ts_reduce_unknown', detail);
+  else text = t('ts_buy_refused', errorText(out.error));
+  if (out.logError) text += ` · ${t('ts_log_failed', out.logError)}`;
+  $('ts-results').replaceChildren(el('li', { className: cls, textContent: text }));
+  const reloaded = await loadOrg(orgUuid);
+  setBusy(false);
+  if (reloaded === 'superseded') return;
   setStatus(reloaded === 'ok' ? text : `${text} · ${$('ts-status').textContent}`, reloaded === 'ok' ? cls : 'err');
 });
 

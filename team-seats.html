@@ -86,6 +86,25 @@
         </div>
       </section>
 
+      <!-- Buying seats (owner, #3844). Shown only when SEAT_PURCHASE_UI_ENABLED (off until a live purchase is measured). -->
+      <section id="ts-buy" hidden>
+        <h2 data-i18n="ts_buy_title"></h2>
+        <p class="muted" data-i18n="ts_buy_note"></p>
+        <table id="ts-buy-table">
+          <thead><tr><th data-i18n="ts_col_tier"></th><th data-i18n="ts_col_bought"></th><th data-i18n="ts_buy_col_target"></th></tr></thead>
+          <tbody id="ts-buy-rows"></tbody>
+        </table>
+        <div class="row" style="margin-top: 12px;">
+          <button class="btn-plain" id="ts-buy-preview" type="button" data-i18n="ts_reduce_preview" disabled></button>
+        </div>
+        <ul id="ts-buy-errors" class="plain err"></ul>
+        <p id="ts-buy-quote" hidden></p>
+        <div id="ts-buy-apply-row" class="row" style="margin-top: 12px;" hidden>
+          <label class="row"><input type="checkbox" id="ts-buy-confirm"><span id="ts-buy-confirm-text"></span></label>
+          <button class="btn" id="ts-buy-apply" type="button" data-i18n="ts_buy_apply" disabled></button>
+        </div>
+      </section>
+
       <section>
         <div class="row" style="justify-content: space-between; margin-bottom: 8px;">
           <h2 data-i18n="ts_members_title" style="margin:0"></h2>

@@ -10,6 +10,7 @@ import {
   SEND_MIN_INTERVAL_MS,
   PROVIDER_LABELS,
   CLAUDE_API_BASE, SITE_TAB_PATTERNS,
+  ERR_PLAN_ORDER_INACTIVE,
 } from './bg/constants.js';
 import { getActivityState, setActivityState, ACTIVITY_STATES } from './bg/activity.js';
 import { bt } from './bg/i18n.js';
@@ -21,6 +22,7 @@ import { fetchClaudeApi } from './bg/api.js';
 import { CWS_EXT_ID } from './ui/compare/constants.js';
 import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from './bg/grantable.js';
 import { createPermNudge, PERM_NUDGE_MSG } from './bg/perm-nudge.js';
+import { createCgPromo, CG_PROMO_MSG } from './bg/cg-promo.js';
 import { createSidebarLogin, SIDEBAR_LOGIN_MSG, SIDEBAR_LOGIN_SIGNED_KEY } from './bg/sidebar-login.js';
 import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip, setCseBadgeProgress, repaintCseBadge, isCseBadgeText } from './bg/badge.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-notice.js';
@@ -34,7 +36,7 @@ import { runResetPassAuto } from './bg/reset-pass-auto.js';
 import { checkPromoPush } from './bg/notif-promo-push.js';
 import {
   detectPlan, refineTeamPlan, executePlanChange, cancelDowngrade, downgradeTo,
-  acceptPlanOrder, reportPlanOrderResult, dismissRecommendationServer, muteRecommendationServer,
+  acceptPlanOrder, reportPlanOrderResult, reportResultOrQueue, clearPlanOrderSlot, planOrderGone, dismissRecommendationServer, muteRecommendationServer,
   setCollectAndSendRef,
 } from './bg/plan.js';
 import { PLAN_AUTO_NOTIF_PREFIX, findPlanAutoCard, planChangeUrl, cardOrgId, cancelAutoDowngrade, reportAutoRevert, sendAutoRefusal, patchPlanAutoCard } from './bg/plan-auto.js';
@@ -71,6 +73,7 @@ import { refreshSeatChecks, getSeatChecks, answerSeatCheck, seatCheckIdFromNotif
 import { runSeatOrders, maybeRunSeatOrders } from './bg/team-seat-orders.js';
 import { refreshTeamBilling } from './bg/team-billing.js';
 import { refreshTeamActivity } from './bg/team-activity.js';
+import { refreshTeamRequests } from './bg/team-requests.js';
 import { refreshVatNotices, getVatNotices, dismissVatNotice, isVatNoticeNotif } from './bg/vat-notices.js';
 import { buildWelcomeUrl, runWhatsNewOnUpdate, reportWhatsNewLogin, accountAppeared, WN_OPTOUT_KEY } from './bg/whats-new.js';
 import { REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './bg/review-nudge.js';
@@ -491,6 +494,8 @@ function openGrantTab(providers, opener, src) {
 }
 
 const permNudge = createPermNudge({ chrome, sendGAEvent, openGrantTab });
+// #3861 the ChatGPT sidebar's promo cards (reset-pass auto-use, personal auto plan optimization).
+const cgPromo = createCgPromo({ chrome, sendGAEvent });
 // #3751 the claude.ai sidebar's sign-in card for blocked installs. The hint is the address the
 // server blocked (loginIdentity('auth_blocked')); an alias link naming another address → no hint,
 // the plain chooser (the server's alias check then decides, as with the popup button).
@@ -1424,6 +1429,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await runSeatOrders().catch(() => {});       // #3781 seat orders this account placed — the same slow timer
     await refreshTeamBilling().catch(() => {});  // #3791 a claude.ai Team owner's bill, once a day — the same slow timer
     await refreshTeamActivity().catch(() => {}); // claude.ai Team members' 30-day activity, once a day — the same slow timer
+    await refreshTeamRequests().catch(() => {}); // requests waiting for a claude.ai Team admin (seat / join), every slow tick
     return;
   }
   if (alarm.name === ALARM_SKILL_UPDATE) {
@@ -1626,6 +1632,11 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sidebarLogin.handle(message, _sender).then(sendResponse);
     return true;
   }
+  // #3861 the ChatGPT sidebar's promo cards (bg/cg-promo.js checks the sender).
+  if (message?.type === CG_PROMO_MSG) {
+    cgPromo.handle(message, _sender).then(sendResponse);
+    return true;
+  }
   // #2821 the popup's 「팀 스킬 업데이트」 line and the options switch — extension pages only (a content script's sender.url is the site's), never a content script.
   if (message?.type === 'ct_skill_update' && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
     // #3016: the popup's required-skill line ([삭제] / ×) and the options' 「필수 팀 스킬 자동 추가」.
@@ -1790,6 +1801,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     (async () => {
       const { pendingPlanOrder: po } = await chrome.storage.local.get('pendingPlanOrder');
       if (!po) { sendResponse({ success: false, error: 'No pending order' }); return; }
+      // 🔴 Answer only the order the popup showed (Codex up-ask R1-B1): the slot can be replaced while the
+      // confirm modal is open, and accepting the newer order would run a change the member never saw.
+      if (message.order_id !== po.order_id) { sendResponse({ success: false, error: ERR_PLAN_ORDER_INACTIVE }); return; }
       const config = await getConfig();
       const status = await getLastStatus();
       const userEmail = status?.snapshot?.user_email;
@@ -1801,15 +1815,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             setTimeout(() => collectAndSend(), 3000);
           }
         } catch (e) {
-          await reportPlanOrderResult(config, po.order_id, userEmail, 'accepted', 'failed', e.message);
+          await reportResultOrQueue(config, po.order_id, userEmail, 'failed', e.message, null);
           sendResponse({ success: false, error: e.message });
         }
       } else {
-        try {
-          await reportPlanOrderResult(config, po.order_id, userEmail, 'rejected', undefined, undefined, null,
-            message.reason ? { reason: message.reason, note: message.note } : null);
-        } catch (e) { sendResponse({ success: false, error: e?.message || String(e) }); return; }
-        await chrome.storage.local.set({ pendingPlanOrder: null });
+        const sent = await reportPlanOrderResult(config, po.order_id, userEmail, 'rejected', undefined, undefined, null,
+          message.reason ? { reason: message.reason, note: message.note } : null);
+        // Not recorded (no answer / server error): keep the order — the server still holds it open and would
+        // send it again, so "rejected" here would be a lie (Codex up-ask R1-B5). Gone for good → drop it.
+        if (!sent.ok && !planOrderGone(sent)) { sendResponse({ success: false, error: 'Could not reach the server' }); return; }
+        // Compare-and-clear: a newer order may have landed while the rejection was in flight (deploy-1.59.11 R1-B2).
+        await clearPlanOrderSlot(po.order_id);
         // Restore badge to show utilization
         const lastStatus = await getLastStatus();
         if (lastStatus?.snapshot) {
@@ -2381,8 +2397,8 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
       chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
     } else {
       // Reject
-      await reportPlanOrderResult(config, po.order_id, userEmail, 'rejected');
-      await chrome.storage.local.set({ pendingPlanOrder: null });
+      const sent = await reportPlanOrderResult(config, po.order_id, userEmail, 'rejected');
+      if (sent.ok || planOrderGone(sent)) await clearPlanOrderSlot(po.order_id);
     }
     chrome.notifications.clear(notifId);
     return;

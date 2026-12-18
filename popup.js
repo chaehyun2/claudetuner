@@ -15,7 +15,7 @@ import { liveProviderErrors, providerErrorAction, providerErrorSnoozed } from '.
 import { readBlockState, resolveBlockState, noteSurface, surfacesShown } from './bg/block-state.js';
 import { isUpgradeBlocked } from './bg/upgrade-gate.js';
 import { createCapDropBanner, CAP_DROP_KEY, CAP_DROP_ACK_KEY } from './ui/capdrop-banner.js';
-import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY } from './bg/constants.js';
+import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING } from './bg/constants.js';
 import { planDisplayName, dashboardUrl, refreshDashboardLinks, _isDark, applyGaugeWindowLabels, dismissPrivacyRow } from './ui/util.js';
 import { relabelElapsedMarkers } from './ui/gauge-elapsed.js';
 import { loadFitnessMatrix, fmView, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
@@ -1609,9 +1609,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const banner = document.getElementById('plan-order-banner');
       banner.classList.remove('hidden');
       banner.dataset.po = JSON.stringify(po);
-      document.getElementById('plan-order-body').innerHTML =
-        `<strong>${po.org_name}</strong> ${t('plan_order_admin')}(${po.requested_by_name})<br>` +
-        `<strong>${planDisplayName(po.from_plan)} → ${planDisplayName(po.to_plan)}</strong> ${t('plan_order_request')}`;
+      // An upgrade the org's auto optimization ASKS about (source auto_ask): no human requester to name.
+      document.getElementById('plan-order-body').innerHTML = po.source === 'auto_ask'
+        ? `<strong>${po.org_name}</strong> · <strong>${planDisplayName(po.from_plan)} → ${planDisplayName(po.to_plan)}</strong><br>${t('plan_order_auto_ask')}`
+        : `<strong>${po.org_name}</strong> ${t('plan_order_admin')}(${po.requested_by_name})<br>` +
+          `<strong>${planDisplayName(po.from_plan)} → ${planDisplayName(po.to_plan)}</strong> ${t('plan_order_request')}`;
       if (po.reason) {
         const reasonEl = document.getElementById('plan-order-reason');
         reasonEl.classList.remove('hidden');
@@ -1666,7 +1668,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btn = document.getElementById('plan-order-accept');
     btn.disabled = true;
     btn.textContent = t('changing') || '변경 중...';
-    chrome.runtime.sendMessage({ type: 'RESPOND_PLAN_ORDER', action: 'accept' }, (res) => {
+    chrome.runtime.sendMessage({ type: 'RESPOND_PLAN_ORDER', action: 'accept', order_id: _po.order_id }, (res) => {
       closePlanConfirmModal();
       if (res?.success) {
         const isUpgrade = PLAN_HIERARCHY.indexOf(_po.to_plan) > PLAN_HIERARCHY.indexOf(_po.from_plan);
@@ -1697,22 +1699,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         // Plan was already changed — hide the stale banner
         document.getElementById('plan-order-banner').classList.add('hidden');
         showError(t('plan_already_changed') || 'Plan already changed');
+      } else if (res?.error === ERR_PLAN_ORDER_INACTIVE) {
+        // Withdrawn / expired / replaced: nothing was changed. The next collection shows what is open now.
+        document.getElementById('plan-order-banner').classList.add('hidden');
+        showError(t('plan_order_inactive'));
       } else {
-        btn.disabled = false;
-        btn.textContent = t('plan_order_accept');
-        showError(res?.error || t('collect_fail'));
+        // ERR_PLAN_ORDER_RUNNING: the same order is still running from an earlier accept (deploy-1.59.11 R3-B1) —
+        // nothing new was started; the button comes back below while the order is still in the slot (R4-B2).
+        showError(res?.error === ERR_PLAN_ORDER_RUNNING ? t('plan_order_running') : (res?.error || t('collect_fail')));
+        // Retry only while the order is still ours to answer: a claimed order that failed is over on the server
+        // and has left the slot (bg/plan.js), so its button would only be refused (Codex up-ask R2-B4).
+        chrome.storage.local.get('pendingPlanOrder', ({ pendingPlanOrder: cur }) => {
+          if (cur && cur.order_id === _po.order_id) {
+            btn.disabled = false;
+            btn.textContent = t('plan_order_accept');
+          } else {
+            document.getElementById('plan-order-banner').classList.add('hidden');
+          }
+        });
       }
     });
   }
   // #2435: [거절] asks why (preset reason + optional note, no pause — the order is the admin's request).
   document.getElementById('plan-order-reject').addEventListener('click', async () => {
-    const { pendingPlanOrder: po } = await chrome.storage.local.get('pendingPlanOrder');
+    // The order the banner SHOWS, not the slot as it is now (Codex up-ask R2-B3): a newer order may have replaced it.
+    const po = (() => { try { return JSON.parse(document.getElementById('plan-order-banner').dataset.po || 'null'); } catch { return null; } })();
     const buttons = document.getElementById('plan-order-buttons');
     const box = document.getElementById('plan-order-reject-form');
     if (!buttons || !box) {
       // An older cached popup.html without the form slots: reject without a reason, as before.
       document.getElementById('plan-order-banner').classList.add('hidden');
-      chrome.runtime.sendMessage({ type: 'RESPOND_PLAN_ORDER', action: 'reject' });
+      chrome.runtime.sendMessage({ type: 'RESPOND_PLAN_ORDER', action: 'reject', order_id: po?.order_id });
       return;
     }
     const isUp = !!po && PLAN_HIERARCHY.indexOf(po.to_plan) > PLAN_HIERARCHY.indexOf(po.from_plan);
@@ -1723,7 +1740,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       submitText: t('plan_order_reject'),
       onCancel: () => { box.replaceChildren(); buttons.style.display = 'flex'; },
       onSubmit: (v) => new Promise((resolve) => {
-        chrome.runtime.sendMessage({ type: 'RESPOND_PLAN_ORDER', action: 'reject', reason: v.reason, note: v.note }, (res) => {
+        chrome.runtime.sendMessage({ type: 'RESPOND_PLAN_ORDER', action: 'reject', order_id: po?.order_id, reason: v.reason, note: v.note }, (res) => {
+          if (!chrome.runtime.lastError && res?.error === ERR_PLAN_ORDER_INACTIVE) {
+            // Replaced / withdrawn / expired: this form can never be accepted — close it (deploy-1.59.11 R1-B5).
+            box.replaceChildren(); buttons.style.display = 'flex';
+            document.getElementById('plan-order-banner').classList.add('hidden');
+            showError(t('plan_order_inactive'));
+            resolve(null);
+            return;
+          }
           if (chrome.runtime.lastError || !res?.success) { resolve(t('pa_refuse_failed')); return; }
           box.replaceChildren(); buttons.style.display = 'flex';
           document.getElementById('plan-order-banner').classList.add('hidden');

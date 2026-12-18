@@ -11,10 +11,10 @@
 //   - Claim before any claude.ai write, report after. A claim that is not won (another browser of the same admin, an
 //     expired or cancelled order) means nothing is written.
 //   - The claude.ai org is the order's, or the single admin org where the member is found — two candidates = refuse.
-//   - #3800 auto orders (the team's seat automation, worker/src/services/seat-auto/): this executor declares the auto
-//     contract with `caps=from_tier` and keeps it — an auto order carries the seat the decision saw (`from_tier`); if
-//     the member holds another seat now (an admin changed it since) nothing is written (`seat_changed`). An auto order
-//     without a readable `from_tier` is never run. Quantity orders (「bring each type's next-renewal count to the seats
+//   - #3800 auto orders (the team's seat automation, worker/src/services/seat-auto/) and the dashboard's 「좌석 바꾸기」
+//     orders carry the seat the decision saw (`from_tier`); this executor declares that it keeps it (`caps=from_tier,
+//     manual_from_tier`) — if the member holds another seat now (an admin changed it since) nothing is written
+//     (`seat_changed`). An auto order without a readable `from_tier` is never run. Quantity orders (「bring each type's next-renewal count to the seats
 //     in use」) run after the seat orders of the same run, from a fresh read: never above what is bought now, and only
 //     through the same price-preview gate as the 「Team 시트 관리」 page (nothing charged now, effective at the renewal).
 //   - Not on the collection hot path: the 6-hour alarm for everyone (one small read), the poll tick only for accounts that
@@ -26,8 +26,11 @@ import { reduceTargets } from './team-seat-core.js';
 
 const PATH = '/api/ext/seat-orders';
 const REDUCE_PATH = '/api/ext/seat-reduce-orders';
-// The auto-order contract this executor keeps (worker autoServable): without it the server sends manual orders only.
-const CAPS = '?caps=from_tier';
+// The contracts this executor keeps (worker routes/ext-seat-orders.ts): `from_tier` = it asks the confirm before every
+// write and re-checks an auto order's from_tier; `manual_from_tier` = it re-checks a dashboard order's from_tier too
+// (#3820-1); `seat_schedule` = it never moves a member into a seat the next renewal's schedule takes away (#3825) —
+// the server serves auto and quantity orders only with it. Without them the server serves nothing / no dashboard order.
+const CAPS = '?caps=from_tier,manual_from_tier,seat_schedule';
 export const ADMIN_SEEN_KEY = '_teamSeatAdminSeen';            // ms — last time this browser looked like a Team admin
 const ADMIN_SEEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const TICK_MIN_MS = 5 * 60 * 1000;                             // poll-tick runs at most this often
@@ -51,12 +54,13 @@ export function sanitizeSeatOrders(raw) {
   return (Array.isArray(raw) ? raw : [])
     .filter((o) => o && Number.isInteger(o.id) && o.id > 0 && typeof o.target_email === 'string' && o.target_email.includes('@')
       && TIERS.has(o.seat_tier) && (o.claude_org === '' || UUID_RE.test(String(o.claude_org || '')))
-      // An auto order runs only against the seat its decision saw (#3800): no readable from_tier → dropped.
-      && (o.source !== 'auto' || TIERS.has(o.from_tier)))
+      // An order runs only against the seat it was decided on: an auto order (#3800) needs a readable from_tier, and a
+      // manual one that names a from_tier (the dashboard's 「좌석 바꾸기」) keeps it — an unreadable one → dropped (#3820-1).
+      && (o.source === 'auto' ? TIERS.has(o.from_tier) : (o.from_tier == null || o.from_tier === '' || TIERS.has(o.from_tier))))
     .slice(0, ORDERS_MAX)
     .map((o) => ({ id: o.id, target_email: o.target_email.trim().toLowerCase(), seat_tier: o.seat_tier, claude_org: o.claude_org || '',
       expires_at: typeof o.expires_at === 'string' ? o.expires_at : '',
-      ...(o.source === 'auto' ? { from_tier: o.from_tier } : {}) }));
+      ...(TIERS.has(o.from_tier) ? { from_tier: o.from_tier } : {}) }));
 }
 
 /** Pure: the server's quantity-order list → orders we may act on (a claude.ai org uuid is required). */
@@ -159,7 +163,8 @@ export async function executeSeatOrder(order, placer, deps = { loadAccount, load
     const acctEmail = String(account.email || '').toLowerCase();
     const out = await deps.applySeatChanges(org.uuid,
       [{ email: order.target_email, tier: order.seat_tier, uuid: m.uuid, from: m.tier }],
-      { accountUuid: account.uuid, beforeWrite: beforeWrite && (() => beforeWrite(acctEmail, org.uuid)) });
+      // The executor is the claude.ai owner: it reads the scheduled reduction, and refuses a move into a seat it takes away (#3825).
+      { accountUuid: account.uuid, requireSchedule: true, beforeWrite: beforeWrite && (() => beforeWrite(acctEmail, org.uuid)) });
     if (out.refused?.length) return { ok: false, code: out.refused[0].code || 'refused', from: m.tier };
     const r = out.results?.[0];
     if (r?.ok) {

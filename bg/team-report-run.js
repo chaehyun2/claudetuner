@@ -1,5 +1,6 @@
 // bg/team-report-run.js — the once-a-day run shared by the claude.ai Team reports an owner's / admin's extension sends:
-// the bill (bg/team-billing.js, #3791) and the members' activity (bg/team-activity.js, #3794). One run, one set of rules:
+// the bill (bg/team-billing.js, #3791), the members' activity (bg/team-activity.js, #3794) and the pending admin requests
+// (bg/team-requests.js). One run, one set of rules:
 //
 // 🔴 Rules (deploy-1.59.8 R1-B1·B2·B6·B7):
 //   - Nothing is read or sent while the user paused server sync or turned Claude collection off.
@@ -18,6 +19,7 @@ import { endpoints } from './team-seat-core.js';
 
 export const TEAM_REPORT_EVERY_MS = 20 * 60 * 60 * 1000;   // "once a day" on a 6-hour alarm
 const DONE_TTL_MS = 3 * TEAM_REPORT_EVERY_MS;
+const TRIED_MAX = 500;   // account × org attempt entries kept (the oldest beyond it are dropped)
 
 export const claudeApi = (path) => fetchClaudeApi(path, { quiet: true });
 // claude.ai's settled refusals (no permission here, no such resource): not retried until tomorrow. The cookie path
@@ -45,8 +47,13 @@ export async function teamReportsAllowed() {
  * @param o.pickOrgs  (account) → [{uuid, name}] the orgs this report reads
  * @param o.read      (orgUuid, api) → the report (throws when it cannot be read)
  * @param o.maxOrgs   orgs read per run
+ * @param o.prepare   optional (org, postJson) → before the org is read: `{extra}` (body fields sent with the report — the
+ *                    requests report's lease), `{skip: 'retry'}` (not now, not settled) or `{skip: 'settle'}` (settled).
+ *                    postJson(path, body) → the server's Response (or null on a network error), same auth as the report.
+ * @param o.everyMs   how often an org is read again (default once a day; at most TEAM_REPORT_EVERY_MS — the settled map
+ *                    keeps entries for 3 × that)
  */
-export async function runTeamReport({ path, doneKey, field, pickOrgs, read, maxOrgs, tag, now = Date.now(), force = false, deps }) {
+export async function runTeamReport({ path, doneKey, field, pickOrgs, read, maxOrgs, tag, prepare, everyMs = TEAM_REPORT_EVERY_MS, now = Date.now(), force = false, deps }) {
   const done = [];
   try {
     const tokenEmail = deps?.tokenEmail || loginProvenTokenEmail;   // deps: tests only
@@ -56,9 +63,13 @@ export async function runTeamReport({ path, doneKey, field, pickOrgs, read, maxO
     if (!email) return done;
     const config = await (deps?.config || getConfig)().catch(() => null);
     if (!config?.serverUrl) return done;
-    const st = await chrome.storage.local.get({ [doneKey]: {} });
-    const doneAt = {};
-    for (const [k, t] of Object.entries(st[doneKey] || {})) if (Number.isFinite(t) && now - t < DONE_TTL_MS) doneAt[k] = t;
+    const triedKey = `${doneKey}Tried`;   // last attempt, settled or not — the run's order (R4-B6)
+    const st = await chrome.storage.local.get({ [doneKey]: {}, [triedKey]: {} });
+    const keep = (m, ttl) => { const o = {}; for (const [k, t] of Object.entries(m || {})) if (Number.isFinite(t) && now - t < ttl) o[k] = t; return o; };
+    const doneAt = keep(st[doneKey], DONE_TTL_MS);
+    // Attempts never expire by time — an expired one would rank with the never-tried again, however long the TTL
+    // (R5-B3). The map is bounded by size instead: only the oldest attempts beyond TRIED_MAX go.
+    const triedAt = Object.fromEntries(Object.entries(st[triedKey] || {}).filter(([, t]) => Number.isFinite(t)));
     const call = deps?.api || claudeApi;
     const account = await call(endpoints.account());   // unreachable → throws → next alarm
     const who = claudeEmail(account);
@@ -66,8 +77,28 @@ export async function runTeamReport({ path, doneKey, field, pickOrgs, read, maxO
     // browser, even to be refused by the server (R1-B1). Nothing is marked settled — the right login reports at once (R2-B2).
     if (!who || who !== email.toLowerCase()) return done;
     const keyOf = (org) => `${email}|${who}|${org.uuid}`;
-    const due = pickOrgs(account).filter((org) => force || now - (doneAt[keyOf(org)] || 0) >= TEAM_REPORT_EVERY_MS).slice(0, maxOrgs);
+    // Least recently TRIED first: with everyMs below the alarm every org is due each run, and orgs that keep failing
+    // without settling (busy, 5xx) must not hold the first maxOrgs places forever (R4-B6, #3865).
+    const lastTry = (org) => Math.max(doneAt[keyOf(org)] || 0, triedAt[keyOf(org)] || 0);
+    const due = pickOrgs(account).filter((org) => force || now - (doneAt[keyOf(org)] || 0) >= Math.min(everyMs, TEAM_REPORT_EVERY_MS))
+      .sort((a, b) => lastTry(a) - lastTry(b)).slice(0, maxOrgs);
+    const postJson = (p, body) => post(config, `${config.serverUrl}${p}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }, { requireTokenEmail: email }).catch(() => null);
     for (const org of due) {
+      triedAt[keyOf(org)] = now;
+      let extra = {};
+      if (prepare) {
+        // prepare talks to the server: paused (or Claude off) since the run started → nothing leaves (R4-B3).
+        if (!(await (deps?.allowed || teamReportsAllowed)())) break;
+        const pre = await prepare({ ...org, account: who }, postJson).catch(() => ({ skip: 'retry' }));
+        if (pre?.skip) {
+          if (pre.skip === 'settle') doneAt[keyOf(org)] = now;
+          done.push({ org: org.uuid, status: `skip:${pre.skip}` });
+          continue;
+        }
+        extra = pre?.extra || {};
+      }
       let report;
       try {
         report = await read(org.uuid, call);
@@ -80,16 +111,15 @@ export async function runTeamReport({ path, doneKey, field, pickOrgs, read, maxO
       const again = await call(endpoints.account()).catch(() => null);
       if (claudeEmail(again) !== who || (await tokenEmail()) !== email) break;
       if (!(await (deps?.allowed || teamReportsAllowed)())) break;   // paused (or Claude off) while reading (R2-B1)
-      const resp = await post(config, `${config.serverUrl}${path}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ claude_org: org.uuid, claude_org_name: org.name, claude_account: who, [field]: report }),
-      }, { requireTokenEmail: email }).catch(() => null);
+      const resp = await postJson(path, { ...extra, claude_org: org.uuid, claude_org_name: org.name, claude_account: who, [field]: report });
       // 2xx stored · 404 no Tuner team of ours collects under this org · 400 refused shape: settled for today. 403 (not
-      // this login's account — the server's own check), 5xx / 401 / 429 / network: the next alarm.
-      if (resp && resp.status < 500 && ![401, 403, 429].includes(resp.status)) doneAt[keyOf(org)] = now;
+      // this login's account — the server's own check), 409 (the requests lease went to a newer read), 5xx / 401 / 429 /
+      // network: the next alarm.
+      if (resp && resp.status < 500 && ![401, 403, 409, 429].includes(resp.status)) doneAt[keyOf(org)] = now;
       done.push({ org: org.uuid, status: resp ? resp.status : 'network' });
     }
-    await chrome.storage.local.set({ [doneKey]: doneAt });
+    const triedKept = Object.fromEntries(Object.entries(triedAt).sort((a, b) => b[1] - a[1]).slice(0, TRIED_MAX));
+    await chrome.storage.local.set({ [doneKey]: doneAt, [triedKey]: triedKept });
   } catch (e) {
     console.warn(`[${tag}] run failed`, e?.message || e);
   }

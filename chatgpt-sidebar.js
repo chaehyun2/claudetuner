@@ -46,6 +46,7 @@
   let _notices = [];      // active announcements (shared source as claude.ai)
   let _lastSeenId = null; // last seen notice id (persisted)
   let _ads = [];          // selected in-house ad banners for this placement
+  let _promo = null;      // { id, to?, saving? } of the promo card holding the ad slot this round (#3861)
 
   // ── i18n (minimal) ──
   // The "what this percentage excludes" note is NOT declared here. It lives on CORE
@@ -77,6 +78,14 @@
       tip_gated: 'ChatGPT가 이 모델을 지금 막아둔 상태입니다.\n사용량 퍼센트가 아니라 가용 여부입니다.',
       gated_until: '{0}까지',
       addl_toggle: '추가 사용량 접기/펼치기',
+      // Promo cards in the ad slot (#3861). The plan card's title/desc follow the popup banner (i18n.js pap_nudge_*).
+      promo_tag: 'Claude Tuner 팁', promo_close: '닫기',
+      promo_rp_title: 'ChatGPT 초기화 패스 자동으로 쓰기',
+      promo_rp_text: '초기화 패스가 있어요. 켜 두면 Codex·Work 한도에 막혔을 때 Claude Tuner가 바로 써 드려요.',
+      promo_rp_cta: '설정 열기',
+      promo_plan_title: '자동 최적화를 켜 보세요 · 매달 ${0} 절약', promo_plan_title_nosave: '자동 최적화를 켜 보세요',
+      promo_plan_text: '최근 사용량이면 ChatGPT {0} 플랜으로 충분해 보여요. 켜 두면 다음 결제일에 자동으로 낮춰 드리고, 그 전엔 언제든 취소할 수 있어요',
+      promo_plan_cta: '켜러 가기',
     },
     en: {
       title: 'Usage', session: 'Session (5h)', weekly: 'Weekly', no_data: 'Collecting data...', no_limit: 'No usage limits',
@@ -92,6 +101,13 @@
       tip_gated: 'ChatGPT has blocked this model for now.\nThis is availability, not a usage percentage.',
       gated_until: 'until {0}',
       addl_toggle: 'Collapse/expand additional usage',
+      promo_tag: 'Claude Tuner tip', promo_close: 'Close',
+      promo_rp_title: 'Use ChatGPT reset passes automatically',
+      promo_rp_text: 'You have a reset pass. Turn this on and Claude Tuner uses it as soon as you hit a Codex & Work limit.',
+      promo_rp_cta: 'Open settings',
+      promo_plan_title: 'Turn on auto-optimization · save ${0}/month', promo_plan_title_nosave: 'Turn on auto-optimization',
+      promo_plan_text: 'Your recent usage looks like it fits the ChatGPT {0} plan. We\'ll switch at your next renewal — cancel anytime before then.',
+      promo_plan_cta: 'Set it up',
     },
   };
   function t(key) { return (I18N[_lang] || I18N.en)[key] || I18N.en[key] || key; }
@@ -453,7 +469,8 @@
   // exit of renderPanelBody(), including its early return for the no-data state.
   function syncBanners() {
     if (_notices.length > 0) renderInlineNotice();
-    if (_ads.length > 0) renderInlineAd();
+    if (_promo || _ads.length > 0) renderInlineAd();
+    if (_promo) refreshPromoCards(); // the card may have been answered elsewhere since (switch on, × in another tab)
   }
 
   // Capability-guarded like every core lookup: a stale core without the builder draws no chip.
@@ -660,20 +677,199 @@
   // fail-open —, selection) is CORE.fetchSidebarAds: null = leave the slot as it is, [] = Premium
   // (slot cleared). Guarded like every core lookup: a core without them skips the round.
   const AD_PLACEMENT = 'CHATGPT_SIDEBAR';
-  async function fetchAds() {
+  // `advance` = a rotation round (the timer, the first mount round): only these move the promo
+  // alternation on. Every other caller (entitlement change, language change, a card leaving) re-runs
+  // what the slot is headed for now (`_slotWant`), so overlapping calls never skip an ad turn.
+  async function fetchAds(advance) {
     if (!isCurrent() || !CORE || typeof CORE.fetchSidebarAds !== 'function') return;
+    // #3861 promo cards. One token decides who may write the slot: every call takes a new round, and
+    // after each await a round that is no longer the latest writes nothing (Codex R3 redesign). That
+    // rule applies only to an install that has had a card to offer on this page (`_promoGuard`); any
+    // other install keeps today's ad rounds exactly — overlapping answers each land (R1-B2), and
+    // nothing new is awaited in front of them (R1-B1).
+    const round = ++_slotRound;
+    const stale = () => !isCurrent() || (_promoGuard && round !== _slotRound);
+    if (_enabled === true && advance === true) _slotWant = nextPromoTurn() ? 'card' : 'ad';
+    // Only a rotation round asks for a card. A refresh (entitlement, language) of a card turn redraws
+    // the card if one is up; one that comes while the turn is still asking makes this an ad round, so
+    // the Premium gate runs now, not after the ask (R4-B1).
+    if (_enabled === true && _slotWant === 'card' && advance !== true) {
+      if (_promo) { renderInlineAd(); return; }
+      _slotWant = 'ad';
+      _promoTurn = false; // the card turn did not happen: the next rotation round is a card turn again (R5-B2)
+    }
+    if (_enabled === true && _slotWant === 'card') {
+      const card = await freshPromoCard();
+      if (stale() || _enabled !== true) return;
+      if (card) {
+        _promo = card;
+        _promoNext++;
+        _ads = []; // this round has no ads; never re-draw the last round's
+        renderInlineAd();
+        // GA counts a card actually drawn (the slot exists), not a decision made before the mount.
+        if (document.getElementById('ct-cg-ad')) askPromo('shown', card.id);
+        return;
+      }
+      _slotWant = 'ad'; // no card after all (used up, switched on, x, no answer): an ad round now
+    } else if (_enabled === true && advance === true) {
+      refreshPromoCards();
+    }
+    // The card from the last round stays up (and its x / switch keep working) until the ad lands (R1-B5).
     const next = await CORE.fetchSidebarAds({ placementKey: AD_PLACEMENT, lang: _lang, isCurrent });
     if (!isCurrent()) return; // superseded mid-flight — don't mutate shared DOM
-    if (next === null) return;
+    if (stale()) return; // a later round owns the slot
+    if (next === null) return; // leave the slot as it is (a card stays up) — as before
+    _promo = null;
     _ads = next;
     renderInlineAd();
   }
 
   function renderInlineAd() {
+    if (_promo) { renderPromoCard(document.getElementById('ct-cg-ad')); return; }
     if (!CORE || !CORE.renderSidebarAds) return;
     CORE.renderSidebarAds(document.getElementById('ct-cg-ad'), _ads,
       { placementKey: AD_PLACEMENT, lang: _lang, guard: _guard, utm: 'chatgpt_sidebar' });
   }
+
+  // ── Promo cards in the ad slot (#3861) ──
+  // The SW (bg/cg-promo.js) owns every decision — eligibility (pass holdings, the auto-use switch, the
+  // popup's plan-optimization answer), the 14-day ×, the targets the buttons open, and GA. This tab
+  // owns only the alternation: an install with an eligible card gets ad round, card round, ad round…
+  // (user decision 2026-12-18 「대상자만 순환」). The first round of a page is always an ad (the list is
+  // not known yet). Without an eligible card nothing here changes the ad rounds.
+  const CG_PROMO_MSG = 'cg_promo';
+  const PROMO_CARDS = { RP_AUTO: 'rp_auto', PLAN_AUTO: 'plan_auto' };
+  const PROMO_ASK_TIMEOUT_MS = 1500; // a card turn waits at most this for the SW, then shows an ad
+  let _promoCards = [];       // last-known eligible cards: decides only whether a card turn is possible
+  let _promoTurn = false;     // flipped by each rotation round that has a card to offer
+  let _promoNext = 0;         // which eligible card the next card round shows
+  let _slotRound = 0;         // the latest fetchAds call; only it may write the slot (when guarded)
+  let _slotWant = 'ad';       // what the slot is headed for: 'card' (a card turn) or 'ad'
+  let _promoGuard = false;    // this page has had a card to offer, so the latest round wins from here on
+  function askPromo(op, card, timeoutMs) {
+    return new Promise((resolve) => {
+      if (timeoutMs) setTimeout(() => resolve(null), timeoutMs);
+      try {
+        chrome.runtime.sendMessage({ type: CG_PROMO_MSG, op, card }, (resp) => {
+          void chrome.runtime.lastError;
+          resolve(resp || null);
+        });
+      } catch { resolve(null); }
+    });
+  }
+  const promoCardsOf = (resp) => (resp && resp.ok === true && Array.isArray(resp.cards)
+    ? resp.cards.filter((c) => c && Object.values(PROMO_CARDS).includes(c.id)) : []);
+  /** Is this rotation round a card turn? Only when the last-known list has a card. */
+  function nextPromoTurn() {
+    if (!_promoCards.length) return false;
+    _promoGuard = true;
+    _promoTurn = !_promoTurn;
+    return _promoTurn;
+  }
+  /** The card to draw this card turn, from a fresh SW answer — or null (none listed now, or no answer). */
+  async function freshPromoCard() {
+    const seq = ++_promoSeq; // supersedes any background refresh still out
+    const resp = await askPromo('eligible', undefined, PROMO_ASK_TIMEOUT_MS);
+    // A later ask (a storage change while this one was out) owns the answer: this turn shows an ad (R3-B2/B3).
+    if (seq !== _promoSeq || !resp || resp.ok !== true) return null;
+    _promoCards = promoCardsOf(resp);
+    // The turn moves on (_promoNext++) only when the caller actually draws it (R5-B2).
+    return _promoCards.length ? _promoCards[_promoNext % _promoCards.length] : null;
+  }
+  // Re-ask the SW in the background: after an ad turn, on a re-render with a card up, and on every
+  // storage change the decision reads — whether or not a card is up (R1-B3). The latest ask wins; no
+  // answer keeps what is known. A card on screen that is no longer listed goes, and ads refill.
+  let _promoSeq = 0;
+  function refreshPromoCards() {
+    const seq = ++_promoSeq;
+    askPromo('eligible').then((resp) => {
+      if (!isCurrent() || seq !== _promoSeq) return;
+      if (!resp || resp.ok !== true) return;
+      _promoCards = promoCardsOf(resp);
+      if (_promoCards.length) _promoGuard = true;
+      if (!_promo) return;
+      const fresh = _promoCards.find((c) => c.id === _promo.id);
+      if (!fresh) { dropPromo(); return; }
+      // Same card, new numbers (the plan preview changed): redraw only when its text would change.
+      if (JSON.stringify(fresh) !== JSON.stringify(_promo)) { _promo = fresh; renderInlineAd(); }
+    });
+  }
+  function dropPromo() {
+    _promo = null;
+    renderInlineAd();   // _ads is [] for a card round → clears the slot
+    // Refill with an ad now (a new round: an ad turn already in flight is superseded, R3-B1), unless
+    // the panel is off.
+    _slotWant = 'ad';
+    if (_enabled === true) fetchAds();
+  }
+  function promoUsd(n) { return Number.isInteger(n) ? String(n) : n.toFixed(2); }
+  function renderPromoCard(slot) {
+    if (!slot || !_promo) return;
+    const card = _promo;
+    const isRp = card.id === PROMO_CARDS.RP_AUTO;
+    slot.textContent = '';
+    slot.style.display = '';
+    const el = document.createElement('div');
+    el.className = 'ct-cg-promo';
+    el.dataset.card = card.id;
+    el.style.cssText = 'position:relative;box-sizing:border-box;width:100%;margin:6px 0;padding:8px 10px;'
+      + 'border:1px solid rgba(128,128,128,0.28);border-radius:10px;font-size:12px;line-height:1.45;';
+    const tag = document.createElement('div');
+    tag.className = 'text-token-text-tertiary';
+    tag.style.cssText = 'font-size:10px;font-weight:600;margin-bottom:3px;padding-right:18px;';
+    tag.textContent = t('promo_tag');
+    const close = document.createElement('button');
+    close.type = 'button'; // the panel can land inside a host <form> (see the extras toggle)
+    close.className = 'ct-cg-promo-close text-token-text-tertiary';
+    close.setAttribute('aria-label', t('promo_close'));
+    close.title = t('promo_close');
+    close.textContent = '×';
+    close.style.cssText = 'position:absolute;top:2px;right:4px;width:24px;height:24px;border:none;background:none;'
+      + 'cursor:pointer;font-size:14px;line-height:24px;padding:0;color:inherit;';
+    const title = document.createElement('div');
+    title.className = 'text-token-text-primary';
+    title.style.cssText = 'font-weight:600;padding-right:18px;';
+    title.textContent = isRp ? t('promo_rp_title')
+      : (typeof card.saving === 'number' && card.saving > 0 ? t('promo_plan_title').replace('{0}', promoUsd(card.saving)) : t('promo_plan_title_nosave'));
+    const text = document.createElement('div');
+    text.className = 'text-token-text-secondary';
+    text.textContent = isRp ? t('promo_rp_text') : t('promo_plan_text').replace('{0}', card.to || '');
+    const go = document.createElement('button');
+    go.type = 'button';
+    go.className = 'ct-cg-promo-go';
+    go.textContent = isRp ? t('promo_rp_cta') : t('promo_plan_cta');
+    go.style.cssText = 'margin-top:6px;border:none;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;'
+      + 'background:#7C3AED;color:#fff;cursor:pointer;';
+    const buttons = [close, go];
+    const answer = async (op) => {
+      if (el.dataset.busy) return;
+      el.dataset.busy = '1';
+      buttons.forEach((b) => { b.disabled = true; });
+      const resp = await askPromo(op, card.id);
+      delete el.dataset.busy;
+      buttons.forEach((b) => { b.disabled = false; });
+      if (!isCurrent()) return;
+      // Not done (the card is stale — the switch went on elsewhere): re-ask, so a card the SW no longer
+      // wants goes away instead of leaving a dead button.
+      if (!resp || resp.ok !== true) { refreshPromoCards(); return; }
+      // × hides this card; the button leaves it up — turning the feature on removes it (storage listener).
+      if (op === 'dismiss' && _promo === card) dropPromo();
+    };
+    close.addEventListener('click', (e) => { e.stopPropagation(); answer('dismiss'); });
+    go.addEventListener('click', (e) => { e.stopPropagation(); answer('open'); });
+    el.appendChild(tag);
+    el.appendChild(close);
+    el.appendChild(title);
+    el.appendChild(text);
+    el.appendChild(go);
+    slot.appendChild(el);
+  }
+  // What the SW reads for a decision (bg/cg-promo.js CG_PROMO_LOCAL_DEFAULTS + the auto-use pref).
+  // (collectedOrgs is left out: it changes on every collection, so it re-asks only while a card is in
+  // play, see onStorageChanged.)
+  // serverSyncPaused / authBlocked: isServerSyncStalled() drops every card while either holds (R4-B4).
+  const PROMO_LOCAL_KEYS = ['extToken', 'cgPromo', 'cgPromoPlanPreview', 'papNudgeDismissedAt', 'serverSyncPaused', 'authBlocked'];
+  const PROMO_SYNC_KEYS = ['rpAutoChatgpt'];
 
   function updateBellBadge() {
     if (!CORE || !CORE.renderBellBadge) return;
@@ -808,6 +1004,9 @@
       // status write-through) → re-run the gated fetchAds now, not at the next rotation tick: a
       // Premium answer clears the slot, a free one brings the ads back.
       if (changes.ct_entitlement && _enabled) fetchAds(); // a disabled panel has no slot to refresh (Codex U3 2R #7)
+      // Pass holdings (collectedOrgs) only matter while a card is up or a card turn is asking (R3-B3).
+      if (_enabled === true && (PROMO_LOCAL_KEYS.some((k) => changes[k])
+        || (changes.collectedOrgs && (_promo || _slotWant === 'card')))) refreshPromoCards();
       if (changes.ct_cg_extras_collapsed) {
         _extrasCollapsed = changes.ct_cg_extras_collapsed.newValue === true;
         _extrasStateSettled = true;
@@ -817,8 +1016,14 @@
       return;
     }
     if (area !== 'sync') return;
+    if (_enabled === true && PROMO_SYNC_KEYS.some((k) => changes[k])) refreshPromoCards(); // auto-use switched on → the card goes
     if (changes.chatgptSidebarUsageEnabled) {
       _enabled = changes.chatgptSidebarUsageEnabled.newValue !== false;
+      // Off or on, a card ask still out belongs to the panel as it was: it answers no card (R4-B3). The
+      // slot round is left alone, so an ad (or Premium's clear) already on its way still lands (R5-B1);
+      // a card is not kept across off, so no stale card returns with the panel (R5-B3).
+      _promoSeq++;
+      if (!_enabled) _promo = null;
       if (!_enabled) unmount(); else requestUsageData();
     }
     if (changes.lang) {
@@ -880,7 +1085,7 @@
         syncFold(); // a panel mounted while the read was pending (setting toggled on) gets the stored state (R2-B1)
         // A settings change during the fold read already decided (Codex R1-B2) — don't revive the panel.
         if (_enabled === null) _enabled = cfg.chatgptSidebarUsageEnabled !== false;
-        if (_enabled) { requestUsageData(); fetchNotices(); fetchAds(); }
+        if (_enabled) { requestUsageData(); fetchNotices(); fetchAds(true); }
       };
       if (CORE.loadSidebarFold) CORE.loadSidebarFold(enable); else enable();
     });
@@ -894,7 +1099,7 @@
     ctSetInterval(requestUsageData, REFRESH_INTERVAL_MS);
     ctSetInterval(fetchNotices, NOTICE_REFRESH_MS);
     // Rotation period is server-tunable (CORE.getAdRefreshMs) — no CWS release to change it.
-    CORE.startAdRotation(ctSetInterval, fetchAds);
+    CORE.startAdRotation(ctSetInterval, () => fetchAds(true)); // a rotation round advances the promo turn
   }
 
   function onVisibilityChange() {

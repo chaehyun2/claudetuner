@@ -1,7 +1,7 @@
-import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY } from './constants.js';
+import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING } from './constants.js';
 import { bt } from './i18n.js';
 import { fetchClaudeApi } from './api.js';
-import { getConfig, getLastStatus, authedFetch } from './storage.js';
+import { getConfig, getLastStatus, authedFetch, getOrCreateInstallId } from './storage.js';
 import { logNotification, createCountedNotification } from './notifications.js';
 import { resetIcon , badgeLockedByAuthBlock, updateBadgeForSelectedOrg } from './badge.js';
 import { recordRecDismiss, clearDismissedClaudeRec } from './rec-dismiss.js';
@@ -142,9 +142,14 @@ export async function refineTeamPlan(plan, orgUuid) {
 }
 
 // === Report plan change order result ===
-export async function reportPlanOrderResult(config, orderId, userEmail, action, result, failureReason, changedOrgUuid = null, rejectReason = null) {
+// Returns { ok, status } (status 0 = no answer). Callers that clear the local order must check it: a rejection
+// the server never recorded would come back with the next collection (Codex up-ask R1-B5).
+export async function reportPlanOrderResult(config, orderId, userEmail, action, result, failureReason, changedOrgUuid = null, rejectReason = null, installId = null) {
+  // No collected account yet (a failed collection drops lastStatus.snapshot): the server would answer 400 "missing
+  // fields", which reads as "order gone" — it is no answer at all (deploy-1.59.11 R1-B1).
+  if (!userEmail) return { ok: false, status: 0 };
   try {
-    await authedFetch(config, `${config.serverUrl}/api/snapshots/plan-order-response`, {
+    const res = await authedFetch(config, `${config.serverUrl}/api/snapshots/plan-order-response`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // #2181 U4: `changed_org_uuid` = the org this browser actually changed — the server links the
@@ -154,42 +159,125 @@ export async function reportPlanOrderResult(config, orderId, userEmail, action, 
         ...(changedOrgUuid ? { changed_org_uuid: changedOrgUuid } : {}),
         // #2435: the member's preset reason (+ note) for a rejection — optional, never blocks it.
         ...(rejectReason?.reason ? { reason_code: rejectReason.reason, note: rejectReason.note || null } : {}),
+        // The claim names this browser: only it may repeat a claim whose answer was lost (deploy-1.59.11 R2-B2).
+        ...(installId ? { install_id: installId } : {}),
       }),
     });
+    return { ok: !!res?.ok, status: res?.status || 0 };
   } catch (e) {
     console.error('[Claude Tuner] Failed to report plan order result:', e.message);
+    return { ok: false, status: 0 };
   }
 }
 
-/** Accept a plan order: execute change + report result + update storage */
-export async function acceptPlanOrder(config, po, userEmail, { auto = false } = {}) {
+/** The server's answer that the order is gone for good (not open, not found, not this member's) — as opposed
+ *  to no answer / a server error, after which the order may still be open. */
+export function planOrderGone(report) {
+  return report?.status === 400 || report?.status === 403 || report?.status === 404;
+}
+
+/** Compare-and-clear of the one-slot `pendingPlanOrder`: retire ONLY the order this answer was about (#994). A newer
+ *  order can land in the slot while a network call is awaited (bg/collect.js), and an unconditional clear would drop
+ *  an order nobody answered (deploy-1.59.11 R1-B2). `extra` is stored either way. */
+export async function clearPlanOrderSlot(orderId, extra = {}) {
+  // Read and write under one lock with the slot's only other writer (setPlanOrderSlot): an order landing between this
+  // read and this write would otherwise be cleared (deploy-1.59.11 R2, R1-B2).
+  await withPlanOrderSlotLock(async () => {
+    const { pendingPlanOrder: cur } = await chrome.storage.local.get('pendingPlanOrder');
+    if (cur && cur.order_id !== orderId) {
+      console.log(`[Claude Tuner] plan order slot moved on (${orderId} → ${cur.order_id}); leaving it`);
+      if (Object.keys(extra).length) await chrome.storage.local.set(extra);
+      return;
+    }
+    await chrome.storage.local.set({ pendingPlanOrder: null, ...extra });
+  });
+}
+
+/** The delivered order into the slot (bg/collect.js) — under the same lock as clearPlanOrderSlot. */
+export function setPlanOrderSlot(po) {
+  return withPlanOrderSlotLock(() => chrome.storage.local.set({ pendingPlanOrder: po }));
+}
+
+const PLAN_ORDER_SLOT_LOCK = 'ct-plan-order-slot';
+// Web Locks: one manager per extension origin (service worker + popup). Never nested. No API → run unlocked.
+function withPlanOrderSlotLock(fn) {
+  return globalThis.navigator?.locks?.request ? navigator.locks.request(PLAN_ORDER_SLOT_LOCK, fn) : fn();
+}
+
+// A result report (completed / failed) the server did not record. The order stays `accepted` there until it hears,
+// and the settle cron would otherwise judge it from observations a day later — a scheduled downgrade is not visible
+// until renewal, so it would be closed as "change not observed" (deploy-1.59.11 R1-B4). Re-sent on every collection.
+const RESULT_OUTBOX_KEY = 'planOrderResultOutbox';
+const RESULT_OUTBOX_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000;
+
+export async function reportResultOrQueue(config, orderId, userEmail, result, failureReason, changedOrgUuid) {
+  const sent = await reportPlanOrderResult(config, orderId, userEmail, 'accepted', result, failureReason, changedOrgUuid);
+  if (sent.ok || planOrderGone(sent)) return;
+  const { [RESULT_OUTBOX_KEY]: box } = await chrome.storage.local.get(RESULT_OUTBOX_KEY);
+  await chrome.storage.local.set({ [RESULT_OUTBOX_KEY]: {
+    ...(box && typeof box === 'object' ? box : {}),
+    // The account it belongs to: a flush under another account would be refused (403) and lose it (deploy-1.59.11 R2-B3).
+    [orderId]: { order_id: orderId, user_email: userEmail, result, failure_reason: failureReason ?? null, changed_org_uuid: changedOrgUuid ?? null, at: Date.now() },
+  } });
+}
+
+/** Re-send queued result reports; an entry leaves on a recorded answer, a "gone" answer, or after two days. */
+export async function flushPlanOrderResultOutbox(config, userEmail) {
+  const { [RESULT_OUTBOX_KEY]: box } = await chrome.storage.local.get(RESULT_OUTBOX_KEY);
+  if (!box || typeof box !== 'object' || !Object.keys(box).length || !userEmail) return;
+  const done = [];
+  for (const [id, e] of Object.entries(box)) {
+    if (!e || !e.user_email || Date.now() - (e.at || 0) > RESULT_OUTBOX_MAX_AGE_MS) { done.push(id); continue; }
+    if (e.user_email !== userEmail) continue; // another account's report waits for that account
+    const sent = await reportPlanOrderResult(config, e.order_id, userEmail, 'accepted', e.result, e.failure_reason ?? undefined, e.changed_org_uuid);
+    if (sent.ok || planOrderGone(sent)) done.push(id);
+  }
+  if (!done.length) return;
+  const { [RESULT_OUTBOX_KEY]: cur } = await chrome.storage.local.get(RESULT_OUTBOX_KEY);
+  const next = { ...(cur || {}) };
+  for (const id of done) delete next[id];
+  await chrome.storage.local.set({ [RESULT_OUTBOX_KEY]: next });
+}
+
+/** Accept a plan order: execute change + report result + update storage.
+ *  One run per order at a time, across the popup and the service worker: the slot is cleared only after the change, so
+ *  a reopened popup offers the same order again, and the server answers this browser's repeated claim ok — a second
+ *  accept during the first PUT would run the change twice (deploy-1.59.11 R3-B1). The lock dies with its holder. */
+export async function acceptPlanOrder(config, po, userEmail, opts = {}) {
+  if (!globalThis.navigator?.locks?.request) return acceptPlanOrderOnce(config, po, userEmail, opts);
+  return navigator.locks.request(`ct-plan-order-run-${po?.order_id}`, { ifAvailable: true },
+    (lock) => (lock ? acceptPlanOrderOnce(config, po, userEmail, opts) : { success: false, error: ERR_PLAN_ORDER_RUNNING }));
+}
+
+async function acceptPlanOrderOnce(config, po, userEmail, { auto = false } = {}) {
   // 🔴 Never an auto order: those run only through bg/plan-auto.js (execute approval, no fallback).
   if (po?.source === 'auto') return { success: false, error: 'auto order on the manual path' };
-  // #2181 U4: an order whose target org was proven at creation changes ONLY that org
-  // (ERR_PLAN_ORG_UNVERIFIED when this popup shows another one).
-  const changeResult = await executePlanChange({
-    type: PLAN_HIERARCHY.indexOf(po.to_plan) > PLAN_HIERARCHY.indexOf(po.from_plan) ? 'upgrade' : 'downgrade',
-    to_plan: po.to_plan, from_plan: po.from_plan,
-  }, { orgUuid: po.target_org_uuid || null });
-  await reportPlanOrderResult(config, po.order_id, userEmail, 'accepted',
-    changeResult?.success ? 'completed' : 'failed',
-    changeResult?.success ? undefined : (changeResult?.error || 'Plan change failed'),
-    changeResult?.success ? changeResult.orgUuid : null);
   // 🔴 COMPARE-AND-CLEAR: only retire the order this call was about (#994, Codex 3rd pass).
   // `pendingPlanOrder` is a ONE-SLOT key and this used to null it unconditionally. Server POST
   // results are handled in an unawaited `.then` (bg/collect.js), so a second order can land in
   // that slot while this accept is still awaiting network calls — and the unconditional clear
   // would retire an order nobody resolved. That was survivable when the slot only drove a banner;
   // it is not now that the same key decides whether the user is notified at all.
-  const clearIfStillOurs = async (extra = {}) => {
-    const { pendingPlanOrder: cur } = await chrome.storage.local.get('pendingPlanOrder');
-    if (cur && cur.order_id !== po.order_id) {
-      console.log(`[Claude Tuner] plan order slot moved on (${po.order_id} → ${cur.order_id}); leaving it`);
-      if (Object.keys(extra).length) await chrome.storage.local.set(extra);
-      return;
-    }
-    await chrome.storage.local.set({ pendingPlanOrder: null, ...extra });
-  };
+  const clearIfStillOurs = (extra = {}) => clearPlanOrderSlot(po.order_id, extra);
+  // 🔴 Claim the order on the server BEFORE anything is changed (pending/delivered → accepted). The local slot
+  // can hold an order the admin or the system withdrew, or one past its expiry (the server only re-sends open
+  // ones); without this the Claude change — a charge, for an upgrade — ran first (Codex up-ask R1-B2).
+  const installId = await getOrCreateInstallId().catch(() => null);
+  const claim = await reportPlanOrderResult(config, po.order_id, userEmail, 'accepted', undefined, undefined, null, null, installId);
+  if (!claim.ok) {
+    if (planOrderGone(claim)) await clearIfStillOurs();
+    return { success: false, error: planOrderGone(claim) ? ERR_PLAN_ORDER_INACTIVE : 'Could not reach the server' };
+  }
+  // #2181 U4: an order whose target org was proven at creation changes ONLY that org
+  // (ERR_PLAN_ORG_UNVERIFIED when this popup shows another one).
+  const changeResult = await executePlanChange({
+    type: PLAN_HIERARCHY.indexOf(po.to_plan) > PLAN_HIERARCHY.indexOf(po.from_plan) ? 'upgrade' : 'downgrade',
+    to_plan: po.to_plan, from_plan: po.from_plan,
+  }, { orgUuid: po.target_org_uuid || null });
+  await reportResultOrQueue(config, po.order_id, userEmail,
+    changeResult?.success ? 'completed' : 'failed',
+    changeResult?.success ? undefined : (changeResult?.error || 'Plan change failed'),
+    changeResult?.success ? changeResult.orgUuid : null);
   if (changeResult?.success) {
     await clearIfStillOurs({
       completedPlanOrder: { ...po, ...(auto ? { auto: true } : {}), completedAt: Date.now() },
@@ -199,9 +287,10 @@ export async function acceptPlanOrder(config, po, userEmail, { auto = false } = 
     // pending order no longer paints either (bg/badge.js), so the badge now holds the usage
     // percentage — and `setBadgeText({ text: '' })` would blank it until the next collection,
     // i.e. up to an hour of an empty toolbar because a plan order happened to succeed.
-  } else if (changeResult?.error === ERR_PLAN_CHANGED_EXTERNALLY) {
-    // Plan was changed outside of the order — clear stale order so banner disappears.
-    // Same compare-and-clear: a newer order in the slot is not resolved by this one.
+  } else {
+    // The order was claimed and has now failed (or the plan was changed outside it): the server holds it as
+    // failed, so it cannot be retried — drop it, or the banner offers a button that can only be refused
+    // (Codex up-ask R2-B4). Same compare-and-clear: a newer order in the slot is not resolved by this one.
     await clearIfStillOurs();
   }
   return changeResult;

@@ -23,7 +23,7 @@ export const PAP_NUDGE_HIDE_KEY = 'papNudgeDismissedAt';
 export const PAP_NUDGE_HASH = '#plan-auto-personal-card';
 export const PAP_NUDGE_URL = 'https://claudetuner.com/dashboard/settings/' + PAP_NUDGE_HASH;
 const HOUR_MS = 60 * 60 * 1000;
-const PAP_NUDGE_CACHE_MS = 12 * HOUR_MS;
+export const PAP_NUDGE_CACHE_MS = 12 * HOUR_MS;
 /** After [켜기] the consent is saved on the dashboard, which this cache cannot hear: for this long every open reads the
  *  server and nothing is cached, so a read made before the save can never pin the banner for 12 h (#3369 R1-B1). */
 export const PAP_NUDGE_RECHECK_MS = 2 * HOUR_MS;

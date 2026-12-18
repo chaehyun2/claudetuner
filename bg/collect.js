@@ -6,7 +6,7 @@ import {
   ALARM_NAME, DEFAULT_INTERVAL_MINUTES, FREE_PLAN_INTERVAL_MINUTES,
   HEARTBEAT_TIMEOUT_MS, NON_PERSONAL_PLANS,
   ORG_POLL_TIERS, ORG_POLL_TIER_ORDER,
-  CLAUDE_API_BASE, SITE_TAB_PATTERNS, USAGE_NOTIFY_DEFAULTS,
+  CLAUDE_API_BASE, SITE_TAB_PATTERNS, USAGE_NOTIFY_DEFAULTS, ERR_PLAN_ORDER_RUNNING,
 } from './constants.js';
 import { hasOrgUsageChanged, shouldSendSnapshot, noteServerFailure, noteServerSuccess, isServerBackedOff } from './send-gate.js';
 import { scopedLimitsForDisplay } from './scoped-limits.js';
@@ -20,7 +20,7 @@ import { checkPromoPush } from './notif-promo-push.js';
 import { checkLeftoverNotifications, claudeLeftoverObservation } from './leftover.js';
 import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,
-  acceptPlanOrder, reportPlanOrderResult,
+  acceptPlanOrder, reportPlanOrderResult, flushPlanOrderResultOutbox, setPlanOrderSlot,
 } from './plan.js';
 import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, consentUiFor } from './plan-auto.js';
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
@@ -1419,6 +1419,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         // Not awaited (#2358): a backlog of unsent reports must not hold the Claude cycle.
         void flushAutoReports(config).catch(() => {});
       }
+      // Result reports of manual / ask orders the server did not record (deploy-1.59.11 R1-B4). Not awaited, as above.
+      void flushPlanOrderResultOutbox(config, userEmail).catch(() => {});
       // Handle plan change order (skip if already completed)
       if (result.plan_order && result.plan_order.source !== 'auto') {
         const po = result.plan_order;
@@ -1432,7 +1434,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         // too keeps a worker without the field (rollback) on the confirm path. Unknown = confirm.
         const autoApprove = po.auto_approve === true && po.direction === 'down';
         console.log(`[Claude Tuner] Plan order received: #${po.order_id} ${po.from_plan} → ${po.to_plan} (auto_approve=${po.auto_approve}, direction=${po.direction}, auto=${autoApprove})`);
-        await chrome.storage.local.set({ pendingPlanOrder: po });
+        await setPlanOrderSlot(po);
         // 🔴 A pending order no longer takes the badge or the icon (#994) — see bg/badge.js for
         // why. The sticky notification below is what replaces it, so WHO GETS IT matters more
         // than it used to. It used to be "manual orders only"; an auto order that FAILED fell
@@ -1445,8 +1447,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         let autoAttemptFailed = false;
         if (autoApprove) {
           console.log('[Claude Tuner] Auto-approving plan order');
+          let autoRun = null;
           try {
-            await acceptPlanOrder(config, po, userEmail, { auto: true });
+            autoRun = await acceptPlanOrder(config, po, userEmail, { auto: true });
           } catch (e) {
             console.error('[Claude Tuner] Auto plan order failed:', e.message);
             await reportPlanOrderResult(config, po.order_id, userEmail, 'accepted', 'failed', e.message);
@@ -1462,8 +1465,10 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           // the order is resolved — succeeded, or "already changed externally". Still set means
           // still stuck, whatever route it took to get there. That also covers a throw, a returned
           // failure, and any future third way, which is why it is a re-read and not a return code.
+          // Exception: the same order is already running from another accept (deploy-1.59.11 R4-B1) — it is not stuck,
+          // and that run reports its own outcome; a "change failed" notice here would be about a change in flight.
           const { pendingPlanOrder: stillPending } = await chrome.storage.local.get('pendingPlanOrder');
-          if (stillPending) { needsUserDecision = true; autoAttemptFailed = true; }
+          if (stillPending && autoRun?.error !== ERR_PLAN_ORDER_RUNNING) { needsUserDecision = true; autoAttemptFailed = true; }
         }
         if (needsUserDecision) {
           createCountedNotification('plan-order-' + po.order_id, {
@@ -1476,7 +1481,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             // (Composed from existing keys on purpose: new strings would need adding to BOTH
             // dictionaries plus a drift guard, which is #994 unit 3's work, not this one's.)
             title: await bt(autoAttemptFailed ? 'opt_fail_title' : 'po_title'),
-            message: await bt('po_msg', po.org_name, planDisplayName(po.from_plan), planDisplayName(po.to_plan)),
+            // An upgrade the org's auto optimization ASKS about (source auto_ask) has no human requester.
+            message: await bt(po.source === 'auto_ask' ? 'po_msg_ask' : 'po_msg', po.org_name, planDisplayName(po.from_plan), planDisplayName(po.to_plan)),
             buttons: [
               { title: await bt('po_accept') },
               { title: await bt('po_reject') },
