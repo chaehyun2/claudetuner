@@ -77,7 +77,9 @@ async function getPlanTargetOrg(config, expectedOrgId = null) {
 }
 
 // === Fetch subscription info (personal org only) ===
-export async function fetchSubscriptionInfo(orgUuid) {
+// `out` (optional): receives `out.sub` = the raw subscription_details body, in memory only, for the
+// allow-listed eligibility observation (bg/subscription-obs.js subscriptionObs). Never stored or sent as is.
+export async function fetchSubscriptionInfo(orgUuid, out = null) {
   const info = {};
   // Call both APIs in parallel (each can fail independently)
   const [subResult, pausedResult] = await Promise.allSettled([
@@ -86,6 +88,7 @@ export async function fetchSubscriptionInfo(orgUuid) {
   ]);
   if (subResult.status === 'fulfilled') {
     const subDetails = subResult.value;
+    if (out) out.sub = subDetails;
     info.renewal_date = subDetails?.next_charge_date || null;
     info.status = subDetails?.status || null;
     info.billing_interval = subDetails?.billing_interval || null;

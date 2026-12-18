@@ -43,6 +43,7 @@ import { attachResetPassDetail } from './reset-pass-wire.js';
 import { claudeUsagePath, isCedarEmberQueryOn } from './claude-usage-path.js';
 import { syncVatStatus } from './vat.js';
 import { syncClaudeSurfaceUsage } from './surface-usage.js';
+import { readSubscriptionForObs, syncClaudeSubscriptionObs } from './subscription-obs.js';
 import { saveDuetCredit, attachDuetCredit } from './duet-credit.js';
 import { claudeUsageShape, claudeCapsReport } from './drift-obs.js';
 import { noteDriftOutcome, buildDriftRider, buildDriftEventsRider } from './drift-store.js';
@@ -910,6 +911,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // 2-1. Fetch subscription info (renewal date, pending plan changes)
     // Team/Enterprise can't access subscription_details (403) — only try personal orgs
     let subscriptionInfo = {};
+    let subscriptionObsPending = null;
     const isPersonalPlan = !NON_PERSONAL_PLANS.some(t => bestPlan.startsWith(t));
     if (isPersonalPlan) {
       _ts = performance.now();
@@ -919,6 +921,10 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           const p = detectPlan(o);
           return !NON_PERSONAL_PLANS.some(s => p.startsWith(s));
         });
+        // The usage org first: the snapshot's subscription is its own whenever it is readable. Otherwise an
+        // earlier readable org (a Team org whose capabilities read as Pro) won and the usage org's observation
+        // was never sent (Codex B1-b R2 B3).
+        if (bestOrg) personalOrgs.sort((a, b) => (b.uuid === bestOrg.uuid) - (a.uuid === bestOrg.uuid));
         for (const o of personalOrgs) {
           try {
             await fetchClaudeApi(`${CLAUDE_ORGS_PATH}/${o.uuid}/subscription_details`, { quiet: true });
@@ -927,7 +933,12 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         }
         return orgId;
       })();
-      subscriptionInfo = await fetchSubscriptionInfo(subOrgId);
+      const subRead = await readSubscriptionForObs(subOrgId, bestPlan, out => fetchSubscriptionInfo(subOrgId, out));
+      subscriptionInfo = subRead.info;
+      // #3868 B1-b — allow-listed eligibility fields only (bg/subscription-obs.js); sent below with the other side sends.
+      // 🔴 Only the subscription of the org this snapshot is for (v1: usage org = subscription org), and only when
+      // that org is personal: the first readable org can be a Team org whose capabilities read as Pro (Codex R1 B3).
+      if (bestOrg && subOrgId === bestOrg.uuid) subscriptionObsPending = subRead.pending;
       // #2181 U4: a downgrade an auto order scheduled stops being ours once it is seen gone.
       await noteSubscriptionObservation(subOrgId, subscriptionInfo).catch(() => {});
       _timings['5_subscription'] = Math.round(performance.now() - _ts);
@@ -1050,6 +1061,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // Same gate, identity and tracking as the VAT send. Never throws.
     if (!skipServer && !blockServerNewUser && !userPaused) {
       void trackPendingSend(syncClaudeSurfaceUsage(bestOrg?.uuid, parseClaudeSurfaceBreakdown(usageData), userEmail));
+      // #3868 B1-b — the personal subscription's eligibility observation, from the read above. Same gate,
+      // identity and tracking as the VAT send; changed → at once, unchanged → once a day. Never throws.
+      if (subscriptionObsPending) void trackPendingSend(syncClaudeSubscriptionObs(subscriptionObsPending.orgId, subscriptionObsPending.obs, userEmail, subscriptionObsPending.readUnder));
     }
 
     // #3533 — the primary org's Claude Duet credit. The local record for the in-page Duet card is
@@ -1814,7 +1828,15 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           );
 
           const isPersonalExtra = !NON_PERSONAL_PLANS.some(t => extraPlan.startsWith(t));
-          const extraSubInfo = isPersonalExtra ? await fetchSubscriptionInfo(extraOrg.uuid) : {};
+          let extraSubInfo = {};
+          if (isPersonalExtra) {
+            const extraRead = await readSubscriptionForObs(extraOrg.uuid, extraPlan, out => fetchSubscriptionInfo(extraOrg.uuid, out));
+            extraSubInfo = extraRead.info;
+            // #3868 B1-b — a personal Max collected as an extra org needs its observation too (Codex B1-b R2 B4).
+            // Same top-level skipServer gate as the surface send above; sendableIdentity drops it while sync is
+            // paused or login is required. Never throws.
+            void trackPendingSend(syncClaudeSubscriptionObs(extraOrg.uuid, extraRead.pending.obs, userEmail, extraRead.pending.readUnder));
+          }
           // #2181 U4: same as the primary read — an auto-scheduled downgrade seen gone stops being ours.
           if (isPersonalExtra) await noteSubscriptionObservation(extraOrg.uuid, extraSubInfo).catch(() => {});
           const extraSnapshot = {

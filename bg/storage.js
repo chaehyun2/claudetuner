@@ -709,14 +709,20 @@ async function isExtTokenRejected(response) {
 // `requireTokenEmail`: send only when the token attached to THIS request carries that identity, else
 // resolve null without sending. The check and the send use the same headers, so a token swapped in
 // between (an account switch) cannot slip through — a separate getExtToken() check beforehand could.
-export async function authedFetch(config, url, options = {}, { requireTokenEmail } = {}) {
-  const auth = await getAuthHeaders(config);
+// `useToken`: send with this exact ext_token instead of the stored one (a side send whose data was read under
+// that token — bg/subscription-obs.js). 🔴 Such a send never touches the stored token or the login flags on a
+// 401/403: the token it carried may already be an old one, and clearing "if it still matches" races a login
+// that stores a new one (Codex deploy-1.59.12 R2 B3). The stored token's own requests handle its health.
+export async function authedFetch(config, url, options = {}, { requireTokenEmail, useToken } = {}) {
+  const auth = typeof useToken === 'string' && useToken ? { Authorization: `Bearer ${useToken}` } : await getAuthHeaders(config);
   const sentToken = auth.Authorization?.startsWith('Bearer ')
     ? auth.Authorization.slice(7)
     : null;
   if (requireTokenEmail !== undefined && (!sentToken || extTokenEmailRaw(sentToken) !== requireTokenEmail)) return null;
   const headers = { ...(options.headers || {}), ...auth };
   const response = await fetch(url, { ...options, headers });
+  const pinned = typeof useToken === 'string' && !!useToken;
+  if (pinned) return response;
   if (response.status === 401 && sentToken && await isExtTokenRejected(response)) {
     const cleared = await clearExtTokenIfMatches(sentToken);
     if (cleared) {
