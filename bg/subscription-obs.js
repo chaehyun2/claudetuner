@@ -80,7 +80,8 @@ export function subscriptionObs(sub, planLabel) {
   };
 }
 
-const obsSig = (obs) => JSON.stringify(Object.keys(obs).sort().map((k) => [k, obs[k]]));
+/** The observation's identity (key order fixed) — two reads are the same subscription state iff equal. */
+export const obsSig = (obs) => JSON.stringify(Object.keys(obs).sort().map((k) => [k, obs[k]]));
 
 /** Whether a send is due given the marker of the last send started for this org. Pure. */
 export function subscriptionObsDue(sent, email, obs, nowMs) {

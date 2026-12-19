@@ -23,14 +23,31 @@
 // did not dismiss anything, and a dismiss would raise their recommendation cooldown.
 import { PLAN_HIERARCHY, PLAN_API_MAP, ANTHROPIC_HEADERS, SITE_URL, CLAUDE_API_BASE, SITE_TAB_PATTERNS } from './constants.js';
 import { bt } from './i18n.js';
-import { fetchClaudeApi, fetchViaTab, fetchWithCookies } from './api.js';
+import { fetchClaudeApi, fetchViaTab, fetchWithCookies, isRegularClaudeTab } from './api.js';
 import { authedFetch, getOrCreateInstallId } from './storage.js';
 import { createCountedNotification, logNotification } from './notifications.js';
 import { detectPlan } from './plan-label.js';
-import { CLAUDE_ORGS_PATH, isUsableTab } from '../vendor-ai/sites.js';
+import { CLAUDE_ORGS_PATH } from '../vendor-ai/sites.js';
 
 /** Sent as `plan_auto_exec` on Claude snapshot POSTs. Must equal AUTO_PATH_CAPABILITY in the worker. */
 export const AUTO_PATH_CAPABILITY = 1;
+/** Most org uuids sent as `plan_auto_orgs`. Must equal AUTO_ORGS_MAX in worker/src/routes/snapshots.ts. */
+export const AUTO_ORGS_MAX = 50;
+/** #3955 C-2: sent as `plan_auto_orgs` beside `plan_auto_exec` — the claude.ai orgs this browser can run an auto
+ *  order on (runAutoPlanOrder finds the target by uuid in this same list). The server then delivers an order only
+ *  to a browser that lists its target, so with two subscriptions in two Chrome profiles the order reaches the one
+ *  that can act on it instead of failing org_unverified in the other. */
+export function planAutoOrgs(orgList) {
+  if (!Array.isArray(orgList)) return undefined;
+  // API-only orgs carry no subscription to change — dropped first, so a long API org list never pushes the real
+  // subscription past the cap (Codex C-2d R1-B3).
+  // Personal orgs (the only ones an auto order targets) before Team / Enterprise seats, so neither pushes the
+  // subscription past the cap (R4-B1). Stable: claude.ai's own order within each group.
+  const orgs = orgList.filter((o) => o && detectPlan(o) !== 'API');
+  const seat = (o) => ['Team', 'Enterprise'].includes(detectPlan(o));
+  return [...orgs.filter((o) => !seat(o)), ...orgs.filter(seat)].map((o) => o.uuid)
+    .filter((u) => typeof u === 'string' && u.length > 0 && u.length <= 100).slice(0, AUTO_ORGS_MAX);
+}
 /** Sent as `consent_ui` on snapshot POSTs and execute requests (#3281 plan §9.2 I5): this build's options
  *  page shows a consent that stands apart from the admin-order radio as it is. Only such a browser may
  *  receive or run an order whose consent exists under the split definition alone. Must equal
@@ -260,7 +277,7 @@ export function classifyMutationError(message) {
 }
 
 /** ONE request over ONE transport — no retry, no fallback. */
-async function mutateOnce(call) {
+export async function mutateOnce(call) {
   const url = `${CLAUDE_API_BASE}${call.path}`;
   const options = {
     method: call.method,
@@ -269,7 +286,8 @@ async function mutateOnce(call) {
   };
   try {
     await withDeadline((async () => {
-      const tabs = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).filter(isUsableTab);
+      // The same tab rule as every read (api.js): never an incognito tab, which may hold another account (B3-c1a R1-B4).
+      const tabs = (await chrome.tabs.query({ url: SITE_TAB_PATTERNS.claude })).filter(isRegularClaudeTab);
       if (tabs.length > 0) await fetchViaTab(tabs[0].id, url, options);
       else await fetchWithCookies(url, options);
     })(), MUTATE_TIMEOUT_MS);

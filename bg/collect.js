@@ -22,7 +22,7 @@ import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,
   acceptPlanOrder, reportPlanOrderResult, flushPlanOrderResultOutbox, setPlanOrderSlot,
 } from './plan.js';
-import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, consentUiFor } from './plan-auto.js';
+import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, planAutoOrgs, consentUiFor } from './plan-auto.js';
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_SESSION_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS } from '../vendor-ai/sites.js';
 import { browserSessionFingerprint, cacheMatchesSession, provenClaudeAccount, AMBIGUOUS_SESSION } from './claude-account-proof.js';
@@ -44,6 +44,7 @@ import { claudeUsagePath, isCedarEmberQueryOn } from './claude-usage-path.js';
 import { syncVatStatus } from './vat.js';
 import { syncClaudeSurfaceUsage } from './surface-usage.js';
 import { readSubscriptionForObs, syncClaudeSubscriptionObs } from './subscription-obs.js';
+import { runBillday } from './billday.js';
 import { saveDuetCredit, attachDuetCredit } from './duet-credit.js';
 import { claudeUsageShape, claudeCapsReport } from './drift-obs.js';
 import { noteDriftOutcome, buildDriftRider, buildDriftEventsRider } from './drift-store.js';
@@ -480,6 +481,8 @@ export function collectAndSend(opts = {}) {
 async function collectAndSendImpl({ force = false, skipServer = false, userManual = false } = {}) {
   const _t0 = performance.now();
   const _timings = {};
+  // A caller-requested local-only collect (boost) — Auto Bill Saver still runs on it (§6.3), the server backoff aside.
+  const boostCollect = skipServer;
   // Skip collection if account is deleted
   if (await isAccountDeleted()) {
     console.log('[Claude Tuner] Account deleted. Skipping collection.');
@@ -1013,6 +1016,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // primary Claude POST — the one whose response handles plan_order below. Without it the server
       // never delivers a source='auto' order to this browser.
       plan_auto_exec: AUTO_PATH_CAPABILITY,
+      // #3955 C-2: the orgs this browser can run an auto order on — the server delivers only to a browser listing the target.
+      plan_auto_orgs: planAutoOrgs(orgList),
       // #3281 §9.2 I5 — see bg/plan-auto.js. undefined (dropped by JSON) unless the options page shows this account.
       consent_ui: await consentUiFor(userEmail),
       // #1445 step B. 🔴 A CLAIM from the request BODY — the server stores it under `claimed_`
@@ -1064,6 +1069,15 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // #3868 B1-b — the personal subscription's eligibility observation, from the read above. Same gate,
       // identity and tracking as the VAT send; changed → at once, unchanged → once a day. Never throws.
       if (subscriptionObsPending) void trackPendingSend(syncClaudeSubscriptionObs(subscriptionObsPending.orgId, subscriptionObsPending.obs, userEmail, subscriptionObsPending.readUnder));
+    }
+    // #3868 B3-c1 — Auto Bill Saver: at most one approved provider call per run, for this account only (bg/billday.js).
+    // Same identity and tracking as the sends above, and the same gate — except that a boost collect also runs it
+    // (§6.3: near the limit is when the return matters, R1-B6) unless the server is backed off or this version blocked.
+    // Never throws; reads its state every collection while a cycle is open, else at most every 15 min (6 h idle).
+    // A failed backoff / suppression read counts as backed off: it must never fail the collection itself (deploy-1.59.14 R1-B1).
+    if (!blockServerNewUser && !userPaused
+      && (!skipServer || (boostCollect && !(await isServerBackedOff().catch(() => true)) && !(await isUpgradePostSuppressed().catch(() => true))))) {
+      void trackPendingSend(runBillday({ ingestEmail: userEmail }));
     }
 
     // #3533 — the primary org's Claude Duet credit. The local record for the in-page Duet card is

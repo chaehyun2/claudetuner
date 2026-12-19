@@ -19,7 +19,7 @@ import { getConfig, appendUsageHistory, postSnapshot, getOrCreateInstallId, reso
 import { syncChatGPTVatStatus } from './vat.js';
 import { syncChatGPTTraining } from './training.js';
 import { syncChatGPTProModelSignal } from './pro-model-signal.js';
-import { AUTO_PATH_CAPABILITY, consentUiFor, flushAutoReports } from './plan-auto.js';
+import { AUTO_PATH_CAPABILITY, consentUiFor, flushAutoReports, ourReservation } from './plan-auto.js';
 import { handleAutoChatgptOrder, checkChatgptReservation, readPlanAutoWait, clearPlanAutoWait, sweepOrphanChatgptTab } from './plan-auto-chatgpt.js';
 import { trackPendingSend } from './collect-lock.js';
 import { gateProviderSnapshot, shouldForceProviderPost } from './send-gate.js';
@@ -429,7 +429,7 @@ export async function collectChatGPT(force = false, userManual = false) {
       // gate unadvanced and the next cycle retries (no silent drop of a change).
       // Rides an existing POST; does not decide whether one happens. Committed only on success.
       const { rider: driftRider, commit: driftCommit } = await buildDriftRider('chatgpt', shape, { label: plan, raw: usage.plan_type });
-      const res = await sendChatGPTSnapshot(org, email, plan, { force: shouldForceProviderPost(gate.reason, userManual), sendOutcome, driftRider, sendMeta: gate.meta }).catch(e => {
+      const res = await sendChatGPTSnapshot(org, email, plan, { force: shouldForceProviderPost(gate.reason, userManual), sendOutcome, driftRider, sendMeta: gate.meta, sessionKey: orgKey, sessionPlan: plan }).catch(e => {
         console.warn('[Claude Tuner] ChatGPT snapshot send failed:', e.message);
         sendOutcome.failed = sendOutcome.failed || 'err_send_failed';
         return null;
@@ -557,7 +557,7 @@ export async function collectChatGPT(force = false, userManual = false) {
       // even for ChatGPT-only users (must not overwrite the users row's plan). A
       // plan/pending change (or a user-manual collect) marks the POST force so the server
       // stores it rather than deduping this usage-null workspace heartbeat.
-      const res = await sendChatGPTSnapshot(ex, email, ex.plan, { forceExtraOrg: true, force: shouldForceProviderPost(exGate.reason, userManual), sendOutcome, sendMeta: exGate.meta }).catch((e) => {
+      const res = await sendChatGPTSnapshot(ex, email, ex.plan, { forceExtraOrg: true, force: shouldForceProviderPost(exGate.reason, userManual), sendOutcome, sendMeta: exGate.meta, sessionKey: orgKey, sessionPlan: plan }).catch((e) => {
         console.warn('[Claude Tuner] ChatGPT workspace snapshot send failed:', e.message);
         sendOutcome.failed = sendOutcome.failed || 'err_send_failed';
         return null;
@@ -627,7 +627,18 @@ export async function collectChatGPT(force = false, userManual = false) {
 // Send ChatGPT snapshot to server (same /api/snapshots endpoint)
 // Uses ext_token email (Claude email) as user_email for server identity,
 // preserves ChatGPT email in provider_email for reference.
-async function sendChatGPTSnapshot(org, chatgptEmail, plan, { forceExtraOrg = false, force = false, sendOutcome = null, driftRider = null, sendMeta = null } = {}) {
+/** Personal plans an automatic ChatGPT order changes (bg/plan-auto-chatgpt.js CHATGPT_PLAN_SLUG). */
+const AUTO_CHATGPT_PLANS = ['Plus', 'Pro 5x', 'Pro 20x'];
+/** #3955 C-2: `plan_auto_orgs` for a ChatGPT POST — the session's org key (orders are keyed `user-…`, #4030).
+ *  A personal plan whose key is still the UUID (accounts/check failed this cycle — the executor maps it then,
+ *  activeUsageKey) is undeclared = unrestricted, as before (Codex R4-B2); a workspace or unknown session = none. */
+export function chatgptSessionOrgs(sessionKey, sessionPlan = null) {
+  if (typeof sessionKey !== 'string' || !sessionKey || sessionKey === 'unknown') return [];
+  if (sessionKey.startsWith('user-')) return [sessionKey];
+  return AUTO_CHATGPT_PLANS.includes(sessionPlan) ? undefined : [];
+}
+
+async function sendChatGPTSnapshot(org, chatgptEmail, plan, { forceExtraOrg = false, force = false, sendOutcome = null, driftRider = null, sendMeta = null, sessionKey = null, sessionPlan = null } = {}) {
   const config = await getConfig();
   if (!config.serverUrl) return;
 
@@ -782,6 +793,17 @@ async function sendChatGPTSnapshot(org, chatgptEmail, plan, { forceExtraOrg = fa
   // #2332: this build executes automatic ChatGPT downgrade orders (bg/plan-auto-chatgpt.js). The server
   // delivers one only on a ChatGPT POST that declares it (and ≥ its ChatGPT version floor).
   payload.plan_auto_exec = AUTO_PATH_CAPABILITY;
+  // #3955 C-2: the one account this browser can run an order on is the SESSION's (bg/plan-auto-chatgpt.js waits
+  // until activeUsageKey() is the target) — declared on every POST, an extra account's included, so the server
+  // delivers an order to a browser whose session is its target and never to one that only reads it by token.
+  payload.plan_auto_orgs = chatgptSessionOrgs(sessionKey, sessionPlan);
+  // A cancel order needs this browser's own record of the reservation (planAutoPrecheckChatgpt) — declared so the
+  // server gives it to such a browser first (Codex C-2d R2-B1; any browser after a priority window, exec.ts).
+  // Only the session account's own record: a cancel runs only on the session's account, and no other account's key
+  // (a Claude org, an earlier ChatGPT account) rides this POST.
+  // Undeclared with plan_auto_orgs (a personal session still keyed by UUID): unrestricted, as before (R5-B1).
+  payload.plan_auto_reserved = payload.plan_auto_orgs === undefined ? undefined
+    : sessionKey && await ourReservation(sessionKey).catch(() => null) ? [sessionKey] : [];
   const consentUi = await consentUiFor(payload.user_email);   // #3281 §9.2 I5 — see bg/plan-auto.js
   if (consentUi) payload.consent_ui = consentUi;
   void sweepOrphanChatgptTab();
