@@ -101,6 +101,16 @@ const GEMINI_V3P2_POLICY_RE = /v3p2_(\w+)_policy/;
 // Workspace `neon_launch_workspace_aureus_*` names (custom domains, a handful of accounts, and
 // `aureus_pro_o18` sits on the FREE constant 12,096 while `aureus_tier1_o18` sits on Pro 48,384 — the
 // name does not say the seat). They are labelled by quota (#2708) until the data settles.
+// SIXTH NAME, 2026-12-18 (daily watch, AE 72h): the same names with a `_helium` suffix, plus
+// `u18_gluon_u18` teen variants. Each sits on one tier's pair of constants (full 7d quota, and the
+// second baseline Google added in December — 4,800 / 9,600 / 19,200, see #3722):
+//   12,096 / 4,800   basic  launch_free_helium, brownfield_lite_launch_free_u18_gluon_u18(_helium)
+//   24,192 / 9,600   plus   carbon_multi_ultra_plus_helium
+//   48,384 / 19,200  pro    neon_launch_pro_frontend_helium
+//   241,920          ultra  neon_launch_ultra_mode_quota_neon_helium (5x)
+//   967,680          ultra  neon_launch_ultra_mode_quota_ultra_helium (20x)
+// The Workspace `neon_launch_workspace_aureus_*` names (helium or not) carry no quota at all — every
+// row is a usage-hidden (1007) plan-only snapshot — so they stay unmapped like their predecessors.
 export const GEMINI_POLICY_ALIAS = {
   basic_policy: 'basic',
   brownfield_basic_policy: 'basic',
@@ -131,6 +141,13 @@ export const GEMINI_POLICY_ALIAS = {
   neon_launch_pro_u18_policy: 'pro',
   neon_launch_ultra_policy: 'ultra',
   neon_launch_ultra_mode_quota_ultra_policy: 'ultra',
+  launch_free_helium_policy: 'basic',
+  brownfield_lite_launch_free_u18_gluon_u18_policy: 'basic',
+  brownfield_lite_launch_free_u18_gluon_u18_helium_policy: 'basic',
+  carbon_multi_ultra_plus_helium_policy: 'plus',
+  neon_launch_pro_frontend_helium_policy: 'pro',
+  neon_launch_ultra_mode_quota_neon_helium_policy: 'ultra',
+  neon_launch_ultra_mode_quota_ultra_helium_policy: 'ultra',
 };
 
 // Policy strings seen in AE and deliberately left unmapped (see above: ambiguous quota or too few
@@ -144,6 +161,8 @@ export const GEMINI_POLICY_UNMAPPED = [
   'neon_launch_signed_out_policy',
   'neon_launch_workspace_aureus_pro_o18_policy',
   'neon_launch_workspace_aureus_tier1_o18_policy',
+  'neon_launch_workspace_aureus_pro_o18_helium_policy',
+  'neon_launch_workspace_aureus_tier1_o18_helium_policy',
 ];
 
 /**
