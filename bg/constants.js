@@ -107,6 +107,8 @@ export const NOTIF_ID_OPTIMIZE = 'claude-plan-optimize';
 // recommendation was computed for. Produced by bg/plan.js, consumed by bg/plan.js and popup.js —
 // a value that crosses module boundaries, so it is not a literal repeated at each end.
 export const ERR_PLAN_CHANGED_EXTERNALLY = 'Plan already changed externally';
+/** #3868 B2-d: Auto Bill Saver manages this subscription — a recommendation press does not change it (bg/billday-managed.js). */
+export const ERR_BILLDAY_MANAGED = 'Managed by Auto Bill Saver';
 /** The server no longer holds this plan order open (withdrawn, expired, answered) — or the popup's order is not
  *  the one in the slot any more. Nothing was changed on claude.ai. */
 export const ERR_PLAN_ORDER_INACTIVE = 'Plan order is no longer active';
@@ -274,6 +276,11 @@ export const BG_I18N = {
     seat_check_notif_msg: '{0} 관리자가 Claude {1} 좌석을 쓰고 계신지 묻고 있어요. 최근 3주 사용 기록이 보이지 않아요.',
     vat_notice_notif_title: '회사 사업자번호 안내',
     vat_notice_notif_msg: '{0} 관리자가 보냈어요. 개인 구독에 사업자번호를 넣으면 부가세 10%가 빠져요. 눌러서 번호를 확인하세요.',
+    // #3868 B3-c3 구독료 자동 절약(bg/billday.js) — 누르면 대시보드 확인 페이지. {0} = 원래 플랜.
+    billday_confirm_title: '사용량이 많아요 — {0}(으)로 올릴까요?',
+    billday_confirm_msg: '구독료 자동 절약으로 낮춘 플랜의 한도에 가까워요. 눌러서 이번 청구액을 확인하고 {0}(으)로 올리세요.',
+    billday_near_title: '곧 결제일이라 자동으로 올리지 않았어요',
+    billday_near_msg: '하루 안에 결제일이 돌아와요. 지금 {0}(으)로 올리려면 눌러서 청구액을 확인하세요.',
     seat_check_using: '쓰고 있어요',
     seat_check_not_using: '안 써요 — 정리해도 돼요',
     // #1971 debate notifications (bg/debate-notify.js) — state only, never the topic or anyone's words.
@@ -428,6 +435,10 @@ export const BG_I18N = {
     seat_check_notif_msg: 'Your {0} admin is asking whether you still use your Claude {1} seat. No usage has shown up in the last 3 weeks.',
     vat_notice_notif_title: 'Company business number',
     vat_notice_notif_msg: 'From your {0} admin: add the business number to your personal subscription and the 10% VAT is dropped. Click to see it.',
+    billday_confirm_title: 'Heavy usage: move back to {0}?',
+    billday_confirm_msg: 'You are close to the limit of the lower plan Auto Bill Saver moved you to. Click to see the charge and move back to {0}.',
+    billday_near_title: 'Not moved back: your renewal is close',
+    billday_near_msg: 'Your subscription renews within a day. To move back to {0} now, click to see the charge.',
     seat_check_using: 'I use it',
     seat_check_not_using: "I don't. OK to remove",
     reset_soon_msg: '{0} usage will reset in ~5 minutes. Start big tasks after the reset!',

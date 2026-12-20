@@ -23,7 +23,7 @@
 // did not dismiss anything, and a dismiss would raise their recommendation cooldown.
 import { PLAN_HIERARCHY, PLAN_API_MAP, ANTHROPIC_HEADERS, SITE_URL, CLAUDE_API_BASE, SITE_TAB_PATTERNS } from './constants.js';
 import { bt } from './i18n.js';
-import { fetchClaudeApi, fetchViaTab, fetchWithCookies, isRegularClaudeTab } from './api.js';
+import { fetchClaudeApi, fetchViaTab, fetchWithCookies, isRegularClaudeTab, ERR_NOT_SENT } from './api.js';
 import { authedFetch, getOrCreateInstallId } from './storage.js';
 import { createCountedNotification, logNotification } from './notifications.js';
 import { detectPlan } from './plan-label.js';
@@ -277,12 +277,17 @@ export function classifyMutationError(message) {
 }
 
 /** ONE request over ONE transport — no retry, no fallback. */
-export async function mutateOnce(call) {
+export async function mutateOnce(call, { proceed = null } = {}) {
   const url = `${CLAUDE_API_BASE}${call.path}`;
+  let open = true;
   const options = {
     method: call.method,
     headers: { 'Content-Type': 'application/json', ...ANTHROPIC_HEADERS },
     ...(call.body ? { body: JSON.stringify(call.body) } : {}),
+    // Checked by the transport right before the request leaves (bg/api.js, #4046): false = nothing is sent. Closed once
+    // the deadline has passed (#4046 R4-B1) — a request still being prepared then is never sent late, whatever the
+    // caller's own check (whose watcher may already be gone) would say.
+    beforeSend: () => open && (!proceed || proceed()),
   };
   try {
     await withDeadline((async () => {
@@ -294,7 +299,8 @@ export async function mutateOnce(call) {
     return { result: 'completed', outcome: null };
   } catch (e) {
     // Never retried: the request may still land after the deadline.
-    if (e?.message === ERR_PLAN_AUTO_TIMEOUT) return { result: 'unknown', outcome: AUTO_OUTCOME.callTimeout };
+    if (e?.message === ERR_PLAN_AUTO_TIMEOUT) { open = false; return { result: 'unknown', outcome: AUTO_OUTCOME.callTimeout }; }
+    if (e?.message === ERR_NOT_SENT) return { result: 'failed', outcome: 'not_sent' };
     const outcome = classifyMutationError(e?.message);
     return { result: outcome === AUTO_OUTCOME.apiError ? 'failed' : 'unknown', outcome };
   }
@@ -662,6 +668,10 @@ async function readReservations() {
 }
 export async function ourReservation(orgUuid) {
   return (await readReservations())[orgUuid] || null;
+}
+/** #4043: whether this browser holds a reservation record of ANY ChatGPT personal account (`user-…` key). */
+export async function anyChatgptReservation() {
+  return Object.keys(await readReservations()).some((k) => k.startsWith('user-'));
 }
 export async function rememberReservation(orgUuid, orderId, planType, extra = null) {
   const m = await readReservations();

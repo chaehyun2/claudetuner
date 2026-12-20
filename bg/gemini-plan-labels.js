@@ -111,6 +111,9 @@ const GEMINI_V3P2_POLICY_RE = /v3p2_(\w+)_policy/;
 //   967,680          ultra  neon_launch_ultra_mode_quota_ultra_helium (20x)
 // The Workspace `neon_launch_workspace_aureus_*` names (helium or not) carry no quota at all — every
 // row is a usage-hidden (1007) plan-only snapshot — so they stay unmapped like their predecessors.
+// 2026-12-20 (daily watch): more Workspace seat words on the same family — `pro_u18`, `ultra_o18`,
+// `premium_o18`, bare `pro` (helium or not). AE 7d: 0 rows with a quota, every row labelled Work, so
+// they join the unmapped list too (the watch only needs to stop alarming; Workspace is read by regex).
 export const GEMINI_POLICY_ALIAS = {
   basic_policy: 'basic',
   brownfield_basic_policy: 'basic',
@@ -163,6 +166,12 @@ export const GEMINI_POLICY_UNMAPPED = [
   'neon_launch_workspace_aureus_tier1_o18_policy',
   'neon_launch_workspace_aureus_pro_o18_helium_policy',
   'neon_launch_workspace_aureus_tier1_o18_helium_policy',
+  'neon_launch_workspace_aureus_pro_policy',
+  'neon_launch_workspace_aureus_pro_u18_helium_policy',
+  'neon_launch_workspace_aureus_premium_o18_policy',
+  'neon_launch_workspace_aureus_premium_o18_helium_policy',
+  'neon_launch_workspace_aureus_ultra_o18_policy',
+  'neon_launch_workspace_aureus_ultra_o18_helium_policy',
 ];
 
 /**

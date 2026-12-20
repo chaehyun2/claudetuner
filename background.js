@@ -75,6 +75,7 @@ import { refreshTeamBilling } from './bg/team-billing.js';
 import { refreshTeamActivity } from './bg/team-activity.js';
 import { refreshTeamRequests } from './bg/team-requests.js';
 import { refreshVatNotices, getVatNotices, dismissVatNotice, isVatNoticeNotif } from './bg/vat-notices.js';
+import { billdayNotifParse, billdayPageUrl } from './bg/billday.js';
 import { buildWelcomeUrl, runWhatsNewOnUpdate, reportWhatsNewLogin, accountAppeared, WN_OPTOUT_KEY } from './bg/whats-new.js';
 import { REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './bg/review-nudge.js';
 import { ALARM_SKILL_UPDATE, SKILL_NOTIF_DONE, SKILL_NOTIF_WAIT, SKILL_UPDATES_URL, SKILL_NOTIF_REQ, skillReqDetails, skillReqTrack, skillUpdater, scheduleSkillUpdate } from './bg/skill-update-wire.js';
@@ -1782,7 +1783,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === 'EXECUTE_PLAN_CHANGE') {
-    executePlanChange(message.recommendation, { orgUuid: message.orgUuid || null }).then((result) => sendResponse(result));
+    executePlanChange(message.recommendation, { orgUuid: message.orgUuid || null, fromRecommendation: true }).then((result) => sendResponse(result));
     return true;
   }
   if (message.type === 'DISMISS_RECOMMENDATION') {
@@ -2268,6 +2269,8 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
     chrome.notifications.clear(notifId);
     return;
   }
+  { const bd = billdayNotifParse(notifId);   // #3868 B3-c3: the dashboard page where the person confirms the charge
+    if (bd) { chrome.tabs.create({ url: billdayPageUrl(bd.cycleId) }); chrome.notifications.clear(notifId); return; } }
   if (isVatNoticeNotif(notifId)) {   // #3418: the body opens the popup page, where the card shows the number
     chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
     chrome.notifications.clear(notifId);

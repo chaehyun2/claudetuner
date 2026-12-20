@@ -151,6 +151,8 @@ export function notifCategoryFromId(notifId) {
   if (id.startsWith(LOGIN_OFFER_NOTIF_PREFIX)) return 'login-offer';
   if (id.startsWith('plan-order-')) return 'plan-order';
   if (id.startsWith('plan-auto-')) return 'plan-auto';
+  if (id.startsWith('billday-confirm-')) return 'billday-confirm';   // #3868 B3-c3 (bg/billday.js)
+  if (id.startsWith('billday-near-')) return 'billday-near';
   if (id.startsWith('promo-push-')) return 'promo-push';
   if (id.startsWith('collect-fail')) return 'collect-fail';
   if (id.startsWith(LEFTOVER_NOTIF_PREFIX)) return 'leftover';   // #3088 (bg/leftover.js)

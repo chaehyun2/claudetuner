@@ -125,7 +125,12 @@ export async function fetchClaudeApi(path, options = {}) {
 }
 
 // --- Tab-based call (direct executeScript — no content script relay needed) ---
+/** Thrown when a caller's `beforeSend` (checked synchronously right before the request leaves) says no. */
+export const ERR_NOT_SENT = 'mutate_not_sent';
+
 export async function fetchViaTab(tabId, fullUrl, options) {
+  // The commit point (#4046): no await between this check and the request.
+  if (options && typeof options.beforeSend === 'function' && !options.beforeSend()) throw new Error(ERR_NOT_SENT);
   const results = await chrome.scripting.executeScript({
     target: { tabId },
     world: 'MAIN',
@@ -326,6 +331,8 @@ export async function fetchWithCookies(url, options = {}) {
   // then travelled the same two paths as the bodies above: shown to the user, and normalised to the
   // catch-all reason. It is one of the few failures the user can actually act on, so it gets its
   // own code.
+  // The commit point (#4046): no await between this check and the request (the cookie read is the last one).
+  if (typeof options.beforeSend === 'function' && !options.beforeSend()) throw new Error(ERR_NOT_SENT);
   let resp;
   try {
     resp = await fetch(url, fetchOpts);

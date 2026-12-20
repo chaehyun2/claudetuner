@@ -21,6 +21,10 @@ import { fetchSubscriptionInfo, detectPlan } from './plan.js';
 import { fetchClaudeApi } from './api.js';
 import { claudeUsagePath } from './claude-usage-path.js';
 import { sendableIdentity } from './vat.js';
+import { saveBilldayManaged } from './billday-managed.js';
+import { createCountedNotification, logNotification } from './notifications.js';
+import { bt } from './i18n.js';
+import { planDisplayName } from '../ui/util.js';
 
 export const BILLDAY_CAP = 1;
 const MIN = 60 * 1000;
@@ -41,10 +45,101 @@ export const BILLDAY_HOLD_7D_MS = 6 * HOUR;
 /** No automatic return this close to the next charge (§6.3 「다음 결제일 직전이면 올리지 않는다」) — the renewal itself
  *  is the cheaper way back; the person can still confirm one from the dashboard. */
 export const BILLDAY_RENEWAL_GUARD_MS = 24 * HOUR;
+/** A charge time already past (claude.ai not moved on yet) holds the automatic return this long — not a lease every
+ *  collection until it does (#4057). */
+export const BILLDAY_STALE_CHARGE_HOLD_MS = HOUR;
 /** A reservation is this cycle's when it takes effect within this much of the cycle's renewal — the server's
  *  BILLDAY_SCHEDULE_MATCH_HOURS (settle.ts billdayReservation; the guard keeps the two equal). */
 export const BILLDAY_SCHEDULE_MATCH_MS = 36 * HOUR;
 const CODE_RE = /^[A-Za-z0-9_.:-]{1,40}$/;
+
+// B3-c3: what the person has to do themselves — a notification that opens the dashboard confirm page (§6.3 「확인
+// 방식」, B3-c2). `confirm` = the trigger crossed on L and no automatic return may run (the direction is `confirm`, or
+// E6 lapsed); `near` = an automatic return was due but the next charge is within BILLDAY_RENEWAL_GUARD_MS.
+export const BILLDAY_NOTIF_PREFIX = 'billday-';
+export const BILLDAY_NOTIFIED_KEY = 'billdayNotified';   // { [email|cycle|kind]: ms shown } — once per cycle and kind
+/** cycle id → ms: no automatic return is tried before then (the next charge — a `near_renewal` refusal holds). */
+export const BILLDAY_HOLD_KEY = 'billdayReturnHold';      // { [cycleId]: { email, until } }
+const NOTIFIED_KEEP_MS = 60 * 24 * HOUR;                  // a cycle's L lasts a month; marks outlive it
+export const BILLDAY_PAGE_URL = 'https://claudetuner.com/dashboard/billday/';
+const NOTIF_RE = /^billday-(confirm|near)-(\d{1,12})$/;
+export const billdayNotifId = (kind, cycleId) => `${BILLDAY_NOTIF_PREFIX}${kind}-${cycleId}`;
+/** → { kind, cycleId } for one of ours, else null. */
+export function billdayNotifParse(notifId) {
+  const m = NOTIF_RE.exec(String(notifId || ''));
+  return m ? { kind: m[1], cycleId: Number(m[2]) } : null;
+}
+export const billdayPageUrl = (cycleId) => `${BILLDAY_PAGE_URL}?cycle=${encodeURIComponent(cycleId)}&from=ext_notif`;
+
+/**
+ * Pure: the `low` cycles whose trigger crossed (`want(c)`) while nothing will raise them by itself — no automatic or
+ * protected return may be leased and no confirmation is already waiting. The person decides on the confirm page.
+ */
+export function billdayConfirmNeeded(cycles, want) {
+  // A return already approved (any return_state) cannot be confirmed again — the page only shows its progress (R1-B4).
+  return (Array.isArray(cycles) ? cycles : []).filter((c) => c && c.state === 'low' && c.return_state == null
+    && !c.may_return_auto && !c.may_return_protect && !c.may_return_confirm && want(c));
+}
+
+/** Pure: whether `email|cycle|kind` was announced, and the marks to keep (pruned to NOTIFIED_KEEP_MS). */
+export function billdayNoticePlan(notified, email, cycleId, kind, now = Date.now()) {
+  const keep = {};
+  for (const [k, ms] of Object.entries(notified || {})) if (typeof ms === 'number' && now - ms < NOTIFIED_KEEP_MS) keep[k] = ms;
+  const key = `${email}|${cycleId}|${kind}`;
+  return { due: !keep[key], key, keep };
+}
+
+/**
+ * One notification per cycle and kind; marked only once the browser shows it. Never throws. `alive` is checked
+ * synchronously right before the notification is created (the commit point, #4046 — see watchAccount).
+ */
+async function billdayNotify(email, cycle, kind, alive) {
+  try {
+    const { [BILLDAY_NOTIFIED_KEY]: notified } = await chrome.storage.local.get({ [BILLDAY_NOTIFIED_KEY]: {} });
+    const now = Date.now();
+    const { due, key, keep } = billdayNoticePlan(notified, email, cycle.id, kind, now);
+    if (!due) return;
+    const title = await bt(`billday_${kind}_title`, planDisplayName(cycle.home_plan));
+    const message = await bt(`billday_${kind}_msg`, planDisplayName(cycle.home_plan));
+    if (!alive()) return;
+    const id = await createCountedNotification(billdayNotifId(kind, cycle.id), {
+      type: 'basic', iconUrl: 'icons/icon128.png', priority: 2, title, message,
+    }, `billday-${kind}`);
+    if (id) {
+      // The budget first, right after the create (R4-B3): a promo deciding meanwhile sees it, and a failed mark below
+      // does not drop it.
+      // Each write on its own (R5-B2): a failed budget write must not drop the mark (that would show it again).
+      await logNotification(`billday-${kind}`).catch(() => {});   // counts toward the 24-hour budget (#4057)
+      await chrome.storage.local.set({ [BILLDAY_NOTIFIED_KEY]: { ...keep, [key]: now } });
+    }
+  } catch (e) {
+    console.warn('[Claude Tuner] Auto Bill Saver notice skipped:', e?.message || 'error');
+  }
+}
+
+/**
+ * Pure: whether a `low` cycle's usage is worth reading this run — it may return by itself, or a crossed trigger would
+ * still be the person's to confirm and has not been announced yet (#4057: once announced, no read every collection).
+ */
+export function billdayNeedsUsage(c, notified, email) {
+  if (!c || c.state !== 'low') return false;
+  if (c.may_return_auto || c.may_return_protect) return true;
+  return !c.may_return_confirm && c.return_state == null && !(notified || {})[`${email}|${c.id}|confirm`];
+}
+
+/** Pure: the holds still worth keeping — another account's untouched (R1-B2: this state lists only `email`'s cycles);
+ *  `email`'s only for cycles it still lists; any hold past its end dropped. */
+export function billdayHoldsKept(holds, cycles, email, now = Date.now()) {
+  const ids = new Set((Array.isArray(cycles) ? cycles : []).map((c) => String(c?.id)));
+  return Object.fromEntries(Object.entries(holds || {}).filter(([id, h]) =>
+    h && typeof h.until === 'number' && now < h.until && (h.email !== email || ids.has(id))));
+}
+
+/** Pure: whether an automatic return on `cycle` is on hold for `email` (a near_renewal refusal until the charge). */
+export function billdayHeld(holds, email, cycle, now = Date.now()) {
+  const h = holds?.[cycle?.id];
+  return !!h && h.email === email && typeof h.until === 'number' && now < h.until;
+}
 
 /**
  * Pure: which cycle to act on now, and how — or null. A withdrawal first (I-B7: only when the person turned it off or
@@ -87,8 +182,9 @@ export function billdayTimeMs(v) {
  */
 export function billdayWantReturn(cycle, usage, t, nowMs) {
   if (!cycle || cycle.state !== 'low' || !usage || usage.orgUuid !== cycle.subscription_org_uuid) return false;
-  // D17 · I-B6: extra usage turned on keeps the person working past the limit — no automatic charge for it (R1-B4).
-  if (usage.extra === true) return false;
+  // D17 · I-B6: extra usage turned on keeps the person working past the limit — no automatic charge for it (R1-B4); one
+  // that cannot be read is treated the same (#4047: only a reading that says it is off lets the trigger count).
+  if (usage.extra !== false) return false;
   const T = Number.isFinite(t) ? t : BILLDAY_RETURN_T_FALLBACK;
   // A window counts only while it is running: a reset already passed means the reading is of a window that is over
   // (R1-B1), one that resets soon is waited out.
@@ -107,7 +203,8 @@ export function billdayUsageReading(orgUuid, u) {
   const h5 = pct(u.five_hour), d7 = pct(u.seven_day);
   if (h5 == null && d7 == null) return null;
   return { orgUuid, h5, d7, r5: u.five_hour?.resets_at ?? null, r7: u.seven_day?.resets_at ?? null,
-    extra: !!(u.extra_usage && typeof u.extra_usage === 'object' && u.extra_usage.is_enabled === true) };
+    // true / false as claude.ai says; null = not readable — unknown is never "off" (#4047, D17 as the cycle cron reads it).
+    extra: u.extra_usage && typeof u.extra_usage === 'object' && typeof u.extra_usage.is_enabled === 'boolean' ? u.extra_usage.is_enabled : null };
 }
 
 /**
@@ -146,7 +243,10 @@ export function billdayCall(kind, cycle, planNow, sub, { mode = 'auto', nowMs = 
     const tier = TIER[cycle.home_plan];
     if (planNow !== cycle.low_plan || !tier || sd || ending) return { final: 'changed' };
     const charge = [sub.next_charge_at, sub.next_charge_date].map(billdayTimeMs).find(Number.isFinite);
-    if (mode !== 'confirm' && charge !== undefined && charge - nowMs <= BILLDAY_RENEWAL_GUARD_MS) return { final: 'near_renewal' };
+    // A charge time already past is a stale reading (the renewal happened; claude.ai has not moved it yet): no call,
+    // and no "renews within a day" either (R1-B6).
+    if (mode !== 'confirm' && charge !== undefined && charge <= nowMs) return { final: 'charge_passed' };
+    if (mode !== 'confirm' && charge !== undefined && charge - nowMs <= BILLDAY_RENEWAL_GUARD_MS) return { final: 'near_renewal', chargeAt: charge };
     return { call: { path: `${base}/upgrade_to_max`, method: 'PUT', body: { max_tier: tier } } };
   }
   return { final: 'bad_kind' };
@@ -174,6 +274,14 @@ const journalSet = async (id, entry) => {
   await chrome.storage.local.set({ [BILLDAY_JOURNAL_KEY]: j });
 };
 
+/** This account's holds of closed cycles and every lapsed hold go; the kept map is returned (#4057). */
+async function pruneHolds(email, cycles) {
+  const { [BILLDAY_HOLD_KEY]: stored = {} } = await chrome.storage.local.get(BILLDAY_HOLD_KEY);
+  const kept = billdayHoldsKept(stored, cycles, email);
+  if (Object.keys(kept).length !== Object.keys(stored).length) await chrome.storage.local.set({ [BILLDAY_HOLD_KEY]: kept });
+  return kept;
+}
+
 let _running = null;
 
 /**
@@ -181,6 +289,33 @@ let _running = null;
  * time. `ingestEmail` = the account this collection sends for (the org list and each L subscription's usage are read
  * fresh here).
  */
+/**
+ * Watches this run's account (#4046): a deletion mark, or a stored token of another account, ends the run for good —
+ * even if a later write brings the same email back (a re-signup is not a refresh). A same-account token refresh does
+ * not.
+ * 🔴 The invariant (Codex arbiter, #4046 R3): a switch observed BEFORE a side effect's commit point stops it; the commit
+ * point is a synchronous check with no await before the irreversible call — the provider request (`beforeSend` in
+ * bg/api.js, right before fetch / executeScript) and the notification (`alive` in billdayNotify, right before
+ * notifications.create). A switch after the commit point cannot be told apart from one right after the call: it is
+ * this account's action, reported in this account's journal. The PUT names the cycle's org and the server's approval
+ * is bound to the cycle, so what is charged does not depend on when the switch happened. Do not add re-checks after
+ * other awaits — they close nothing the commit point does not.
+ */
+function watchAccount(email) {
+  const w = { broken: false };
+  const on = (changes, area) => {
+    if (area !== 'local') return;
+    if (changes.account_deleted && changes.account_deleted.newValue === true) w.broken = true;
+    if (changes.extToken) {
+      const t = changes.extToken.newValue;
+      if (!(typeof t === 'string' && extTokenEmailRaw(t) === email)) w.broken = true;
+    }
+  };
+  chrome.storage.onChanged.addListener(on);
+  w.stop = () => chrome.storage.onChanged.removeListener(on);
+  return w;
+}
+
 export function runBillday(args) {
   if (_running) return _running;
   _running = runOnce(args).catch((e) => {
@@ -190,15 +325,30 @@ export function runBillday(args) {
 }
 
 async function runOnce({ ingestEmail }) {
+  const email = await sendableIdentity(ingestEmail);
+  if (!email) return;
+  const watch = watchAccount(email);
+  try { await runFor(email, watch); } finally { watch.stop(); }
+}
+
+async function runFor(email, watch) {
   const config = await getConfig();
   if (!config?.serverUrl) return;
-  // Pin the account: every request below carries THIS token, and stops when it no longer names the collected account.
-  const token = await currentExtToken();
-  const email = await sendableIdentity(ingestEmail);
-  if (!token || !email || extTokenEmailRaw(token) !== email) return;
-  const stillOurs = async () => !(await isAccountDeleted()) && (await currentExtToken()) === token;
+  // Pin the account: every request below carries a token of THIS account, and stops when the stored token no longer
+  // names it. The account, not the token string (#4046): a same-account refresh mid-run is not a switch — comparing
+  // strings spent a once-per-cycle approval on `changed_after_approve`.
+  const ourToken = async () => {
+    if (watch.broken) return null;
+    const t = await currentExtToken();
+    return t && extTokenEmailRaw(t) === email ? t : null;
+  };
+  if (!(await ourToken())) return;
+  const stillOurs = async () => !watch.broken && !(await isAccountDeleted()) && !!(await ourToken());
+  const alive = () => !watch.broken;   // the synchronous commit-point check (see watchAccount)
   const send = async (path, init) => {
     if (await isAccountDeleted()) throw new Error('account_deleted');
+    const token = await ourToken();
+    if (!token) throw new Error('account_changed');
     return authedFetch(config, `${config.serverUrl}/api/ext/billday/${path}`, init, { requireTokenEmail: email, useToken: token });
   };
   /** → { ok, status, body } — the status matters: only an explicit refusal may drop the approval journal (R1-B8). */
@@ -211,38 +361,62 @@ async function runOnce({ ingestEmail }) {
 
   // Per account (R1-B7): another account's idle answer must not silence this one.
   const now = Date.now();
-  const { [BILLDAY_NEXT_KEY]: next } = await chrome.storage.local.get(BILLDAY_NEXT_KEY);
-  if (next && next.email === email && now < next.at) return;
-  // Written BEFORE the read (R1-B6): an error or a throw below retries after the normal interval, never in 6 hours.
-  const setNext = (ms) => chrome.storage.local.set({ [BILLDAY_NEXT_KEY]: { email, at: now + ms } });
-  await setNext(BILLDAY_STATE_EVERY_MS);
+  // { [email]: { at, open } } — one entry per account (#4035 R1-B3: another account's read must not erase this one's).
+  const { [BILLDAY_NEXT_KEY]: nextMap } = await chrome.storage.local.get(BILLDAY_NEXT_KEY);
+  const next = nextMap && typeof nextMap === 'object' && !('email' in nextMap) ? nextMap[email] : null;
+  if (next && now < next.at) return;
+  // `open` = the last answer for this account listed a cycle. Written BEFORE the read (R1-B6): an error or a throw
+  // below retries after the normal interval, never in 6 hours — and at the next collection while a cycle was open
+  // (#4035: a 15-minute wait after one failed read could outlast a confirmed return's window).
+  const hadOpen = !!(next && next.open === true);
+  const setNext = async (ms, open = hadOpen) => {
+    const { [BILLDAY_NEXT_KEY]: cur } = await chrome.storage.local.get(BILLDAY_NEXT_KEY);
+    const map = cur && typeof cur === 'object' && !('email' in cur) ? cur : {};
+    await chrome.storage.local.set({ [BILLDAY_NEXT_KEY]: { ...map, [email]: { at: now + ms, open } } });
+  };
+  await setNext(hadOpen ? 0 : BILLDAY_STATE_EVERY_MS);
   const install = await getOrCreateInstallId();
   const res = await send(`state?install_id=${encodeURIComponent(install)}&cap=${BILLDAY_CAP}`, { method: 'GET' });
   if (!res) return;
-  if (res.status === 404) { await setNext(BILLDAY_IDLE_EVERY_MS); return; }   // the feature is off and nothing is open
+  if (res.status === 404) { await saveBilldayManaged(email, null); await pruneHolds(email, []); await setNext(BILLDAY_IDLE_EVERY_MS, false); return; }   // the feature is off and nothing is open
   if (!res.ok) return;
   const state = await res.json().catch(() => null);
   if (!state) return;
   const cycles = Array.isArray(state.cycles) ? state.cycles : [];
-  if (!state.consent && !cycles.length) { await setNext(BILLDAY_IDLE_EVERY_MS); return; }
+  // B2-d: the recommendation card's execute button steps aside on what this answer manages (bg/billday-managed.js).
+  await saveBilldayManaged(email, state);
+  if (!state.consent && !cycles.length) { await pruneHolds(email, []); await setNext(BILLDAY_IDLE_EVERY_MS, false); return; }
   // An open cycle is read at every collection (R1-B5): a confirmed return has a 15-minute window.
-  if (cycles.length) await setNext(0);
+  await setNext(cycles.length ? 0 : BILLDAY_STATE_EVERY_MS, cycles.length > 0);
 
-  // The trigger reads each L subscription's own usage now (R1-B2: not the collection's org; R1-B1: not an old reading).
+  // The trigger reads each L subscription's own usage now (R1-B2: not the collection's org; R1-B1: not an old reading) —
+  // every L, not only those that may return by themselves: a crossed trigger without one is the person's to confirm (B3-c3).
+  const { [BILLDAY_NOTIFIED_KEY]: notified = {} } = await chrome.storage.local.get(BILLDAY_NOTIFIED_KEY);
   const usage = {};
   for (const c of cycles) {
     const id = c.subscription_org_uuid;
-    if (c.state !== 'low' || !(c.may_return_auto || c.may_return_protect) || id in usage) continue;
+    if (c.state !== 'low' || id in usage || !billdayNeedsUsage(c, notified, email)) continue;
     usage[id] = billdayUsageReading(id, await fetchClaudeApi(claudeUsagePath(id, false), { quiet: true }).catch(() => null));
   }
   if (!(await stillOurs())) return;
-  const p = billdayPick(cycles, (c) => billdayWantReturn(c, usage[c.subscription_org_uuid], state.return_t, Date.now()));
+  // Lapsed holds and this account's holds of closed cycles go now, not only when a new hold is written (#4057).
+  const holds = await pruneHolds(email, cycles);
+  const want = (c) => billdayWantReturn(c, usage[c.subscription_org_uuid], state.return_t, Date.now());
+  for (const c of billdayConfirmNeeded(cycles, want)) await billdayNotify(email, c, 'confirm', alive);
+  // While held, the near notice is retried until it is on screen (R1-B5 — once shown, the mark stops it).
+  for (const c of cycles) if (c.return_state == null && billdayHeld(holds, email, c) && holds[c.id].kind === 'near') await billdayNotify(email, c, 'near', () => alive() && Date.now() < holds[c.id].until);
+  const p = billdayPick(cycles, (c) => !billdayHeld(holds, email, c) && want(c));
   if (!p) return;
   const orgUuid = p.cycle.subscription_org_uuid;
   const lease = (await post('lease', { cycle_id: p.cycle.id, kind: p.kind, mode: p.mode, install_id: install })).body;
   if (!lease?.granted) return;
   const ids = { action_id: lease.action_id, attempt_id: lease.attempt_id };
-  const release = () => post('release', ids);
+  // A release that cannot be sent must not skip the hold and the notice after it (#4057) — the lease lapses by itself.
+  // An account switch or deletion still ends the run (R1-B5) — only a network failure is swallowed.
+  const release = () => post('release', ids).catch((e) => {
+    if (e && (e.message === 'account_changed' || e.message === 'account_deleted')) throw e;
+    return null;
+  });
 
   /** The subscription as claude.ai shows it NOW, read under the pinned token — the org list too, not the collection's
    *  (R1-B1: the plan may have changed since). null = not readable, or the account changed during the read. */
@@ -259,7 +433,21 @@ async function runOnce({ ingestEmail }) {
     return obs ? { obs, d: billdayCall(p.kind, p.cycle, planNow, out.sub, { mode: p.mode, nowMs: t0 }) } : null;
   };
   const before = await readNow();
-  if (!before || before.d.final) { await release(); return; }
+  if (!before || before.d.final) {
+    await release();
+    // B3-c3: due but the charge is near — hold the automatic return until the charge (no lease every collection for a
+    // day) and tell the person once; the confirm page can still raise it now.
+    // The charge may have passed while the release was answered (R4-B2): then it is not "near" any more.
+    if (before?.d.final === 'near_renewal' && before.d.chargeAt > Date.now()) {
+      await chrome.storage.local.set({ [BILLDAY_HOLD_KEY]: { ...holds, [p.cycle.id]: { email, until: before.d.chargeAt, kind: 'near' } } });
+      // Still before the charge at the notice's commit point too (R5-B1) — the hold write above is an await.
+      const chargeAt = before.d.chargeAt;
+      await billdayNotify(email, p.cycle, 'near', () => alive() && chargeAt > Date.now());
+    } else if (before?.d.final === 'charge_passed') {
+      await chrome.storage.local.set({ [BILLDAY_HOLD_KEY]: { ...holds, [p.cycle.id]: { email, until: Date.now() + BILLDAY_STALE_CHARGE_HOLD_MS, kind: 'stale' } } });
+    }
+    return;
+  }
 
   // Durable before asking: whatever happens after this line ends in a result report, never a second call.
   const journal = (phase, extra = {}) => journalSet(ids.action_id, { email, attempt: ids.attempt_id, phase, ...extra, at: Date.now() });
@@ -290,7 +478,9 @@ async function runOnce({ ingestEmail }) {
   }
 
   await journal('calling');
-  const got = billdayOutcome(await mutateOnce(before.d.call));
+  // The commit point is inside the transport (beforeSend, right before the request): a switch before it = `not_sent`,
+  // reported failed (nothing was called).
+  const got = billdayOutcome(await mutateOnce(before.d.call, { proceed: alive }));
   // Read back (#4036): a "completed" answer counts only when claude.ai now shows the target state; the read is the
   // result's evidence. Until then the journal says unknown (R1-B3: a death during the read-back must not report a
   // success nobody saw). Not shown (or not readable) = unknown — settlement decides from observations, never a retry.

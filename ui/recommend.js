@@ -8,6 +8,7 @@ import { _authedFetch } from './auth.js';
 import { isServerSyncStalled } from '../bg/server-reach.js';
 import { extTokenEmailRaw } from '../bg/ext-token-claims.js';
 import { recDismissActive } from '../bg/rec-dismiss.js';
+import { BILLDAY_MANAGED_KEY, billdayManagesOrg } from '../bg/billday-managed.js';
 import { REVIEW_NUDGE_KEY, REVIEW_ACTION_CLICKED, REVIEW_ACTION_DISMISSED, REVIEW_ACTION_CONFIRMED, REVIEW_EVENT_SHOWN, REVIEW_EVENT_CLICKED, REVIEW_EVENT_DISMISSED, reviewNudgeDue, reviewFollowupDue, recordReviewNudgeAction } from '../bg/review-nudge.js';
 
 const _planApiToLabel = { pro_monthly: 'Pro', max_5x_monthly: 'Max 5x', max_20x_monthly: 'Max 20x' };
@@ -394,6 +395,23 @@ export function showRecFeedback(recType) {
 
 // provider: which org's rec this is. Plan-change EXECUTION is Claude-only (bg/plan.js drives
 // claude.ai's subscription API), so a non-Claude rec renders as advice with no action button.
+// #3868 B2-d: on a subscription Auto Bill Saver manages, the execute button steps aside for 「구독료 자동 절약이 관리 중」
+// (bg/billday-managed.js — the last state read; bg/plan.js refuses a press too). Async after the render: the latest
+// render wins (a render for another org or provider since then drops this answer).
+let _billdaySeq = 0;
+function _applyBilldayManaged(isClaude) {
+  const seq = ++_billdaySeq;
+  const note = document.getElementById('smart-rec-billday');
+  if (note) note.classList.add('hidden');
+  if (!isClaude) return;
+  const shownOrg = state.selectedOrgId || null;
+  chrome.storage.local.get(BILLDAY_MANAGED_KEY, (r) => {
+    if (seq !== _billdaySeq || !billdayManagesOrg(r?.[BILLDAY_MANAGED_KEY], shownOrg)) return;
+    document.getElementById('smart-rec-btn')?.classList.add('hidden');
+    if (note) note.classList.remove('hidden');
+  });
+}
+
 export function _renderRecommendation(rec, provider, basisPlan) {
   if (!rec) return;
   const recProvider = provider || rec.provider || 'claude';
@@ -524,6 +542,8 @@ export function _renderRecommendation(rec, provider, basisPlan) {
         btn.classList.add('hidden');
       }
     }
+
+    _applyBilldayManaged(recProvider === 'claude');
 
     // Dismiss/mute persist through the Claude-only /api/snapshots/dismiss cooldown. The ChatGPT
     // engine has no dismiss state (getChatgptRecommendation), so for a ChatGPT/Gemini rec these

@@ -15,7 +15,7 @@ import { liveProviderErrors, providerErrorAction, providerErrorSnoozed } from '.
 import { readBlockState, resolveBlockState, noteSurface, surfacesShown } from './bg/block-state.js';
 import { isUpgradeBlocked } from './bg/upgrade-gate.js';
 import { createCapDropBanner, CAP_DROP_KEY, CAP_DROP_ACK_KEY } from './ui/capdrop-banner.js';
-import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING } from './bg/constants.js';
+import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING, ERR_BILLDAY_MANAGED } from './bg/constants.js';
 import { planDisplayName, dashboardUrl, refreshDashboardLinks, _isDark, applyGaugeWindowLabels, dismissPrivacyRow } from './ui/util.js';
 import { relabelElapsedMarkers } from './ui/gauge-elapsed.js';
 import { loadFitnessMatrix, fmView, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
@@ -1559,6 +1559,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           document.getElementById('smart-rec-dismiss').classList.add('hidden');
           document.getElementById('smart-rec-mute').classList.add('hidden');
           showError(t('plan_already_changed') || res.error);
+        } else if (res?.error === ERR_BILLDAY_MANAGED) {
+          // #3868 B2-d: the button should not have been there — take it down and say who manages the plan.
+          btn.classList.add('hidden');
+          document.getElementById('smart-rec-billday')?.classList.remove('hidden');
+          showError(t('rec_billday_managed'));
         } else {
           btn.textContent = t('opt_execute');
           showError(res?.error || t('collect_fail'));

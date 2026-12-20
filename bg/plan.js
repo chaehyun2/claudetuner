@@ -1,4 +1,5 @@
-import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING } from './constants.js';
+import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING, ERR_BILLDAY_MANAGED } from './constants.js';
+import { isBilldayManagedOrg } from './billday-managed.js';
 import { bt } from './i18n.js';
 import { fetchClaudeApi } from './api.js';
 import { getConfig, getLastStatus, authedFetch, getOrCreateInstallId } from './storage.js';
@@ -344,7 +345,7 @@ export async function dismissRecommendationServer({ permanent = false } = {}) {
 export const muteRecommendationServer = () => dismissRecommendationServer({ permanent: true });
 
 // === Execute plan change (based on server recommendation) ===
-export async function executePlanChange(recommendation, { orgUuid = null } = {}) {
+export async function executePlanChange(recommendation, { orgUuid = null, fromRecommendation = false } = {}) {
   const fromPlan = recommendation.from_plan || recommendation.fromPlan;
   const toPlan = recommendation.to_plan || recommendation.toPlan;
 
@@ -353,6 +354,10 @@ export async function executePlanChange(recommendation, { orgUuid = null } = {})
     const config = await getConfig();
     const verifyOrg = await getPlanTargetOrg(config, orgUuid);
     const orgId = verifyOrg.uuid;
+    // #3868 B2-d: Auto Bill Saver moves this subscription itself — the recommendation button must not reserve, cancel
+    // or charge behind its cycle (the popup hides it; this refuses a press that got through anyway). Only that path:
+    // an admin order the person accepts stays as it was (§6.2 「B2 범위 축소」, R1-B3).
+    if (fromRecommendation && await isBilldayManagedOrg(orgId)) return { success: false, error: ERR_BILLDAY_MANAGED };
     const currentPlan = detectPlan(verifyOrg);
     if (currentPlan !== fromPlan) {
       console.log(`[Claude Tuner] Plan changed externally: expected ${fromPlan}, got ${currentPlan}`);

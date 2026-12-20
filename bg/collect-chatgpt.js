@@ -19,7 +19,7 @@ import { getConfig, appendUsageHistory, postSnapshot, getOrCreateInstallId, reso
 import { syncChatGPTVatStatus } from './vat.js';
 import { syncChatGPTTraining } from './training.js';
 import { syncChatGPTProModelSignal } from './pro-model-signal.js';
-import { AUTO_PATH_CAPABILITY, consentUiFor, flushAutoReports, ourReservation } from './plan-auto.js';
+import { AUTO_PATH_CAPABILITY, anyChatgptReservation, consentUiFor, flushAutoReports, ourReservation } from './plan-auto.js';
 import { handleAutoChatgptOrder, checkChatgptReservation, readPlanAutoWait, clearPlanAutoWait, sweepOrphanChatgptTab } from './plan-auto-chatgpt.js';
 import { trackPendingSend } from './collect-lock.js';
 import { gateProviderSnapshot, shouldForceProviderPost } from './send-gate.js';
@@ -801,8 +801,11 @@ async function sendChatGPTSnapshot(org, chatgptEmail, plan, { forceExtraOrg = fa
   // server gives it to such a browser first (Codex C-2d R2-B1; any browser after a priority window, exec.ts).
   // Only the session account's own record: a cancel runs only on the session's account, and no other account's key
   // (a Claude org, an earlier ChatGPT account) rides this POST.
-  // Undeclared with plan_auto_orgs (a personal session still keyed by UUID): unrestricted, as before (R5-B1).
-  payload.plan_auto_reserved = payload.plan_auto_orgs === undefined ? undefined
+  // A personal session still keyed by UUID (plan_auto_orgs undeclared): unrestricted, as before (R5-B1) — unless this
+  // browser holds no ChatGPT reservation record at all (#4043): then it declares none, so it never takes a cancel
+  // order's priority window from the browser that holds the record. Unreadable storage keeps it undeclared.
+  payload.plan_auto_reserved = payload.plan_auto_orgs === undefined
+    ? (await anyChatgptReservation().catch(() => true) ? undefined : [])
     : sessionKey && await ourReservation(sessionKey).catch(() => null) ? [sessionKey] : [];
   const consentUi = await consentUiFor(payload.user_email);   // #3281 §9.2 I5 — see bg/plan-auto.js
   if (consentUi) payload.consent_ui = consentUi;
