@@ -346,7 +346,7 @@ function doSave() {
 }
 
 // An open options tab reused with a new hash (the dashboard's 「⚙ 설정」, #2821) does not reload — scroll on the change.
-window.addEventListener('hashchange', () => { if (location.hash) _scrollToDeepLink(location.hash, 0, DEEP_LINK_WAIT_MS); });
+window.addEventListener('hashchange', () => { _scrollToDeepLink.stop?.(); if (location.hash) _scrollToDeepLink(location.hash, 0, DEEP_LINK_WAIT_MS); });
 
 // === Initialization ===
 document.addEventListener('DOMContentLoaded', async () => {
@@ -493,7 +493,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       import('./bg/constants.js').then(async ({ RP_AUTO_ENABLED, RP_AUTO_DEFAULTS, RP_AUTO_PROVIDERS }) => {
         if (!RP_AUTO_ENABLED) return;
         const cur = await chrome.storage.sync.get(RP_AUTO_DEFAULTS);
-        document.getElementById('rp-auto-block').hidden = false;
+        for (const id of ['grp-smart-reset', 'toc-smart-reset']) document.getElementById(id).hidden = false;
         // Only services with a spend consumer get a toggle; the others' rows stay hidden.
         for (const [p, id, k] of [['claude', 'rp-auto-claude', 'rpAutoClaude'], ['chatgpt', 'rp-auto-chatgpt', 'rpAutoChatgpt']]) {
           if (!RP_AUTO_PROVIDERS.includes(p)) continue;
@@ -610,7 +610,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Notification checkboxes
   // (#3405 auto-use boxes save themselves — see the RP_AUTO_ENABLED block.)
-  document.querySelectorAll('#notify-list input[type="checkbox"]:not([id^="rp-auto-"])').forEach(cb => {
+  document.querySelectorAll('#notify-list input[type="checkbox"]').forEach(cb => {
     cb.addEventListener('change', autoSave);
   });
 
@@ -684,14 +684,18 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 });
 
-// Deep link (options.html#<id>): scroll the target's card into view and highlight it; a TOC group
+// Deep link (options.html#<id>): scroll the target's row (or, for a card id, its card) into view and highlight it; a TOC group
 // anchor (#grp-*) is not inside a card and only scrolls. The target can be missing or inside a
 // hidden card at first — the cross-check card (#compare-enabled-row) stays display:none until
 // flags.json answers — so keep watching the DOM until it can be shown, for at most `waitMs`.
 // Anyone who scrolls, clicks, touches or types in the meantime — including before the first
 // attempt at `startDelayMs` — is not dragged away afterwards (Codex 2R).
+// Cards above can appear or grow after the landing (the cross-check card, statuses read from storage), which
+// pushed the target out of view; so for `waitMs` after it, each change of the page's height lands again.
+// `_scrollToDeepLink.stop` ends the current one — a new hash, or none (Back), takes over.
 // test/options-deep-link-guard.mjs [5] runs this function against a stub DOM.
 function _scrollToDeepLink(hash, startDelayMs, waitMs) {
+  _scrollToDeepLink.stop?.();
   const USER_EVENTS = ['wheel', 'touchstart', 'mousedown', 'keydown'];
   let done = false;
   let observer = null;
@@ -703,19 +707,24 @@ function _scrollToDeepLink(hash, startDelayMs, waitMs) {
     clearTimeout(timer);
     for (const type of USER_EVENTS) window.removeEventListener(type, stop, true);
   };
+  _scrollToDeepLink.stop = stop;
   const attempt = () => {
     let el = null;
     try { el = document.querySelector(hash); } catch { stop(); return true; } // not a valid selector
     if (!el) return false;
-    // data-deeplink-self: a section inside a long card (the reset-pass auto-use switches) — scroll to and light up the
-    // section itself, or centring the whole card can leave it off screen.
-    const self = el.hasAttribute('data-deeplink-self');
-    const card = self ? null : el.closest('.card');
-    const target = card || el;
+    const card = el.closest('.card');
+    // One switch of a long card: its own row — centring a card taller than the window can leave the row off screen.
+    const row = card && el !== card ? el.closest('.notify-item, .form-group') : null;
+    const target = row || card || el;
     if (target.getClientRects().length === 0) return false; // display:none on it or an ancestor
-    target.scrollIntoView({ behavior: 'smooth', block: card || self ? 'center' : 'start' });
-    if (card || self) target.classList.add('card--highlight');
-    stop();
+    const land = () => target.scrollIntoView({ behavior: 'smooth', block: card && target.offsetHeight < window.innerHeight ? 'center' : 'start' });
+    land();
+    if (card) target.classList.add('card--highlight');
+    if (observer) observer.disconnect();
+    clearTimeout(timer);
+    observer = new ResizeObserver(() => { if (!done) land(); });
+    observer.observe(document.body);
+    timer = setTimeout(stop, waitMs);
     return true;
   };
   for (const type of USER_EVENTS) window.addEventListener(type, stop, true);

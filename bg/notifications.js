@@ -1,4 +1,4 @@
-import { ACTIONABLE_ERRORS, NOTIF_ID_ALERT, LEFTOVER_NOTIF_PREFIX, SEAT_CHECK_NOTIF_PREFIX, VAT_NOTICE_NOTIF_PREFIX, NOTIF_ID_OPTIMIZE, ALARM_WEEKLY_REPORT, DEFAULT_SERVER_URL, USAGE_NOTIFY_DEFAULTS } from './constants.js';
+import { ACTIONABLE_ERRORS, NOTIF_ID_ALERT, LEFTOVER_NOTIF_PREFIX, SEAT_CHECK_NOTIF_PREFIX, DOWN_ASK_NOTIF_PREFIX, VAT_NOTICE_NOTIF_PREFIX, NOTIF_ID_OPTIMIZE, ALARM_WEEKLY_REPORT, DEFAULT_SERVER_URL, USAGE_NOTIFY_DEFAULTS } from './constants.js';
 import { bt } from './i18n.js';
 import { getLastStatus } from './storage.js';
 import { readHistory } from './usage-history-db.js';
@@ -52,7 +52,8 @@ export const NUDGE_CATEGORIES = new Set(['promo-push', 'auth-blocked-followup', 
 // every window (several a day), so counting them would starve the leftover card almost always — and
 // the leftover card is the useful version of the same message, a day earlier. Scoped to the claiming
 // category: every other nudge still yields to them, and urgent alerts never pass through here.
-export const NUDGE_BUDGET_IGNORES = Object.freeze({ leftover: Object.freeze(['reset-soon', 'reset-done']) });
+// #4145: the downgrade question ('plan-auto' claims a slot only there) has the same problem — its last stage is one day long.
+export const NUDGE_BUDGET_IGNORES = Object.freeze({ leftover: Object.freeze(['reset-soon', 'reset-done']), 'plan-auto': Object.freeze(['reset-soon', 'reset-done']) });
 
 // Serialises read-modify-write on `_notifLog`. Without this the log loses entries: every producer
 // calls logNotification() without awaiting it, so two notifications a tick apart both read the old
@@ -151,6 +152,7 @@ export function notifCategoryFromId(notifId) {
   if (id.startsWith(LOGIN_OFFER_NOTIF_PREFIX)) return 'login-offer';
   if (id.startsWith('plan-order-')) return 'plan-order';
   if (id.startsWith('plan-auto-')) return 'plan-auto';
+  if (id.startsWith(DOWN_ASK_NOTIF_PREFIX)) return 'plan-auto';   // #4145 (bg/down-ask.js DOWN_ASK_CATEGORY)
   if (id.startsWith('billday-confirm-')) return 'billday-confirm';   // #3868 B3-c3 (bg/billday.js)
   if (id.startsWith('billday-near-')) return 'billday-near';
   if (id.startsWith('promo-push-')) return 'promo-push';

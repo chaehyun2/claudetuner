@@ -454,6 +454,12 @@ button.ct-cg-subhead[aria-expanded="true"] .ct-cg-subhead-chev { transform: rota
 /* Reset-pass line emphasis (#2092): readable amber per theme (≥4.5:1 on ChatGPT's sidebar). */
 .ct-cg-rp .ct-rp-hot { color: #b45309; }
 html.dark .ct-cg-rp .ct-rp-hot, html.dark-oled .ct-cg-rp .ct-rp-hot, html[data-theme="dark"] .ct-cg-rp .ct-rp-hot { color: #fbbf24; }
+/* 「Smart use」 beside the line (bg/reset-pass-offer.js): outline only, ≥4.5:1 in both themes. */
+.ct-cg-rp.ct-rp-row { display: flex; align-items: center; gap: 6px; }
+.ct-cg-rp .ct-rp-line { flex: 0 1 auto; }
+.ct-cg-rp .ct-rp-offer { flex: none; margin-left: auto; padding: 1px 6px; border: 1px solid currentColor; border-radius: 5px; background: none; color: #7c3aed; font-size: 10.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; cursor: pointer; }
+.ct-cg-rp .ct-rp-offer:hover, .ct-cg-rp .ct-rp-offer:focus-visible { background: rgba(124, 58, 237, 0.12); }
+html.dark .ct-cg-rp .ct-rp-offer, html.dark-oled .ct-cg-rp .ct-rp-offer, html[data-theme="dark"] .ct-cg-rp .ct-rp-offer { color: #a78bfa; }
 
 /* <sidebar-fold> Header fold toggle (CORE.renderSidebarFold). This block is identical in
    sidebar-usage.css, chatgpt-usage.css, gemini-usage.css and duet-usage.css — test/sidebar-fold-guard.mjs. */

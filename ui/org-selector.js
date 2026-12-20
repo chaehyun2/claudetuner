@@ -18,7 +18,7 @@ import { renderLoginNudgeSpark } from './login-nudge.js';
 
 // Human-readable label for a provider org, provider-qualified across all providers
 // (e.g. "Claude Max 20x", "ChatGPT Pro 100", "Gemini Advanced"). Provider defaults to
-// 'claude' when absent (Claude orgs may omit the field), matching the chip's `pv` default.
+// 'claude' when absent (Claude orgs may omit the field).
 export function _providerOrgLabel(org) {
   if (!org) return '';
   const provider = org.provider || 'claude';
@@ -682,13 +682,10 @@ export function showMultiOrgBadges(collectedOrgs) {
       usageText = org.d7 != null ? Math.round(org.d7) + '%' : '-';
     }
 
-    const pv = org.provider || 'claude';
     // Provider-qualified plan label (e.g. "ChatGPT Pro 5x", "Claude Max 20x"). Reuse the
     // single _providerOrgLabel() source rather than a second inline provider→prefix map.
-    const betaBadge = (pv === 'chatgpt' || pv === 'gemini') ? '<span class="org-chip-beta">Beta</span>' : '';
     chip.innerHTML =
       '<span class="org-chip-plan">' + escHtml(_providerOrgLabel(org)) + '</span>' +
-      betaBadge +
       '<span class="org-chip-name">' + escHtml(org.name) + '</span>' +
       '<span class="org-chip-usage">' + usageText + '</span>';
 

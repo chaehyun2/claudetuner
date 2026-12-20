@@ -804,7 +804,8 @@
   let _rpDrawn = ''; // the reset-pass line HTML the panel last drew
   function resetPassChipHtml(d) {
     return d && CORE && typeof CORE.buildResetPassLineHtml === 'function'
-      ? CORE.buildResetPassLineHtml(d.rp, _lang, Date.now(), 'claude', d.rpUrl, 'text-text-300', d.rpNow === true) : '';
+      ? CORE.buildResetPassLineHtml(d.rp, _lang, Date.now(), 'claude', d.rpUrl, 'text-text-300', d.rpNow === true,
+        !!CORE.resetPassOfferShown && CORE.resetPassOfferShown(d)) : '';
   }
 
   function renderContent() {
@@ -876,6 +877,7 @@
       const rpRow = document.createElement('div');
       rpRow.className = 'ct-sb-rp';
       rpRow.innerHTML = rpHtml;
+      if (CORE.resetPassOfferShown && CORE.resetPassOfferShown(_data)) CORE.addResetPassOffer(rpRow, _lang, 'claude');
       frag.appendChild(rpRow);
     }
 
@@ -1057,7 +1059,12 @@
     try {
       chrome.runtime.sendMessage({ type: 'GET_SIDEBAR_USAGE', orgId: getActiveOrgId() }, (res) => {
         if (seq !== _reqSeq || !isCurrent()) return; // stale response or superseded instance — discard
-        if (chrome.runtime.lastError || !res) return;
+        if (chrome.runtime.lastError) return;
+        if (!res) {
+          // An org not collected yet keeps the last numbers on screen, but not the last org's offer.
+          if (_data && _data.rpOffer) { _data = { ..._data, rpOffer: false }; renderContent(); }
+          return;
+        }
         // The access card can go stale without any usage change (access granted elsewhere), so it is
         // re-asked on every refresh, not only on a redraw. Concurrent asks are collapsed in resync.
         if (_nudge) resyncPermNudge();
@@ -1070,7 +1077,7 @@
             _data.w5s === res.w5s && _data.w7s === res.w7s &&
             _data.noUsage === res.noUsage && _data.noUsageFree === res.noUsageFree &&
             _data.eu === res.eu && _data.plan === res.plan &&
-            _rpDrawn === resetPassChipHtml(res)) return;
+            _data.rpOffer === res.rpOffer && _rpDrawn === resetPassChipHtml(res)) return;
         _data = res;
         renderContent();
       });

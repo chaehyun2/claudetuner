@@ -80,7 +80,7 @@
       addl_toggle: '추가 사용량 접기/펼치기',
       // Promo cards in the ad slot (#3861). The plan card's title/desc follow the popup banner (i18n.js pap_nudge_*).
       promo_tag: 'Claude Tuner 팁', promo_close: '닫기',
-      promo_rp_title: 'ChatGPT 초기화 패스 자동으로 쓰기',
+      promo_rp_title: '스마트 한도 초기화를 켜 보세요',
       promo_rp_text: '초기화 패스가 있어요. 켜 두면 Codex·Work 한도에 막혔을 때 Claude Tuner가 바로 써 드려요.',
       promo_rp_cta: '설정 열기',
       promo_plan_title: '자동 최적화를 켜 보세요 · 매달 ${0} 절약', promo_plan_title_nosave: '자동 최적화를 켜 보세요',
@@ -102,7 +102,7 @@
       gated_until: 'until {0}',
       addl_toggle: 'Collapse/expand additional usage',
       promo_tag: 'Claude Tuner tip', promo_close: 'Close',
-      promo_rp_title: 'Use ChatGPT reset passes automatically',
+      promo_rp_title: 'Turn on Smart Limit Reset',
       promo_rp_text: 'You have a reset pass. Turn this on and Claude Tuner uses it as soon as you hit a Codex & Work limit.',
       promo_rp_cta: 'Open settings',
       promo_plan_title: 'Turn on auto-optimization · save ${0}/month', promo_plan_title_nosave: 'Turn on auto-optimization',
@@ -477,7 +477,8 @@
   let _rpDrawn = ''; // the reset-pass line HTML the panel last drew
   function resetPassChipHtml(d) {
     return d && typeof CORE.buildResetPassLineHtml === 'function'
-      ? CORE.buildResetPassLineHtml(d.rp, _lang, Date.now(), 'chatgpt', d.rpUrl, 'text-token-text-secondary', d.rpNow === true) : '';
+      ? CORE.buildResetPassLineHtml(d.rp, _lang, Date.now(), 'chatgpt', d.rpUrl, 'text-token-text-secondary', d.rpNow === true,
+        !!CORE.resetPassOfferShown && CORE.resetPassOfferShown(d)) : '';
   }
 
   function renderContent() {
@@ -522,6 +523,7 @@
       const rpRow = document.createElement('div');
       rpRow.className = 'ct-cg-rp';
       rpRow.innerHTML = rpHtml;
+      if (CORE.resetPassOfferShown && CORE.resetPassOfferShown(_data)) CORE.addResetPassOffer(rpRow, _lang, 'chatgpt');
       frag.appendChild(rpRow);
     }
 
@@ -976,7 +978,7 @@
             _data.r7 === res.r7 && _data.pred5h === res.pred5h && _data.pred7d === res.pred7d &&
             _data.w5s === res.w5s && _data.w7s === res.w7s &&
             _data.plan === res.plan && sameExtras && _data.noLimits === res.noLimits && _data.err === res.err &&
-            _rpDrawn === resetPassChipHtml(res)) return;
+            _data.rpOffer === res.rpOffer && _rpDrawn === resetPassChipHtml(res)) return;
         _data = res;
         // Note: _lang is driven by the user's extension language setting
         // (chrome.storage.sync `lang`, navigator fallback), not res.lang — the

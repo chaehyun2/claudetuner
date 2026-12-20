@@ -119,6 +119,8 @@ export const NOTIF_ID_ALERT = 'usage-alert';
 export const LEFTOVER_NOTIF_PREFIX = 'leftover-';
 // #3089 B3 seat confirmation card: `seat-check-<request id>` (bg/seat-checks.js).
 export const SEAT_CHECK_NOTIF_PREFIX = 'seat-check-';
+// #4145 the downgrade question: `down-ask-<question id>-<stage>` (bg/down-ask.js).
+export const DOWN_ASK_NOTIF_PREFIX = 'down-ask-';
 export const VAT_NOTICE_NOTIF_PREFIX = 'vat-notice-';   // #3418 team admin's VAT note (bg/vat-notices.js)
 // #2092 P2 — the three reset-pass notification toggles (storage.sync) and their defaults. ONE literal
 // read by both the service worker (bg/notifications.js) and the options page (options.js imports this
@@ -274,6 +276,12 @@ export const BG_I18N = {
     // #3089 B3 좌석 확인 요청(bg/seat-checks.js). {0} = 조직 이름, {1} = 플랜.
     seat_check_notif_title: '이 Claude 좌석, 아직 쓰시나요?',
     seat_check_notif_msg: '{0} 관리자가 Claude {1} 좌석을 쓰고 계신지 묻고 있어요. 최근 3주 사용 기록이 보이지 않아요.',
+    // #4145 다운그레이드를 먼저 묻기 — 알림과 팝업 카드가 같은 문구를 쓴다(bg/down-ask-model.js downAskCopy).
+    // 🔴 사용자 승인 문구. 앱 푸시(worker down-ask-text.ts downAskPush)와 같아야 한다 — 가드 test/plan-auto/07.
+    down_ask_title: 'Claude 플랜을 {from}에서 {to}로 낮출까요?',
+    down_ask_body: '최근 사용량은 {to}로도 충분해요. 낮추면 다음 달에 ${save}를 절약할 수 있어요. {day}부터 바뀌고, 그 전엔 언제든지 취소할 수 있어요.',
+    down_ask_accept: '{to}로 낮추기',
+    down_ask_decline: '이번엔 안 할래요',
     vat_notice_notif_title: '회사 사업자번호 안내',
     vat_notice_notif_msg: '{0} 관리자가 보냈어요. 개인 구독에 사업자번호를 넣으면 부가세 10%가 빠져요. 눌러서 번호를 확인하세요.',
     // #3868 B3-c3 구독료 자동 절약(bg/billday.js) — 누르면 대시보드 확인 페이지. {0} = 원래 플랜.
@@ -413,8 +421,8 @@ export const BG_I18N = {
     rp_notif_chatgpt_scope: '(Codex·Work 한도에만 적용)',
     // #3405 초기화 패스 자동 사용 결과 카드(bg/reset-pass-auto.js). {0} = 서비스 이름, {1} = 이유 한 구절.
     rp_auto_done_title: '{0} 초기화 패스를 자동으로 썼어요',
-    rp_auto_done_msg: '{0} 썼어요(설정에서 켠 자동 사용). 눌러서 사용량 설정 열기',
-    rp_auto_unknown_title: '{0} 초기화 패스 자동 사용 — 결과를 확인해 주세요',
+    rp_auto_done_msg: '{0} 썼어요(스마트 한도 초기화). 눌러서 사용량 설정 열기',
+    rp_auto_unknown_title: '{0} 스마트 한도 초기화 — 결과를 확인해 주세요',
     rp_auto_unknown_msg: '{0} 쓰려고 했지만 성공했는지 알 수 없어요. 눌러서 사용량 설정에서 확인하세요',
     rp_auto_reason_blocked: '한도에 막혀서',
     rp_auto_reason_expiry: '패스가 곧 만료돼서',
@@ -433,6 +441,10 @@ export const BG_I18N = {
     leftover_msg: 'It resets {0}. A good time for the work you have been putting off.',
     seat_check_notif_title: 'Still using this Claude seat?',
     seat_check_notif_msg: 'Your {0} admin is asking whether you still use your Claude {1} seat. No usage has shown up in the last 3 weeks.',
+    down_ask_title: 'Switch Claude from {from} to {to}?',
+    down_ask_body: 'Your recent usage would fit {to}, and you’d save ${save} next month. The change takes effect {day}, and you can cancel any time before then.',
+    down_ask_accept: 'Switch to {to}',
+    down_ask_decline: 'Not this time',
     vat_notice_notif_title: 'Company business number',
     vat_notice_notif_msg: 'From your {0} admin: add the business number to your personal subscription and the 10% VAT is dropped. Click to see it.',
     billday_confirm_title: 'Heavy usage: move back to {0}?',
@@ -548,8 +560,8 @@ export const BG_I18N = {
     rp_notif_new_msg: 'New: {0} · held: {1}. Use it from usage settings when you hit a limit.',
     rp_notif_chatgpt_scope: '(Codex/Work limits only)',
     rp_auto_done_title: '{0} reset pass used automatically',
-    rp_auto_done_msg: 'Used {0} (auto-use is on in Settings). Click to open usage settings',
-    rp_auto_unknown_title: '{0} reset pass auto-use — please check the result',
+    rp_auto_done_msg: 'Used {0} (Smart Limit Reset). Click to open usage settings',
+    rp_auto_unknown_title: '{0} Smart Limit Reset — please check the result',
     rp_auto_unknown_msg: 'Tried to use one {0}, but could not confirm it worked. Click to check your usage settings',
     rp_auto_reason_blocked: 'because you hit a limit',
     rp_auto_reason_expiry: 'because it was about to expire',

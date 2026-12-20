@@ -199,6 +199,20 @@
     <button id="pap-nudge-close" type="button" class="dash-nudge-close" data-i18n-title="dash_nudge_dismiss" title="Dismiss" aria-label="Dismiss">&times;</button>
   </div>
 
+  <!-- #4145: 「Claude 플랜을 낮출까요?」 (ui/down-ask-card.js) — above the view tabs like the banner it replaces. -->
+  <div id="down-ask-cards"></div>
+  <template id="down-ask-card-tpl">
+    <div class="down-ask-card">
+      <div class="da-title"></div>
+      <div class="da-ask da-body"></div>
+      <div class="da-ask da-note"></div>
+      <label class="da-ask da-auto-row"><input type="checkbox" class="da-auto" checked><span><span class="da-auto-label"></span><span class="da-auto-hint"></span></span></label>
+      <div class="da-ask da-buttons"><button type="button" class="btn-primary da-btn da-accept"></button><button type="button" class="da-btn da-decline"></button></div>
+      <button type="button" class="da-ask da-link da-stop"></button>
+      <div class="da-result" role="status"></div>
+    </div>
+  </template>
+
   <!-- Top tab switcher between Overview ("모아 보기") and detail ("자세히").
        Always visible for multi-org/multi-provider users (shown via popup.js). It sits ABOVE
        #overview-section so it stays in the same spot in both views (#1719 ①) — below it, the

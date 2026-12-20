@@ -359,7 +359,6 @@ function _renderCard(org, hist, model, sameProviderCount = 1) {
   const provider = org.provider || 'claude';
   // The brand logo identifies the provider, so the plan name no longer needs a
   // "GPT "/"Gemini " text prefix.
-  const beta = (provider === 'chatgpt' || provider === 'gemini') ? '<span class="org-chip-beta">Beta</span>' : '';
   const pin = org.isPrimary ? '<span class="ov-pin" title="primary">📌</span>' : '';
 
   let rows = '';
@@ -382,7 +381,7 @@ function _renderCard(org, hist, model, sameProviderCount = 1) {
     + '<div class="ov-head">'
     + `<span class="ov-grip" draggable="true" title="${escHtml(t('ov_reorder'))}" aria-label="${escHtml(t('ov_reorder'))}">⠿</span>`
     + _providerLogo(provider)
-    + `<span class="ov-plan">${escHtml(planDisplayName(org.plan, provider))}</span>${beta}`
+    + `<span class="ov-plan">${escHtml(planDisplayName(org.plan, provider))}</span>`
     + `<span class="ov-name">${escHtml(org.name || '')}</span>${pin}`
     + _resetPassIcon(org, sameProviderCount, hist)
     + '<span class="ov-chevron" aria-hidden="true">›</span>'

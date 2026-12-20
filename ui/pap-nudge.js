@@ -10,6 +10,7 @@ import { planDisplayName } from './util.js';
 import { _authedFetch } from './auth.js';
 import { isServerSyncStalled } from '../bg/server-reach.js';
 import { extTokenEmailRaw } from '../bg/ext-token-claims.js';
+import { DOWN_ASK_KEY, sameAccount, downAskRecord, downAskHoldsNudge } from '../bg/down-ask-model.js';
 
 /** chrome.storage.local: the last GET /admin-order-setting answer, { email, at, data }. [켜기] overwrites it with
  *  { invalidatedAt } — the consent is then saved on the dashboard, which this cache cannot hear, so the next popup open
@@ -114,16 +115,25 @@ async function _evaluate(gen) {
   const localPlans = localLadderPlans();
   if (!localPlans.claude.length && !localPlans.chatgpt.length) return false;
   const cache = st[PAP_NUDGE_CACHE_KEY];
-  let data = cache && cache.email === email && cache.at <= now && now - cache.at < PAP_NUDGE_CACHE_MS ? cache.data : null;
+  const asked = downAskRecord((await chrome.storage.local.get({ [DOWN_ASK_KEY]: null }))[DOWN_ASK_KEY], email);
+  // #4145: an answer to the downgrade question may have turned the consent on — a read from before it is void.
+  let data = cache && cache.email === email && !cache.invalidatedAt && !(asked && cache.at <= asked.since) && cache.at <= now && now - cache.at < PAP_NUDGE_CACHE_MS ? cache.data : null;
+  const dataAt = data ? cache.at : now;
   if (!data) {
     data = await _fetchSetting(email);
     // Withdrawn while the GET was out (a consent save dropped the cache): this answer may predate the save — neither
     // cache it nor draw from it.
     if (!data || gen !== _gen) return false;
+    if (!sameAccount(extTokenEmailRaw((await chrome.storage.local.get({ extToken: null })).extToken), email)) return false;   // another account signed in meanwhile
     const clicked = cache && typeof cache.invalidatedAt === 'number' && cache.invalidatedAt <= now && now - cache.invalidatedAt < PAP_NUDGE_RECHECK_MS;
-    if (!clicked) chrome.storage.local.set({ [PAP_NUDGE_CACHE_KEY]: { email, at: now, data } });
+    // In the window the mark stays, so the next judgment reads again; the card (#4145) still hears this answer.
+    chrome.storage.local.set({ [PAP_NUDGE_CACHE_KEY]: { email, at: now, data, ...(clicked ? { invalidatedAt: cache.invalidatedAt } : {}) } });
   }
   // The plans as they are NOW — the collect may have changed one while the GET was out.
+  // #4145: the downgrade question asks the same thing with its own card (and its own 「no」) — never both.
+  const held = downAskHoldsNudge(downAskRecord((await chrome.storage.local.get({ [DOWN_ASK_KEY]: null }))[DOWN_ASK_KEY], email), data, dataAt, localLadderPlans().claude, now);
+  if (held === 'all') return false;
+  if (held === 'claude') data = { ...data, personal_preview: (Array.isArray(data.personal_preview) ? data.personal_preview : []).filter((x) => x?.provider !== 'claude') };
   const p = pickPapNudge(data, localLadderPlans());
   if (!p || gen !== _gen) return false;   // withdrawn while this was deciding
   const svc = PAP_SERVICE[p.provider];
@@ -185,6 +195,11 @@ export function maybeShowPapNudge() {
     // still out) is stale.
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === 'local' && PAP_NUDGE_CACHE_KEY in changes && !changes[PAP_NUDGE_CACHE_KEY].newValue?.data) _withdraw();
+      // The side panel stays open over a sign-in: nothing of the previous account's stays or lands.
+      if (area === 'local' && changes.extToken && !sameAccount(extTokenEmailRaw(changes.extToken.oldValue), extTokenEmailRaw(changes.extToken.newValue))) { _withdraw(); maybeShowPapNudge(); }
+      // #4145: a question came or went — its card takes the banner's place, or no longer does.
+      const asks = (m) => Object.values(m || {}).map((r) => r?.ask?.ask_id).filter(Boolean).join();
+      if (area === 'local' && changes[DOWN_ASK_KEY] && asks(changes[DOWN_ASK_KEY].oldValue) !== asks(changes[DOWN_ASK_KEY].newValue)) { _withdraw(); maybeShowPapNudge(); }
     });
   }
   // The plan changed under a banner on screen (a manual downgrade): what it says is no longer true.

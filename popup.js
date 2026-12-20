@@ -22,6 +22,7 @@ import { loadFitnessMatrix, fmView, checkReviewNudge, showRecFeedback } from './
 import { loadCollapseState, initCollapsibles } from './ui/collapsible.js';
 import { renderPlanAutoCard, watchPlanAutoCards } from './ui/plan-auto-card.js';
 import { renderSeatCheckCards } from './ui/seat-check-card.js';
+import { renderDownAskCard } from './ui/down-ask-card.js';
 import { renderVatNoticeCards } from './ui/vat-notice-card.js';
 import { buildRefuseForm } from './ui/refuse-form.js';
 import { manualRejectReasons } from './bg/plan-auto.js';
@@ -1605,6 +1606,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // be pinned primary in the popup is unrelated.
   renderPlanAutoCard(t);
   watchPlanAutoCards(t);
+  renderDownAskCard(t);      // #4145: 「Claude 플랜을 낮출까요?」 — the one surface that accepts
   renderSeatCheckCards(t);   // #3089 B3: an admin asks whether this Claude seat is still used
   renderVatNoticeCards(t);   // #3418: the company business number an admin asked to add in billing settings
   chrome.storage.local.get({ pendingPlanOrder: null, completedPlanOrder: null }, (store) => {

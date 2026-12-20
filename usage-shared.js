@@ -924,6 +924,9 @@
       rp_ui_chip_total: '{n}장 보유',
       rp_ui_chip_expires: '{d} 만료',
       rp_ui_line_now: '지금 풀 수 있어요',
+      rp_ui_chip_until: '~{d}',
+      rp_ui_offer_on: '스마트 사용 켜기',
+      rp_ui_offer_tip: '스마트 한도 초기화 — 초기화 패스를 최적의 타이밍에 자동으로 써 드려요. 누르면 설정이 열려요',
       rp_ui_chip_cg_scope: 'Codex·Work 한도만',
       rp_ui_tip_held: '사용 한도 초기화 패스 {n}장 보유',
       rp_ui_tip_kinds: '종류: {k}',
@@ -959,6 +962,9 @@
       rp_ui_chip_total: '{n} held',
       rp_ui_chip_expires: 'expires {d}',
       rp_ui_line_now: 'can clear it now',
+      rp_ui_chip_until: '~{d}',
+      rp_ui_offer_on: 'Smart use',
+      rp_ui_offer_tip: 'Smart Limit Reset — uses your reset passes for you at the best time. Opens the settings',
       rp_ui_chip_cg_scope: 'Codex & Work limits only',
       rp_ui_tip_held: 'Reset passes held: {n}',
       rp_ui_tip_kinds: 'Types: {k}',
@@ -1164,7 +1170,8 @@
   // 3 days, or 「· 지금 풀 수 있어요」 when one pass clears every window blocked now (`clearNow`,
   // decided in bg/sidebar-usage.js by canClearNow — this classic script cannot import it). The
   // popup keeps the ticket chips (buildResetPassChipHtml) — that surface is ours.
-  function buildResetPassLineHtml(summary, lang, nowMs, provider, url, textClass, clearNow) {
+  // `beside` = the offer button shares the row: the short date form, so a ~250px sidebar shows it whole.
+  function buildResetPassLineHtml(summary, lang, nowMs, provider, url, textClass, clearNow, beside) {
     const s = summary;
     if (!s || typeof s !== 'object' || s.known !== true) return '';
     const total = rpCount(s.available);
@@ -1179,7 +1186,7 @@
     const soon = Number.isFinite(first) && first - now <= RESET_PASS_WARN_DAYS * RESET_PASS_DAY_MS;
     let date = '';
     if (Number.isFinite(first)) {
-      date = escapeHtml(rpText(lang, 'rp_ui_chip_expires', { d: rpShortDate(first, now) }));
+      date = escapeHtml(rpText(lang, beside === true ? 'rp_ui_chip_until' : 'rp_ui_chip_expires', { d: rpShortDate(first, now) }));
       if (soon) date = '<b class="ct-rp-hot" style="font-weight:600">' + date + '</b>';
     }
     const tip = [rpText(lang, 'rp_ui_tk_head', { n: total })]
@@ -1190,17 +1197,44 @@
       .concat(pv === 'chatgpt' && tickets.length ? [rpText(lang, 'rp_ui_tip_cg_scope')] : [])
       .concat(tickets.length ? [rpText(lang, 'rp_ui_tip_click')] : [])
       .filter(Boolean).join('\n');
+    const head = escapeHtml(rpText(lang, 'rp_ui_tk_head', { n: total }));
+    // Beside the button a date that does not fit leaves whole (it wraps out of the one-line box), never as 「~1…」.
+    const shortRow = beside === true && clearNow !== true;
     return '<a class="ct-rp-line' + (textClass ? ' ' + escapeHtml(textClass) : '') + '" href="' + escapeHtml(url) + '"'
       + ' target="_blank" rel="noopener noreferrer" title="' + escapeHtml(tip) + '" aria-label="' + escapeHtml(tip.replace(/\n/g, ' · ')) + '"'
       + ' style="display:flex;align-items:center;min-width:0;font-size:12px;line-height:1.4;text-decoration:none">'
       + RP_ICON_SVG
-      + '<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">'
+      + (shortRow ? '<span style="display:flex;flex-wrap:wrap;height:1.4em;overflow:hidden;min-width:0;white-space:pre">'
+        + '<span>' + head + '</span>' + (date ? '<span> · ' + date + '</span>' : '') + '</span></a>'
+        : '<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0">'
       // In the 「clear it now」 state the date gives way to the action: a ~250px sidebar would
       // otherwise ellipsize exactly the part that matters (the date stays in the tooltip).
-      + escapeHtml(rpText(lang, 'rp_ui_tk_head', { n: total })) + (date && clearNow !== true ? ' · ' + date : '')
+      + head + (date && clearNow !== true ? ' · ' + date : '')
       + (clearNow === true ? ' · <b class="ct-rp-hot" style="font-weight:600">'
         + escapeHtml(rpText(lang, 'rp_ui_line_now')) + ' ↗</b>' : '')
-      + '</span></a>';
+      + '</span></a>');
+  }
+  /** Draw the offer? Not while a pass can clear the limit now: that line's own action needs the room. */
+  function resetPassOfferShown(d) {
+    return !!d && d.rpOffer === true && d.rpNow !== true;
+  }
+  /**
+   * 「Smart use」 at the right end of the sidebars' pass line (`rpRow`). Drawn only when the SW says so
+   * (payload `rpOffer`, bg/reset-pass-offer.js); the press asks it to open the settings. Colours: the panels' CSS.
+   */
+  function addResetPassOffer(rpRow, lang, provider) {
+    const b = document.createElement('button');
+    b.type = 'button'; // the panel can land inside a host <form>
+    b.className = 'ct-rp-offer';
+    b.textContent = rpText(lang, 'rp_ui_offer_on');
+    b.title = rpText(lang, 'rp_ui_offer_tip');
+    b.setAttribute('aria-label', b.textContent + ' · ' + b.title);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      try { chrome.runtime.sendMessage({ type: 'rp_offer', provider }, () => void chrome.runtime.lastError); } catch { /* context dead */ }
+    });
+    rpRow.classList.add('ct-rp-row');
+    rpRow.appendChild(b);
   }
   function buildResetPassChipHtml(summary, lang, nowMs, provider, url, cls, helpUrl) {
     const tickets = buildResetPassTicketsHtml(summary, lang, nowMs, provider, url, cls, helpUrl);
@@ -2036,6 +2070,8 @@
     buildResetPassChipHtml,
     rpShortDate,
     buildResetPassLineHtml,
+    resetPassOfferShown,
+    addResetPassOffer,
     resetPassDetailTip,
     buildResetPassHelpHtml,
     noDataReason,

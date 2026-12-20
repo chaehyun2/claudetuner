@@ -23,6 +23,7 @@ import { CWS_EXT_ID } from './ui/compare/constants.js';
 import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from './bg/grantable.js';
 import { createPermNudge, PERM_NUDGE_MSG } from './bg/perm-nudge.js';
 import { createCgPromo, CG_PROMO_MSG } from './bg/cg-promo.js';
+import { createRpOffer, rpOfferChanged, RP_OFFER_MSG } from './bg/reset-pass-offer.js';
 import { createSidebarLogin, SIDEBAR_LOGIN_MSG, SIDEBAR_LOGIN_SIGNED_KEY } from './bg/sidebar-login.js';
 import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip, setCseBadgeProgress, repaintCseBadge, isCseBadgeText } from './bg/badge.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-notice.js';
@@ -74,6 +75,8 @@ import { runSeatOrders, maybeRunSeatOrders } from './bg/team-seat-orders.js';
 import { refreshTeamBilling } from './bg/team-billing.js';
 import { refreshTeamActivity } from './bg/team-activity.js';
 import { refreshTeamRequests } from './bg/team-requests.js';
+import { refreshDownAsk, getDownAsk, answerDownAsk, onDownAskStorageChange } from './bg/down-ask.js';
+import { downAskIdFromNotif } from './bg/down-ask-model.js';
 import { refreshVatNotices, getVatNotices, dismissVatNotice, isVatNoticeNotif } from './bg/vat-notices.js';
 import { billdayNotifParse, billdayPageUrl } from './bg/billday.js';
 import { buildWelcomeUrl, runWhatsNewOnUpdate, reportWhatsNewLogin, accountAppeared, WN_OPTOUT_KEY } from './bg/whats-new.js';
@@ -497,6 +500,8 @@ function openGrantTab(providers, opener, src) {
 const permNudge = createPermNudge({ chrome, sendGAEvent, openGrantTab });
 // #3861 the ChatGPT sidebar's promo cards (reset-pass auto-use, personal auto plan optimization).
 const cgPromo = createCgPromo({ chrome, sendGAEvent });
+// 「Smart use」 (Smart Limit Reset's settings) in the claude.ai / chatgpt.com sidebars.
+const rpOffer = createRpOffer({ chrome, sendGAEvent });
 // #3751 the claude.ai sidebar's sign-in card for blocked installs. The hint is the address the
 // server blocked (loginIdentity('auth_blocked')); an alias link naming another address → no hint,
 // the plain chooser (the server's alias check then decides, as with the popup button).
@@ -1427,6 +1432,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     // #3089 B3: an admin's seat-confirmation request — the same slow timer, never the collection hot path.
     await refreshSeatChecks().catch(() => {});
     await refreshVatNotices().catch(() => {});   // #3418 team admin's VAT note — the same slow timer
+    await refreshDownAsk({ notify: true });      // #4145 「낮출까요?」 — the same slow timer; reads only for a Claude ladder plan
     await runSeatOrders().catch(() => {});       // #3781 seat orders this account placed — the same slow timer
     await refreshTeamBilling().catch(() => {});  // #3791 a claude.ai Team owner's bill, once a day — the same slow timer
     await refreshTeamActivity().catch(() => {}); // claude.ai Team members' 30-day activity, once a day — the same slow timer
@@ -1633,6 +1639,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sidebarLogin.handle(message, _sender).then(sendResponse);
     return true;
   }
+  if (message?.type === RP_OFFER_MSG) {
+    rpOffer.handle(message, _sender).then(sendResponse);
+    return true;
+  }
   // #3861 the ChatGPT sidebar's promo cards (bg/cg-promo.js checks the sender).
   if (message?.type === CG_PROMO_MSG) {
     cgPromo.handle(message, _sender).then(sendResponse);
@@ -1661,6 +1671,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     const run = message.type === 'SEAT_CHECKS_GET' ? getSeatChecks().then((checks) => ({ checks }))
       : message.type === 'SEAT_CHECKS_REFRESH' ? refreshSeatChecks().then((checks) => (checks ? { checks } : null))
       : answerSeatCheck(message.id, message.answer);
+    run.then(sendResponse, () => sendResponse(null));
+    return true;
+  }
+  // #4145 the popup's downgrade question — extension pages only (same check as the seat card above).
+  if ((message?.type === 'DOWN_ASK_GET' || message?.type === 'DOWN_ASK_REFRESH' || message?.type === 'DOWN_ASK_ANSWER')
+    && _sender?.id === chrome.runtime.id && String(_sender.url || '').startsWith(chrome.runtime.getURL(''))) {
+    const run = message.type === 'DOWN_ASK_GET' ? getDownAsk()
+      : message.type === 'DOWN_ASK_REFRESH' ? refreshDownAsk()
+      : answerDownAsk(message);
     run.then(sendResponse, () => sendResponse(null));
     return true;
   }
@@ -2276,6 +2295,11 @@ chrome.notifications.onClicked.addListener(async (notifId) => {
     chrome.notifications.clear(notifId);
     return;
   }
+  if (downAskIdFromNotif(notifId) != null) {   // #4145: the body opens the popup page, where the card asks
+    chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
+    chrome.notifications.clear(notifId);
+    return;
+  }
   if (seatCheckIdFromNotif(notifId)) {   // #3089 B3: the body opens the popup page, where the card answers
     chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
     chrome.notifications.clear(notifId);
@@ -2338,6 +2362,17 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
     if (seatCheckId) {
       chrome.notifications.clear(notifId);
       answerSeatCheck(seatCheckId, btnIdx === 0 ? 'using' : 'not_using').catch(() => {});
+      return;
+    } }
+  // #4145: [낮추기] opens the popup card — a notification never changes a plan (same rule as 'plan-order-' below).
+  // [이번엔 안 할래요] is sent from here; when it could not be sent, the card opens so the person can press again.
+  { const downAskId = downAskIdFromNotif(notifId);
+    if (downAskId != null) {
+      const openCard = () => chrome.tabs.create({ url: chrome.runtime.getURL('popup.html') });
+      chrome.notifications.clear(notifId);
+      if (btnIdx === 0) { openCard(); return; }
+      const r = await answerDownAsk({ action: 'decline', askId: downAskId });
+      if (!r.ok && (!r.final || r.code === 'ask_not_found')) openCard();   // not found = replaced since: the card has the current one
       return;
     } }
   // #3016 one added skill: [삭제] [자세히]; several: [자세히]. 「삭제」 removes that tracked copy through the queue.
@@ -2418,7 +2453,8 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
   // Settings button on recurring notifications (usage alert, reset, weekly report)
   if (btnIdx === 0 && (notifId.startsWith(NOTIF_ID_ALERT) || notifId.startsWith('reset-soon-') || notifId.startsWith('reset-done-') || notifId.startsWith('weekly-report-'))) {
     let hash = 'notifications';
-    if (notifId.startsWith(NOTIF_ID_ALERT)) hash = 'notify-usage-warn';
+    if (notifId.startsWith(`${NOTIF_ID_ALERT}-danger-`)) hash = 'notify-usage-danger';
+    else if (notifId.startsWith(NOTIF_ID_ALERT)) hash = 'notify-usage-warn';
     else if (notifId.startsWith('reset-soon-')) hash = 'notify-reset-soon';
     else if (notifId.startsWith('reset-done-')) hash = 'notify-reset-done';
     else if (notifId.startsWith('weekly-report-')) hash = 'notify-weekly-report';
@@ -2428,6 +2464,8 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
 });
 
 
+chrome.storage.onChanged.addListener((changes, area) => { onDownAskStorageChange(changes, area); });   // #4145 account switch
+
 // Hook into storage changes to push sidebar updates after collection.
 // Only trigger when Claude orgs actually changed — ChatGPT/Gemini merges
 // should not cause sidebar/input to re-render on claude.ai.
@@ -2435,6 +2473,7 @@ chrome.notifications.onButtonClicked.addListener(async (notifId, btnIdx) => {
 // (bg/org-merge.js upserts there), so this listener fires for them too;
 // collect.js also calls pushSidebarUsage() explicitly on those paths.
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (rpOfferChanged(changes, area)) pushSidebarUsage(); // switched on, or pressed → the button goes in every open tab
   if (area === 'local' && changes.collectedOrgs) {
     // Push when any provider that has an in-page panel changed. pushSidebarUsage()
     // notifies claude.ai, chatgpt.com and gemini.google.com tabs; each re-fetches

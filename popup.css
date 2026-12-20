@@ -535,6 +535,22 @@
     .pap-nudge-title { font-weight: 700; }
     .pap-nudge-desc { color: var(--text-secondary); font-size: 11.5px; }
     .pap-nudge-on { flex: none; border: none; border-radius: 6px; padding: 4px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
+    /* #4145 the downgrade question (ui/down-ask-card.js) */
+    .down-ask-card { margin: 0 0 8px; padding: 12px; background: var(--bg-card); border: 1px solid var(--accent); border-radius: 8px; color: var(--text-primary); font-size: 12px; line-height: 1.5; }
+    .da-title { font-size: 13px; font-weight: 700; }
+    .da-body { margin-top: 4px; }
+    .da-note { margin-top: 6px; color: var(--text-secondary); font-size: 11.5px; }
+    .da-auto-row { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; cursor: pointer; }
+    .da-auto-row input { margin: 3px 0 0; flex: none; }
+    .da-auto-label { display: block; font-weight: 600; }
+    .da-auto-hint { display: block; color: var(--text-secondary); font-size: 11.5px; }
+    .da-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .da-btn { flex: 1 1 auto; padding: 7px 12px; border-radius: 6px; border: 1px solid transparent; font-size: 12px; font-weight: 600; cursor: pointer; }
+    .da-decline { background: var(--bg-hover); border-color: var(--border); color: var(--text-primary); }
+    .down-ask-card button:disabled { opacity: .6; cursor: default; }
+    .da-link { display: block; margin-top: 6px; padding: 4px 0; background: none; border: none; color: var(--text-secondary); font-size: 11.5px; text-decoration: underline; cursor: pointer; }
+    .da-result:not(:empty) { margin-top: 6px; }
+    .da-result a { color: var(--accent); }
     /* #2821 team skills waiting / held — a plain link line under the header; before `.hidden` so the class hides it. */
     .skill-update-line { display: block; margin-bottom: 8px; padding: 8px 12px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; }
     .skill-update-line:hover { border-color: var(--accent); }
@@ -600,7 +616,6 @@
     .org-chip-name { color: var(--text-muted); font-size: 10px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .org-chip-usage { font-size: 11px; font-weight: 700; color: var(--text-primary); flex-shrink: 0; }
     .org-chip-active { font-size: 10px; flex-shrink: 0; }
-    .org-chip-beta { font-size: 8px; font-weight: 700; color: #e67e22; background: rgba(230,126,34,.12); padding: 0 3px; border-radius: 3px; letter-spacing: .2px; flex-shrink: 0; }
     /* 핀 아이콘 (클릭 시 Auto OFF + org 고정) */
     .org-chip-pin { flex-shrink: 0; width: 20px; height: 20px; padding: 4px; cursor: pointer; opacity: 0.25; transition: opacity .15s, color .15s; color: #9ca3af; display: flex; align-items: center; justify-content: center; border-radius: 4px; margin: -2px -2px -2px 0; }
     .org-chip:hover .org-chip-pin { opacity: 0.5; }

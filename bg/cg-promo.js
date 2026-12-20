@@ -35,7 +35,7 @@
 //   promo_dismiss  — × pressed
 import { RP_AUTO_ENABLED, RP_AUTO_PROVIDERS, RP_AUTO_DEFAULTS } from './constants.js';
 import { RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
-import { holdsAny, liveResetPasses } from './reset-pass-model.js';
+import { holdsAutoUsablePass } from './reset-pass-offer.js';
 import { extTokenEmailRaw } from './ext-token-claims.js';
 import { isServerSyncStalled } from './server-reach.js';
 import { localDay } from './grantable.js';
@@ -111,11 +111,8 @@ export function cgPromoCards({ local, sync, stalled, features, now }) {
   const state = stateOfLocal(local);
   const orgs = chatgptOrgs(local);
   const out = [];
-  // Reuses the pass model's own 「holds a countable pass」 over the live view (expired passes out).
   if (features && features.rpAuto && sync[RP_AUTO_KEY] !== true && !cgPromoDismissed(state, CG_PROMO_CARDS.RP_AUTO, now)
-    // Kinds known too: a ChatGPT summary without its detail may count shadow credits auto-use never
-    // spends (decideAutoUse answers null there), so it is no reason to offer the switch.
-    && orgs.some((o) => { const live = liveResetPasses(o.resetPasses, now); return holdsAny(live) && live.kinds_known === true; })) {
+    && orgs.some((o) => holdsAutoUsablePass(o.resetPasses, now))) {
     out.push({ id: CG_PROMO_CARDS.RP_AUTO });
   }
   // Only a recent read: the consent may have been turned on on the dashboard since (#3866).
