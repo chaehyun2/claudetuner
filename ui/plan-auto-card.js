@@ -3,14 +3,10 @@
 // [원치 않아요] (#2435): a preset reason, an optional note and a 7/14-day pause go to the server, then a
 // scheduled downgrade is cancelled on its own site (bg REFUSE_AUTO_ORDER). There is no [accept] — an auto
 // order runs only through bg/plan-auto.js. Text goes in via textContent (plan names come from the server).
-import { PLAN_AUTO_CARD_READ_KEYS, pickPlanAutoCards, AUTO_OUTCOME, planChangeUrl, cardOrgId, PA_REFUSE_REASONS } from '../bg/plan-auto.js';
+import { PLAN_AUTO_CARD_READ_KEYS, pickPlanAutoCards, AUTO_OUTCOME, planChangeUrl, cardOrgId, PA_REFUSE_REASONS, scheduledDownShownUntil, REFUSED_SHOW_MS } from '../bg/plan-auto.js';
 import { buildRefuseForm } from './refuse-form.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** A scheduled downgrade without a known change date is shown for one monthly cycle at most. */
-const DOWN_FALLBACK_MS = 31 * DAY_MS;
-/** A refused card stays as long as the longest pause a member can pick (PA_PAUSE_DAYS). */
-const REFUSED_SHOW_MS = 14 * DAY_MS;
 
 /** "10/24" style date of a server UTC datetime ('YYYY-MM-DD HH:MM:SS'), or '—'. */
 const pauseDate = (s) => {
@@ -28,10 +24,9 @@ export function planAutoCardView(card, now, t) {
     // #3281: a personal order has no admin to tell.
     return { text: t(card.personal ? 'pa_card_refused_personal' : 'pa_card_refused', pauseDate(card.refused.pause_until)), cancel: false, refuse: false, why: true, tone: 'info' };
   }
-  const scheduledDown = card.result === 'completed' && !card.outcome && !card.is_up && card.kind !== 'cancel_downgrade';
-  if (scheduledDown) {
-    const until = card.change_date ? Date.parse(card.change_date) : (card.at || 0) + DOWN_FALLBACK_MS;
-    if (!(now < (Number.isFinite(until) ? until : (card.at || 0) + DOWN_FALLBACK_MS))) return null;
+  const shownUntil = scheduledDownShownUntil(card);
+  if (shownUntil) {
+    if (!(now < shownUntil)) return null;
     const date = card.change_date ? new Date(card.change_date).toLocaleDateString() : '—';
     // #2435: [원치 않아요] for both services — the reason and a short pause go to the server first, then the
     // reservation is cancelled (a bare cancel would just be scheduled again by the next run, #2412).

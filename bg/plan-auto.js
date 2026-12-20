@@ -167,6 +167,34 @@ export async function findPlanAutoCard(orderId) {
   return PROVIDERS.map((p) => cards[p]).find((c) => c && c.order_id === orderId) || null;
 }
 
+/** #4024 U2: whether `cur` — a reservation this extension made (a completed downgrade, not withdrawn or reported back) —
+ *  stays on the card when `card` is a withdrawal that did not go through (failed or skipped). The reservation still stands,
+ *  and the member's only [예약 취소] / [원치 않아요] for it is on that card. An 'unknown' withdrawal may have gone through
+ *  and replaces it as before ("checking"). Pure. */
+export function keepsReservationCard(cur, card, now = Date.now()) {
+  if (!cur || !card || cur.order_id === card.order_id) return false;
+  // deploy-1.59.17 R1-B4 (#4112): a refused reservation already told the member what happens next (the pause);
+  // a new failed withdrawal is the newer news and must not be hidden behind it.
+  if (cur.refused) return false;
+  // R1-B5: only while the popup still shows it — an expired reservation card must not hide the new failure.
+  return scheduledDownShownUntil(cur) > now && card.kind === 'cancel_downgrade' && (card.result === 'failed' || card.result === 'skipped');
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** A scheduled downgrade without a known change date is shown for one monthly cycle at most. */
+const DOWN_FALLBACK_MS = 31 * DAY_MS;
+
+/** A refused card stays as long as the longest pause a member can pick (PA_PAUSE_DAYS). Shared with ui/plan-auto-card.js. */
+export const REFUSED_SHOW_MS = 14 * DAY_MS;
+
+/** Until when the popup shows `card` as a scheduled downgrade (ms), or 0 when it is not one. Shared with ui/plan-auto-card.js. Pure. */
+export function scheduledDownShownUntil(card) {
+  if (!card || card.result !== 'completed' || card.outcome || card.is_up || card.kind === 'cancel_downgrade') return 0;
+  const fallback = (card.at || 0) + DOWN_FALLBACK_MS;
+  const until = card.change_date ? Date.parse(card.change_date) : fallback;
+  return Number.isFinite(until) ? until : fallback;
+}
+
 /** Write `card` under its service's key; the legacy card is cleared in the same write once it is that
  *  service's (it would otherwise come back if the new card were ever removed). Callers hold withState:
  *  every card read-modify-write is serialised there, so a late write for an older order can never land
@@ -178,6 +206,10 @@ async function writeCardLocked(card) {
   // Server order ids only grow: a card for an OLDER order of this service that finishes late must not
   // replace a newer order's card (it would hide that reservation's [예약 취소]). Batch review 1.55.19.
   if (cur?.order_id != null && card.order_id != null && Number(cur.order_id) > Number(card.order_id)) return false;
+  // deploy-1.59.17 R1-B3: the popup falls back to the legacy key when this service's key is empty, so a
+  // reservation card still stored there is protected the same way.
+  const shown = cur?.order_id ? cur : (legacy?.order_id && providerOf(legacy) === p ? legacy : null);
+  if (keepsReservationCard(shown, card)) return false;
   await chrome.storage.local.set({
     [PLAN_AUTO_CARD_KEYS[p]]: card,
     ...(legacy && providerOf(legacy) === p ? { [PLAN_AUTO_LEGACY_CARD_KEY]: null } : {}),
@@ -679,6 +711,18 @@ async function readReservations() {
 }
 export async function ourReservation(orgUuid) {
   return (await readReservations())[orgUuid] || null;
+}
+/** deploy-1.59.17 R1-B1: `plan_auto_reserved` for a Claude POST — the declared orgs (`plan_auto_orgs`) this browser holds a
+ *  reservation record of, so the server gives a cancel order to the browser that can prove the reservation first (any
+ *  browser after its priority window). Unreadable storage → none declared (R2-B2: never unrestricted — only delayed). */
+export async function claudeReservedOrgs(orgs) {
+  if (!Array.isArray(orgs)) return undefined;
+  try {
+    const m = await readReservations();
+    return orgs.filter((u) => Object.prototype.hasOwnProperty.call(m, u));
+  } catch {
+    return [];
+  }
 }
 /** #4043: whether this browser holds a reservation record of ANY ChatGPT personal account (`user-…` key). */
 export async function anyChatgptReservation() {

@@ -22,7 +22,7 @@ import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,
   acceptPlanOrder, reportPlanOrderResult, flushPlanOrderResultOutbox, setPlanOrderSlot,
 } from './plan.js';
-import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, planAutoOrgs, consentUiFor } from './plan-auto.js';
+import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, planAutoOrgs, claudeReservedOrgs, consentUiFor } from './plan-auto.js';
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_SESSION_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS } from '../vendor-ai/sites.js';
 import { browserSessionFingerprint, cacheMatchesSession, provenClaudeAccount, AMBIGUOUS_SESSION } from './claude-account-proof.js';
@@ -1015,6 +1015,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       plan_auto_exec: AUTO_PATH_CAPABILITY,
       // #3955 C-2: the orgs this browser can run an auto order on — the server delivers only to a browser listing the target.
       plan_auto_orgs: planAutoOrgs(orgList),
+      // deploy-1.59.17 R1-B1: which of those orgs this browser holds a reservation record of (a cancel order goes there first).
+      plan_auto_reserved: await claudeReservedOrgs(planAutoOrgs(orgList)),
       // #3281 §9.2 I5 — see bg/plan-auto.js. undefined (dropped by JSON) unless the options page shows this account.
       consent_ui: await consentUiFor(userEmail),
       // #1445 step B. 🔴 A CLAIM from the request BODY — the server stores it under `claimed_`
