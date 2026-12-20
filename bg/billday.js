@@ -255,7 +255,9 @@ export function billdayCall(kind, cycle, planNow, sub, { mode = 'auto', nowMs = 
 /** Pure: mutateOnce's answer → the server's result outcome and code. */
 export function billdayOutcome(r) {
   const outcome = r?.result === 'completed' ? 'succeeded' : r?.result === 'failed' ? 'failed' : 'unknown';
-  const code = typeof r?.outcome === 'string' && CODE_RE.test(r.outcome) ? r.outcome : outcome === 'succeeded' ? 'ok' : 'unknown';
+  // claude.ai's refusal reason first (#4096: `missing_client_attestation`), else mutateOnce's outcome.
+  const claude = Array.isArray(r?.diag_keys) && typeof r.diag_keys[0] === 'string' && CODE_RE.test(r.diag_keys[0]) ? r.diag_keys[0] : null;
+  const code = claude ?? (typeof r?.outcome === 'string' && CODE_RE.test(r.outcome) ? r.outcome : outcome === 'succeeded' ? 'ok' : 'unknown');
   return { outcome, code };
 }
 

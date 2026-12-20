@@ -8,6 +8,7 @@ import { resetIcon , badgeLockedByAuthBlock, updateBadgeForSelectedOrg } from '.
 import { recordRecDismiss, clearDismissedClaudeRec } from './rec-dismiss.js';
 import { detectPlan, planFromSeatTier } from './plan-label.js';
 import { planDisplayName } from '../ui/util.js';
+import { isSubscriptionBody } from './subscription-obs.js';
 import { pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS } from '../vendor-ai/sites.js';
 
@@ -87,7 +88,10 @@ export async function fetchSubscriptionInfo(orgUuid, out = null) {
     fetchClaudeApi(`${CLAUDE_ORGS_PATH}/${orgUuid}/subscription_details`, { quiet: true }),
     fetchClaudeApi(`${CLAUDE_ORGS_PATH}/${orgUuid}/paused_subscription_details`, { quiet: true }),
   ]);
-  if (subResult.status === 'fulfilled') {
+  // Anything but a real subscription (an HTTP-200 error body, a wrapped HTML page, an array) is a FAILED read, not
+  // "no reservation" — read as a success it made noteSubscriptionObservation forget ours (attrib R2-B2, R3-B1).
+  const subOk = subResult.status === 'fulfilled' && isSubscriptionBody(subResult.value);
+  if (subOk) {
     const subDetails = subResult.value;
     if (out) out.sub = subDetails;
     info.renewal_date = subDetails?.next_charge_date || null;
@@ -106,7 +110,7 @@ export async function fetchSubscriptionInfo(orgUuid, out = null) {
       info.paused_until = subDetails.payment_paused_until;
     }
   } else {
-    console.warn(`[Claude Tuner] Subscription details fetch failed for ${orgUuid} (non-critical):`, subResult.reason?.message);
+    console.warn(`[Claude Tuner] Subscription details fetch failed for ${orgUuid} (non-critical):`, subResult.reason?.message || 'error body');
   }
   if (pausedResult.status === 'fulfilled') {
     const pausedDetails = pausedResult.value;
@@ -378,6 +382,9 @@ export async function executePlanChange(recommendation, { orgUuid = null, fromRe
         method: 'PUT',
         body: JSON.stringify({ max_tier: maxTier }),
         headers: { 'Content-Type': 'application/json', ...ANTHROPIC_HEADERS },
+        // #4096: keep claude.ai's machine reason (e.g. `missing_client_attestation`) in the failure — it was a bare
+        // `err_http:400` for a month after claude.ai started requiring an hCaptcha token on upgrades.
+        errorCode: true,
       });
     } else {
       const targetApiType = PLAN_API_MAP[toPlan];
@@ -387,6 +394,7 @@ export async function executePlanChange(recommendation, { orgUuid = null, fromRe
         method: 'PUT',
         body: JSON.stringify({ target_plan_type: targetApiType }),
         headers: { 'Content-Type': 'application/json', ...ANTHROPIC_HEADERS },
+        errorCode: true,
       });
     }
 
@@ -446,6 +454,7 @@ export async function cancelDowngrade({ orgUuid = null } = {}) {
     await fetchClaudeApi(`${CLAUDE_ORGS_PATH}/${orgId}/cancel_subscription_downgrade`, {
       method: 'PUT',
       headers: ANTHROPIC_HEADERS,
+      errorCode: true,
     });
 
     console.log(`[Claude Tuner] Downgrade cancelled (was → ${fromPlan})`);
@@ -483,6 +492,7 @@ export async function downgradeTo(targetPlanApi, { orgUuid = null } = {}) {
       method: 'PUT',
       body: JSON.stringify({ target_plan_type: targetPlanApi }),
       headers: { 'Content-Type': 'application/json', ...ANTHROPIC_HEADERS },
+      errorCode: true,
     });
 
     // Record state change immediately

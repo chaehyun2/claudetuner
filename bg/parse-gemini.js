@@ -50,17 +50,20 @@ export const GEMINI_PRO_QUOTA = { d7: 48384, h5: 2400 };
 // that bands" would misjudge an edge value; the observed values are the exact constants (±1).
 export const GEMINI_PRO_D7_QUOTAS = [GEMINI_PRO_QUOTA.d7, 8 * GEMINI_PRO_QUOTA.h5];
 
-// Capacity relative to AI Pro (full quota / Pro full quota), or null when unreadable. Prefers the
-// 7d window; both windows yield the same ratio (AE 2026-10: 5h 600/1200/2400/12000/48000 and 7d
+// Capacity relative to AI Pro (full quota / Pro full quota) of ONE window, or null when unreadable.
+// Both windows yield the same ratio (AE 2026-10: 5h 600/1200/2400/12000/48000 and 7d
 // 12,096/24,192/48,384/241,920/967,680 → 0.25/0.5/1/5/20). The 7d ratio is taken against the
-// baseline whose closest band fits best, else against the original baseline.
-function geminiCapacityRatio(rem7d, pct7d, rem5h, pct5h) {
-  if (Number.isFinite(rem7d) && Number.isFinite(pct7d) && pct7d < 0.99) {
-    const full = rem7d / (1 - pct7d);
-    return full / (geminiClosestBand(full, GEMINI_PRO_D7_QUOTAS)?.base ?? GEMINI_PRO_QUOTA.d7);
-  }
-  if (Number.isFinite(rem5h) && Number.isFinite(pct5h) && pct5h < 0.99) return (rem5h / (1 - pct5h)) / GEMINI_PRO_QUOTA.h5;
-  return null;
+// baseline whose closest band fits best, else against the original baseline. Readable = the same
+// gate as geminiBandOfWindow (rem > 0, 0 ≤ pct < 0.99, #4079): a 0 remaining or a negative percent
+// is not a reading.
+const geminiWindowReadable = (rem, pct) => Number.isFinite(rem) && rem > 0 && Number.isFinite(pct) && pct >= 0 && pct < 0.99;
+function geminiCapacityRatio7d(rem7d, pct7d) {
+  if (!geminiWindowReadable(rem7d, pct7d)) return null;
+  const full = rem7d / (1 - pct7d);
+  return full / (geminiClosestBand(full, GEMINI_PRO_D7_QUOTAS)?.base ?? GEMINI_PRO_QUOTA.d7);
+}
+function geminiCapacityRatio5h(rem5h, pct5h) {
+  return geminiWindowReadable(rem5h, pct5h) ? (rem5h / (1 - pct5h)) / GEMINI_PRO_QUOTA.h5 : null;
 }
 
 // Tier word per capacity ratio. Each band is ±15% around a constant; the constants are ≥2x apart,
@@ -71,13 +74,21 @@ const GEMINI_CAPACITY_TOLERANCE = 0.15;
 // AI Ultra 5x and 20x share ONE policy (v3p2_ultra_policy, since 2026-08-09 neon_policy) — only the quota tells them apart.
 // Returns 'AI Ultra 5x' / 'AI Ultra 20x' from the capacity ratio, or null (unknown → keep base
 // 'AI Ultra').
-export function geminiUltraSubTier(rem7d, pct7d, rem5h, pct5h) {
-  const q = geminiCapacityRatio(rem7d, pct7d, rem5h, pct5h);
+function geminiUltraSubTierOfRatio(q) {
   if (q == null) return null;
   // Epsilon: an exact edge (326,400 / 19,200 = 17) evaluates to 16.999999999999996 (deploy-1.59.6 R1-B1).
   if (Math.abs(q - 20) <= 3 + GEMINI_BAND_EPSILON) return 'AI Ultra 20x';     // 20x ± ~15%
   if (Math.abs(q - 5) <= 0.75 + GEMINI_BAND_EPSILON) return 'AI Ultra 5x';    // 5x ± ~15%
   return null;
+}
+// The 7d window wins when it names a sub-tier; a 7d window that names none (spent, zero, or in no
+// band) falls through to the 5h window instead of hiding its signal (#4079, R1-B1).
+export function geminiUltraSubTier(rem7d, pct7d, rem5h, pct5h) {
+  const s7 = geminiUltraSubTierOfRatio(geminiCapacityRatio7d(rem7d, pct7d));
+  if (s7) return s7;
+  // A 7d window that reads ANOTHER tier (Pro, …) disagrees with Ultra — the 5h window may not override it.
+  if (geminiBandOfWindow(rem7d, pct7d, GEMINI_PRO_D7_QUOTAS)) return null;
+  return geminiUltraSubTierOfRatio(geminiCapacityRatio5h(rem5h, pct5h));
 }
 
 /**
@@ -220,7 +231,7 @@ export function parseGeminiPolicy(otResponse, otOk) {
  */
 const GEMINI_WORKSPACE_LABEL = /Business|Enterprise|Work/i;
 // Workspace policy names carry the word as a segment (`neon_launch_workspace_aureus_*`, #3006).
-const GEMINI_WORKSPACE_POLICY = /(^|_)workspace(_|$)/;
+export const GEMINI_WORKSPACE_POLICY = /(^|_)workspace(_|$)/;
 
 /**
  * Plan for an account whose usage RPC was DENIED in-band (1007, #3015) — or `null` to keep the

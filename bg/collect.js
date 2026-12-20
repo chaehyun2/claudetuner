@@ -918,25 +918,22 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     const isPersonalPlan = !NON_PERSONAL_PLANS.some(t => bestPlan.startsWith(t));
     if (isPersonalPlan) {
       _ts = performance.now();
-      // Find org to fetch subscription info from (personal orgs only — excludes Team/Enterprise/API)
-      const subOrgId = await (async () => {
-        const personalOrgs = (selectionMethod === 'manual' && bestOrg) ? [bestOrg] : orgList.filter(o => {
-          const p = detectPlan(o);
-          return !NON_PERSONAL_PLANS.some(s => p.startsWith(s));
-        });
-        // The usage org first: the snapshot's subscription is its own whenever it is readable. Otherwise an
-        // earlier readable org (a Team org whose capabilities read as Pro) won and the usage org's observation
-        // was never sent (Codex B1-b R2 B3).
-        if (bestOrg) personalOrgs.sort((a, b) => (b.uuid === bestOrg.uuid) - (a.uuid === bestOrg.uuid));
-        for (const o of personalOrgs) {
-          try {
-            await fetchClaudeApi(`${CLAUDE_ORGS_PATH}/${o.uuid}/subscription_details`, { quiet: true });
-            return o.uuid;
-          } catch (_) {}
-        }
-        return orgId;
-      })();
-      const subRead = await readSubscriptionForObs(subOrgId, bestPlan, out => fetchSubscriptionInfo(subOrgId, out));
+      // The subscription read is ONLY this snapshot's org (claude_org_uuid below) — never another org's (#4024 design
+      // review B6): this used to fall back to the first other personal org whose subscription_details answered, so a
+      // person with two paid subscriptions had B's renewal date / pending change filed under A. Unreadable = sent
+      // empty (the server then knows nothing about A's billing this cycle — the safe direction).
+      const subOrgId = bestOrg?.uuid || orgId;
+      // A failed read (no `status` — an error, or an HTTP-200 error body, bg/plan.js) gets one more try (R1-B3: the
+      // old loop read this org twice), never another org.
+      let subRead = await readSubscriptionForObs(subOrgId, bestPlan, out => fetchSubscriptionInfo(subOrgId, out));
+      if (!('status' in subRead.info)) {
+        const first = subRead;
+        subRead = await readSubscriptionForObs(subOrgId, bestPlan, out => fetchSubscriptionInfo(subOrgId, out));
+        // deploy-1.59.16 R1-B1: the pause read is separate — the first try's pause info is kept if the retry lost it.
+        if (!subRead.info.paused_info && first.info.paused_info) subRead.info.paused_info = first.info.paused_info;
+      }
+      // Both tries failed → sent empty, as 1.59.15 did for a one-subscription person (deploy-1.59.16 R2-B1: a cached
+      // older read must not reach the server as a fresh observation). The popup's execute button then shows — #4108.
       subscriptionInfo = subRead.info;
       // #3868 B1-b — allow-listed eligibility fields only (bg/subscription-obs.js); sent below with the other side sends.
       // 🔴 Only the subscription of the org this snapshot is for (v1: usage org = subscription org), and only when

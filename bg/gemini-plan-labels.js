@@ -151,6 +151,11 @@ export const GEMINI_POLICY_ALIAS = {
   neon_launch_pro_frontend_helium_policy: 'pro',
   neon_launch_ultra_mode_quota_neon_helium_policy: 'ultra',
   neon_launch_ultra_mode_quota_ultra_helium_policy: 'ultra',
+  // 2026-12-20 (#4065): teen (u18) Pro seats — every AE row in 21 days on the Pro 48,384 constant,
+  // "ultra_mode_quota" in the name notwithstanding (the same trap as launch_ultra_mode_pro).
+  neon_launch_ultra_mode_quota_pro_u18_policy: 'pro',
+  neon_u18_launch_ultra_mode_quota_pro_u18_gluon_u18_policy: 'pro',
+  neon_u18_launch_ultra_mode_quota_pro_u18_gluon_u18_helium_policy: 'pro',
 };
 
 // Policy strings seen in AE and deliberately left unmapped (see above: ambiguous quota or too few

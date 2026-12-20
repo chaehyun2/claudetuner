@@ -243,8 +243,23 @@ function geminiDeniedWorkspaceOp(googleId, action, now, seq) {
 // serve the right multiplier. So we remember the last resolved sub-tier per account: pass the
 // freshly-derived value to persist it, or pass null to look up the remembered one. Returns the
 // effective sub-tier ('AI Ultra 5x' | 'AI Ultra 20x' | null when never determined).
-export async function rememberGeminiUltraTier(accountId, freshSub) {
-  if (!accountId) return freshSub || null;
+// `seq` (optional) = geminiObservationSeq() taken before the usage RPC: a fresh sub-tier from an
+// OLDER collection that finishes late is not stored (#4065 R2-B2); the remembered value is returned.
+// 🔴 ONE QUEUE for this map's read-modify-write: two accounts collected at once would each read the
+// same map and the later write would restore the other's old sub-tier (#4084 R1-B2).
+const geminiUltraTierSeq = new Map();
+let geminiUltraTierQueue = Promise.resolve();
+export function rememberGeminiUltraTier(accountId, freshSub, seq = null) {
+  if (!accountId) return Promise.resolve(freshSub || null);
+  if (freshSub && Number.isFinite(seq)) {
+    if (seq < (geminiUltraTierSeq.get(accountId) || 0)) freshSub = null;
+    else geminiUltraTierSeq.set(accountId, seq);
+  }
+  const run = geminiUltraTierQueue.then(() => geminiUltraTierOp(accountId, freshSub));
+  geminiUltraTierQueue = run.catch(() => {});
+  return run;
+}
+function geminiUltraTierOp(accountId, freshSub) {
   return new Promise((resolve) => {
     chrome.storage.local.get({ geminiUltraTier: {} }, (result) => {
       const map = result.geminiUltraTier || {};
@@ -252,6 +267,52 @@ export async function rememberGeminiUltraTier(accountId, freshSub) {
       if (map[accountId] === freshSub) { resolve(freshSub); return; }    // unchanged
       map[accountId] = freshSub;
       chrome.storage.local.set({ geminiUltraTier: map }, () => resolve(freshSub));
+    });
+  });
+}
+
+// #4065: the tier the QUOTA last showed for each Google account, with the verified policy list it
+// was read under ('' when the policy was known, unverified or missing). A cycle with an unknown
+// policy name and NO readable quota (both windows spent) uses it instead of the planId map (#2706)
+// — only when its own verified policy list equals the stored one. Every cycle with a fresh quota
+// tier records, so any plan change the quota shows (under any name) replaces the entry.
+// action: 'record' (policy, tier, seq) · 'lookup' (policy) → the tier or null. `seq` is taken
+// before the usage RPC (the quota's own request), not the policy RPC.
+// 🔴 ONE QUEUE and ONE KEY PER ACCOUNT: two accounts collected at once never share a read-modify-
+// write (each writes only its own key), and the queue orders writes of the same account.
+// 🔴 ORDER BY OBSERVATION: `seq` is geminiObservationSeq() taken when the usage RPC was sent; a
+// record older than the account's newest record is dropped (an older collection finishing late).
+// In memory like the Workspace memory's order: the race lives inside one worker lifetime.
+let geminiQuotaTierQueue = Promise.resolve();
+const geminiQuotaTierSeq = new Map();
+const geminiQuotaTierKey = (googleId) => `geminiQuotaTier:${googleId}`;
+export function rememberGeminiQuotaTier(googleId, action, policy = '', tier = null, seq = null) {
+  if (!googleId) return Promise.resolve(null);
+  const run = geminiQuotaTierQueue.then(() => geminiQuotaTierOp(googleId, action, policy, tier, seq));
+  geminiQuotaTierQueue = run.catch(() => {});
+  return run;
+}
+function geminiQuotaTierOp(googleId, action, policy, tier, seq) {
+  const key = geminiQuotaTierKey(googleId);
+  if (action === 'record') {
+    if (!tier) return Promise.resolve(null);
+    const last = geminiQuotaTierSeq.get(googleId) || 0;
+    if (Number.isFinite(seq)) {
+      if (seq < last) return Promise.resolve(null);
+      geminiQuotaTierSeq.set(googleId, seq);
+    }
+  } else if (action !== 'lookup') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    chrome.storage.local.get({ [key]: null }, (result) => {
+      // deploy-1.59.16 R1-B2: a failed read calls back with no result — never throw here (the promise would never settle
+      // and the shared collect / account switch would wait on it forever).
+      const prev = result ? result[key] : null;
+      if (action === 'lookup') { resolve(prev && policy && prev.policy === policy ? prev.tier : null); return; }
+      if (prev && prev.policy === policy && prev.tier === tier) { resolve(tier); return; }
+      // A cycle whose policy was not read ('') but whose quota shows the SAME tier changes nothing:
+      // the stored policy list stays (R2-B3). A different tier always replaces it (R1-B2).
+      if (prev && !policy && prev.tier === tier) { resolve(tier); return; }
+      chrome.storage.local.set({ [key]: { policy, tier } }, () => resolve(tier));
     });
   });
 }

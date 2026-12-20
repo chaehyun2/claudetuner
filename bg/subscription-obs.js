@@ -49,12 +49,16 @@ const present = (v) => v !== null && v !== undefined && v !== false && !(typeof 
  * subscription_details body → the observation sent to the server, or null when there is nothing to read.
  * `planLabel` = detectPlan() of that org. Pure.
  */
+/** 🔴 Whether a subscription_details answer is a real subscription. A real one always carries a status string; an
+ *  error body Claude answers with HTTP 200 ({type:'error', …}), a wrapped non-JSON page ({_raw}) or an array has none —
+ *  observing it would overwrite the day's real state with nulls and false (Codex B1-b R1 B2), and reading it as "no
+ *  reservation" would forget ours (bg/plan.js fetchSubscriptionInfo, attrib R2-B2/R3-B1). The ONE test for both. */
+export function isSubscriptionBody(sub) {
+  return !!sub && typeof sub === 'object' && !Array.isArray(sub)
+    && typeof sub.status === 'string' && sub.type !== 'error' && !('_raw' in sub);
+}
 export function subscriptionObs(sub, planLabel) {
-  if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return null;
-  // 🔴 A real subscription always carries a status string. An error body Claude answers with HTTP 200
-  // ({type:'error', …}) or a wrapped non-JSON page ({_raw}) has none — observing it would overwrite the
-  // day's real state with nulls and false (Codex B1-b R1 B2).
-  if (typeof sub.status !== 'string' || sub.type === 'error' || '_raw' in sub) return null;
+  if (!isSubscriptionBody(sub)) return null;
   const sd = sub.scheduled_downgrade && typeof sub.scheduled_downgrade === 'object' ? sub.scheduled_downgrade : null;
   return {
     plan: SUB_PLAN_LABELS.includes(planLabel) ? planLabel : 'other',

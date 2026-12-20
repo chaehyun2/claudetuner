@@ -269,9 +269,15 @@ export function subscriptionKeyNames(sub) {
 
 /** Pure: a mutating call's error → 'api_error' (Claude answered and refused, or the request never
  *  left) or 'unknown' (it may have gone through: transport failure, 5xx, no result). */
+/** Pure: claude.ai's machine reason carried in an `err_http:<4xx>:<code>` message (bg/api.js errorCode), or null. */
+export function mutationErrorCode(message) {
+  const m = /^err_http:4\d\d:([a-z0-9_]{1,64})$/.exec(String(message || ''));
+  return m ? m[1] : null;
+}
+
 export function classifyMutationError(message) {
   const m = String(message || '');
-  if (/^err_http:4\d\d$/.test(m) || /^err_auth_failed:/.test(m) || m === 'err_rate_limit'
+  if (/^err_http:4\d\d(?::[a-z0-9_]{1,64})?$/.test(m) || /^err_auth_failed:/.test(m) || m === 'err_rate_limit'
       || m === 'err_cloudflare' || m === 'err_session_expired' || m === 'err_no_cookies') return AUTO_OUTCOME.apiError;
   return AUTO_OUTCOME.unknown;
 }
@@ -288,6 +294,8 @@ export async function mutateOnce(call, { proceed = null } = {}) {
     // the deadline has passed (#4046 R4-B1) — a request still being prepared then is never sent late, whatever the
     // caller's own check (whose watcher may already be gone) would say.
     beforeSend: () => open && (!proceed || proceed()),
+    // #4096: a refusal names claude.ai's reason (`err_http:400:missing_client_attestation`) — reported below.
+    errorCode: true,
   };
   try {
     await withDeadline((async () => {
@@ -302,7 +310,10 @@ export async function mutateOnce(call, { proceed = null } = {}) {
     if (e?.message === ERR_PLAN_AUTO_TIMEOUT) { open = false; return { result: 'unknown', outcome: AUTO_OUTCOME.callTimeout }; }
     if (e?.message === ERR_NOT_SENT) return { result: 'failed', outcome: 'not_sent' };
     const outcome = classifyMutationError(e?.message);
-    return { result: outcome === AUTO_OUTCOME.apiError ? 'failed' : 'unknown', outcome };
+    // The refusal's reason travels as a diag key (the server adds it to the event detail; the outcome stays the
+    // token the server's rules key on).
+    const code = outcome === AUTO_OUTCOME.apiError ? mutationErrorCode(e?.message) : null;
+    return { result: outcome === AUTO_OUTCOME.apiError ? 'failed' : 'unknown', outcome, ...(code ? { diag_keys: [code] } : {}) };
   }
 }
 

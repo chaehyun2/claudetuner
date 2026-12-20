@@ -8,10 +8,11 @@ import { GEMINI_PICKER_RPC_ID } from '../vendor-ai/models.js';
 // (#1315). collectGemini() keeps every await: parse-gemini.js decides from parsed values and only
 // REPORTS which stored state must then be consulted.
 import { parseGeminiWindows, parseGeminiPolicy, resolveGeminiPlan, geminiUltraSubTier,
-  geminiTierFromQuota, geminiUsageDeniedDecision, geminiPoliciesShowConsumer } from './parse-gemini.js';
+  geminiTierFromQuota, geminiUsageDeniedDecision, geminiPoliciesShowConsumer,
+  geminiBandOfWindow, GEMINI_PRO_QUOTA, GEMINI_PRO_D7_QUOTAS } from './parse-gemini.js';
 import { geminiUsageShape, unclassifiedCode } from './drift-obs.js';
 import { noteDriftOutcome, buildDriftRider } from './drift-store.js';
-import { getConfig, appendUsageHistory, getUsageHistory, postSnapshot, getOrCreateInstallId, recordGeminiMetered, rememberGeminiUltraTier, rememberGeminiDeniedWorkspace, geminiObservationSeq, resolveIngestIdentity } from './storage.js';
+import { getConfig, appendUsageHistory, getUsageHistory, postSnapshot, getOrCreateInstallId, recordGeminiMetered, rememberGeminiUltraTier, rememberGeminiQuotaTier, rememberGeminiDeniedWorkspace, geminiObservationSeq, resolveIngestIdentity } from './storage.js';
 import { gateProviderSnapshot, shouldForceProviderPost } from './send-gate.js';
 import { noteProviderAttempt, noteProviderSuccess, noteProviderError,
          noteProviderSendError, noteProviderSendOk } from './provider-state.js';
@@ -122,6 +123,9 @@ async function collectGeminiAccount(authuser, { force = false, userManual = fals
     // rethrown there and the cycle fails exactly as before.
     let data;
     let deniedError = null;
+    // Taken BEFORE the usage RPC is sent: the quota memories (#4065) are ordered by when the quota
+    // was asked for, so an older answer that arrives late can never overwrite a newer one (R2-B1).
+    const usageSeq = geminiObservationSeq();
     try {
       data = await fetchGeminiRpc('jSf9Qc', '[]', authuser, observe);
     } catch (e) {
@@ -192,6 +196,10 @@ async function collectGeminiAccount(authuser, { force = false, userManual = fals
     // policy RPC fails. See docs/DESIGN-gemini-policy-detection.md.
     let otResponse = null;
     let otOk = false;   // true only when otAQ7b returned a well-formed (array) response
+    // True only when the policy answer was checked to come from THIS account (the identity read
+    // below). The single-account path skips that check, so its policy may be the default cookie
+    // account's — fine for the label it always got, never for the per-account quota memory (#4065).
+    let otVerified = false;
     // Taken when the policy RPC is SENT — orders this cycle's Workspace memory write against
     // overlapping cycles of the same account (deploy-1.56.32 R1-B1, bg/storage.js).
     const otSeq = geminiObservationSeq();
@@ -208,7 +216,7 @@ async function collectGeminiAccount(authuser, { force = false, userManual = fals
       if (otOk && deniedError && !googleId) { otResponse = null; otOk = false; }
       if (otOk && (Number.isInteger(authuser) || deniedError) && googleId) {
         const otWho = await getGeminiUserInfo(otObserve).catch(() => null);
-        if (!otWho || otWho.googleId !== googleId) { otResponse = null; otOk = false; }
+        if (!otWho || otWho.googleId !== googleId) { otResponse = null; otOk = false; } else otVerified = true;
       }
     } catch (e) {
       console.warn('[Claude Tuner] Gemini otAQ7b failed:', e.message);
@@ -231,10 +239,23 @@ async function collectGeminiAccount(authuser, { force = false, userManual = fals
       // is the safe direction (worst case: the next denied cycle needs its own confirmation).
       await rememberGeminiDeniedWorkspace(googleId, 'forget', Date.now(), otSeq);
     }
+    let quotaTier = geminiTierFromQuota(remaining7d, pct7dRaw, remaining5h, pct5hRaw);
+    // #4065: an unrecognized policy name is labelled by the quota. A cycle where NEITHER window has a
+    // band (spent, or no remaining field) would fall to the planId map; instead it takes this
+    // account's last quota reading, if that reading was under the same verified policy list.
+    // Every cycle with a fresh quota tier records it — whatever the policy (a plan change seen
+    // through the quota, under any name, replaces the memory). Two windows that disagree are NOT
+    // "unreadable": they stay null and never consult the memory.
+    if (!deniedError && googleId) {
+      const policyKey = otVerified && policies.length > 0 && !tierWord ? [...policies].sort().join(',') : '';
+      const noBand = !geminiBandOfWindow(remaining7d, pct7dRaw, GEMINI_PRO_D7_QUOTAS)
+        && !geminiBandOfWindow(remaining5h, pct5hRaw, GEMINI_PRO_QUOTA.h5);
+      if (quotaTier) await rememberGeminiQuotaTier(googleId, 'record', policyKey, quotaTier, usageSeq);
+      else if (policyKey && noBand) quotaTier = await rememberGeminiQuotaTier(googleId, 'lookup', policyKey);
+    }
     let { plan, noLimits, needsUltraSubTier, needsStickyMetered } = deniedError
       ? (denied.resolved || (() => { throw deniedError; })())
-      : resolveGeminiPlan({ policies, tierWord, planId, otOk,
-        quotaTier: geminiTierFromQuota(remaining7d, pct7dRaw, remaining5h, pct5hRaw) });
+      : resolveGeminiPlan({ policies, tierWord, planId, otOk, quotaTier });
     // Counted as a success (a snapshot goes out), with the denial kept as an event so the 1007
     // population stays visible in drift_obs instead of vanishing into the success count.
     if (deniedError) {
@@ -245,10 +266,18 @@ async function collectGeminiAccount(authuser, { force = false, userManual = fals
     // apply 5x vs 20x (ChatGPT "Pro 5x"/"Pro 20x" pattern). The quota (remaining) signal is
     // OPTIONAL: if it's unavailable this cycle (or Google drops it entirely) we reuse the
     // last remembered sub-tier; if never determined, keep base 'AI Ultra' (multiplier 5).
+    // #4084: a cycle whose QUOTA reads Ultra records the sub-tier even when the label went another
+    // way (policy RPC failed → planId), so a later spent cycle does not revive the old sub-tier.
+    // Not for a seat the policy answer shows is Workspace (answered, no policy): its quota names no
+    // consumer tier (DESIGN-gemini-policy-detection §17).
+    const shownWorkspace = otOk && policies.length === 0;
+    const freshSub = needsUltraSubTier || (quotaTier === 'ultra' && !shownWorkspace)
+      ? geminiUltraSubTier(remaining7d, pct7dRaw, remaining5h, pct5hRaw) : null;
     if (needsUltraSubTier) {
-      const freshSub = geminiUltraSubTier(remaining7d, pct7dRaw, remaining5h, pct5hRaw);
-      const sub = await rememberGeminiUltraTier(googleId || email || null, freshSub);
+      const sub = await rememberGeminiUltraTier(googleId || email || null, freshSub, usageSeq);
       if (sub) plan = sub;
+    } else if (freshSub) {
+      await rememberGeminiUltraTier(googleId || email || null, freshSub, usageSeq);
     }
 
     // The planId-based Workspace guess is provisional: treat the account as metered the moment we
