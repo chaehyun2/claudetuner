@@ -7,6 +7,9 @@
 import { DOWN_ASK_KEY, sameAccount, downAskCopy, downAskDay } from '../bg/down-ask-model.js';
 import { extTokenEmailRaw } from '../bg/ext-token-claims.js';
 import { PAP_NUDGE_URL, PAP_NUDGE_CACHE_KEY } from './pap-nudge.js';
+
+/** Where the 「관리자 요청 자동 수락」 switch is (the dashboard's settings page, as options.js links it). */
+export const DOWN_ASK_TEAM_SETTINGS_URL = 'https://claudetuner.com/dashboard/settings/#plan-order-card';
 import { planDisplayName } from './util.js';
 
 const track = (name, params) => { if (typeof sendGAEvent === 'function') sendGAEvent(name, { source: 'popup', ...params }); };
@@ -146,7 +149,8 @@ function send(card, action, t) {
       if (!res.ok) card.el.appendChild(undoStop(card, t));
       return;
     }
-    const settings = { href: PAP_NUDGE_URL, text: t('down_ask_settings') };
+    // A team's question turns on the admin-request switch, which lives on another settings card (#4177).
+    const settings = { href: ask.team ? DOWN_ASK_TEAM_SETTINGS_URL : PAP_NUDGE_URL, text: t('down_ask_settings') };
     if (res.ok) {
       finish(card, downAskDoneText({ action, res, ask, wantedOnce, lang: getLang(), t }), doneAs(action, res) === 'stop' ? undoStop(card, t) : null, action === 'accept' ? settings : null);
       return;

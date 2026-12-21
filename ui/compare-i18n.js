@@ -721,6 +721,7 @@ export const COMPARE_I18N = {
     err_auth_required: '{0}에 로그인되어 있지 않아요',
     err_permission_refused: '사이트 접근 권한이 거부됐어요',
     err_rate_limited_provider: '{0}의 요청 한도에 걸렸어요',
+    err_rate_limited_refused: 'Google이 {0} 요청을 계속 거절하고 있어요 — 사용 한도에 걸린 것 같아요. 잠시 뒤 다시 시도해 주세요',
     err_model_unavailable: '지금은 이 모델을 쓸 수 없어요',
     // reason `plan_tier` (vendor-ai v0.15.0): the account's plan cannot run the model — not a temporary outage.
     err_model_unavailable_plan_tier: '현재 {0} 플랜에서는 이 모델을 쓸 수 없어요',
@@ -1545,6 +1546,7 @@ export const COMPARE_I18N = {
     err_auth_required: 'Not signed in to {0}',
     err_permission_refused: 'Site access was refused',
     err_rate_limited_provider: '{0} rate limit reached',
+    err_rate_limited_refused: 'Google keeps refusing {0} requests — it looks like a usage limit. Try again in a while',
     err_model_unavailable: 'This model is unavailable right now',
     err_model_unavailable_plan_tier: "This model isn't available on your current {0} plan",
     err_bridge_disconnected: 'Lost connection to the {0} tab — send again; a closed tab reopens automatically',

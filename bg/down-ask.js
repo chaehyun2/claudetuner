@@ -141,8 +141,9 @@ async function refreshOnce({ notify = false, now = Date.now() } = {}) {
   const due = (ask) => { const s = ask && downAskStage(downAskDaysLeft(ask, now)); return s && !marks[`${ask.ask_id}|${s}`] ? s : null; };
   const maxAge = open && (!notify || due(open)) ? DOWN_ASK_FRESH_MS : DOWN_ASK_CACHE_MS;
   if (!rec || now - rec.at >= maxAge) {
-    // The last read failed a moment ago and nothing is being asked: a popup opened again does not ask again.
-    if (!open && own?.tried > own?.since && now >= own.tried && now - own.tried < DOWN_ASK_FRESH_MS) return null;
+    // The last read failed a moment ago and nothing was being asked: a popup opened again does not ask again. One held
+    // back only by a lost answer is still read (#4177).
+    if (!open && !own?.ask && own?.tried > own?.since && now >= own.tried && now - own.tried < DOWN_ASK_FRESH_MS) return null;
     const data = await fetchAnswer(email);
     if (!sameAccount(await currentEmail(), email)) return null;
     if (!data) {

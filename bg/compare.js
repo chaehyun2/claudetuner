@@ -201,6 +201,7 @@
 import { OUTPUT_IMAGE_MIMES, MAX_OUTPUT_IMAGES, MAX_OUTPUT_IMAGE_BYTES, OUTPUT_IMAGE_ERRORS } from '../vendor-ai/output-image.js';
 import { SITE_ORIGINS, providerForUrl, conversationRef } from '../vendor-ai/sites.js';
 import { ERROR_CODES } from '../vendor-ai/errors.js';
+import { GEMINI_REFUSED_PERSISTENTLY_MESSAGE } from '../vendor-ai/gemini-batch.js';
 import { PROVIDER_LABELS } from './constants.js';
 import { REVIEW_EVENTS, REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './review-nudge.js';
 import { ATTACH_TYPES, attachTypeOf, providerTakesTypes } from '../ui/compare/attach-types.js';
@@ -1764,7 +1765,7 @@ const IN_BAND_UNKNOWN_RE = /^Gemini answered with in-band code (\d{1,9})$/;
 // code → the package's fixed sentence(s) for it; the message is `${sentence} (in-band ${n})`.
 export const IN_BAND_KNOWN_MESSAGES = Object.freeze({
   [ERROR_CODES.OVERLOADED]: ['Gemini is temporarily unavailable'],
-  [ERROR_CODES.RATE_LIMITED]: ['Gemini usage limit reached', 'Google temporarily blocked the request'],
+  [ERROR_CODES.RATE_LIMITED]: ['Gemini usage limit reached', 'Google temporarily blocked the request', GEMINI_REFUSED_PERSISTENTLY_MESSAGE],
   [ERROR_CODES.MODEL_UNAVAILABLE]: ['the selected Gemini model is unavailable', 'the Gemini model configuration is invalid'],
   [ERROR_CODES.PREVIOUS_TURN_PENDING]: ['Gemini is still answering the previous turn of this conversation'],
 });
@@ -1785,7 +1786,10 @@ export function errorExtras(e) {
   const raw = typeof e?.message === 'string' ? e.message : (e == null ? '' : String(e));
   const detail = stripStreamHead(raw);
   if (detail) out.detail = detail;
-  if (e?.code === IN_BAND_ERROR_CODE) {
+  // `rate_limited` carries its number too (#4193): the page words a 1095 the account kept getting
+  // (「Google이 … 계속 거절」) apart from a stated usage limit (1037). Still only the package's own
+  // anchored message shapes, so no user text can become a number.
+  if (e?.code === IN_BAND_ERROR_CODE || e?.code === ERROR_CODES.RATE_LIMITED) {
     const ib = inBandCodeOf(e);
     if (ib !== null) out.inBandCode = ib;
   }

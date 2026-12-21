@@ -10,6 +10,7 @@ import { SITE_ORIGINS } from '../../vendor-ai/sites.js';
 import { CUT_REASONS, ERROR_CODES, RETRACTION_MAX_CHARS } from '../../vendor-ai/errors.js';
 import { OUTPUT_IMAGE_MIMES } from '../../vendor-ai/output-image.js';
 import { MIME_BY_EXTENSION } from '../../vendor-ai/mime.js';
+import { GEMINI_FOLLOW_UP_REFUSED_CODE } from '../../vendor-ai/gemini-batch.js';
 
 // 🔑 THE COMPARE WIRE CONSTANTS LIVE HERE AND ONLY HERE (#2065): the port name, providers, column
 // cap, ID/share patterns and share limits below are imported by the service worker (bg/compare.js
@@ -336,6 +337,11 @@ export const KEEPALIVE_MAX_IDLE_MS = 30 * 60_000;
 export const CODE_SEND_FAILED = 'send_failed';
 // Provider-side rate limit shares the code name with the server's; the copy differs.
 export const PROVIDER_RATE_LIMIT_KEY = 'err_rate_limited_provider';
+// A rate_limited whose ERROR.inBandCode is Gemini's 1095 (#4193): the account kept being refused
+// through the whole wait, the server never said "usage limit" — so the copy says what happened and
+// only suspects the limit. Every other rate_limited keeps PROVIDER_RATE_LIMIT_KEY.
+export const PROVIDER_REFUSED_IN_BAND_CODE = GEMINI_FOLLOW_UP_REFUSED_CODE;
+export const PROVIDER_REFUSED_KEY = 'err_rate_limited_refused';
 // Provider errors that mean "the tab is gone", which the next send repairs by itself (bg/compare.js
 // prepares every FOLLOWUP target with mayOpenTab:true). Such a column is retried by 「전체」 —
 // whatever the `reason` (a no_tab that timed out loading or was still settling is cured by the
