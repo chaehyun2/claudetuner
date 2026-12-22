@@ -202,6 +202,7 @@ export async function buildSidebarUsageData(reqOrgId, provider, account) {
 
   return {
     plan, h5, d7, r5, r7, w5s, w7s, noUsage, noUsageFree, eu: euUsed, el: euLimit, euEnabled, pred5h, pred7d, hit5h, hit7d, wait5h, wait7d, lang, noLimits,
+    createdAt: orgData?.createdAt ?? null,   // for the "usage counts half" line (usage-shared.js usageOfferActive)
     addl: addl && addl.length ? addl : null,
     gates: gates && gates.length ? gates : null,
     // Reset-pass summary of THIS org (#2092 P1-1), drawn by usage-shared.js buildResetPassChipHtml.

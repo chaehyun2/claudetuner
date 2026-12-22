@@ -6,7 +6,7 @@ import { renderGaugeReset } from './gauge-facts.js';
 import { applyCollapseState, setCollapseSummary } from './collapsible.js';
 import { drawCharts, _startChartAutoRoll, _stopChartAutoRoll, isChartAutoRoll, isChartRolling } from './charts.js';
 import { state, _filteredHistory, primaryPlanFor } from './state.js';
-import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderPeakBanner, _restoreGaugeHTML } from './prediction.js';
+import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderUsageOffer, _restoreGaugeHTML } from './prediction.js';
 import { renderResetPassChip, modelPassGaugeLink } from './reset-pass-ui.js';
 import { _shouldSuppressRec, _renderRecommendation, loadChatgptFitnessMatrix, showClaudeFitnessCache, hideFitnessMatrix } from './recommend.js';
 import { _authedFetch } from './auth.js';
@@ -609,13 +609,7 @@ export function selectOrg(orgId, container) {
       renderStatusBanner(orgData.h5 ?? null, orgData.d7 ?? null, hist, resetsAt5h, resetsAt7d, orgData.w5s, orgData.w7s);
     }
 
-    // Peak hours banner (Claude only — not applicable to ChatGPT/Gemini)
-    if (!isExternalProvider) {
-      renderPeakBanner();
-    } else {
-      const peakEl = document.getElementById('offpeak-banner');
-      if (peakEl) peakEl.classList.add('hidden');
-    }
+    renderUsageOffer(orgData);
   });
 
   if (container) {

@@ -66,6 +66,9 @@
   let _notices = [];      // active announcements from server
   let _lastSeenId = null; // last seen notice ID (persisted)
   let _ads = [];          // selected in-house ad banners for this placement
+  let _offerClosed = null; // endMs of the "usage counts half" offer closed with its x, so a later offer shows again
+  let _offerDrawn = '';    // what was drawn, so the refresh after the offer ends redraws even with equal numbers
+  let _offerRead = false;  // storage answered: before that the line is not drawn, so a closed one never flashes
   let _nudge = null;      // providers named by the ChatGPT/Gemini access card holding the ad slot (#3570)
   let _login = null;      // { email } of the sign-in card for a blocked install holding the ad slot (#3751)
 
@@ -814,6 +817,12 @@
     syncFold();
   }
 
+  // The "usage counts half" line; '' once closed, ended, or for an org whose numbers are not the ones on screen.
+  function offerLineHtml(data) {
+    return _offerRead && !data.offerOff && CORE && CORE.usageOfferLineHtml && _offerClosed !== CORE.USAGE_OFFER.endMs
+      ? CORE.usageOfferLineHtml(data, _lang) : '';
+  }
+
   function renderPanelBody() {
     const content = document.getElementById('ct-sb-content');
     if (!content) return;
@@ -845,6 +854,19 @@
     // Shipped that way in v1.29.74 (#1415). The builder cannot know what the renderer lost, so the
     // renderer keeps its own count.
     let usageRows = 0;
+
+    const offerHtml = _offerDrawn = offerLineHtml(_data);
+    if (offerHtml) {
+      const offer = document.createElement('div');
+      offer.className = 'ct-sb-offer';
+      offer.innerHTML = offerHtml;
+      offer.querySelector('.ct-usage-offer-x').addEventListener('click', () => {
+        _offerClosed = CORE.USAGE_OFFER.endMs;
+        offer.remove();
+        try { chrome.storage.local.set({ ct_offer_closed: _offerClosed }); } catch { /* context dead */ }
+      });
+      frag.appendChild(offer);
+    }
 
     // 5h gauge
     if (_data.h5 != null) {
@@ -1063,6 +1085,7 @@
         if (!res) {
           // An org not collected yet keeps the last numbers on screen, but not the last org's offer.
           if (_data && _data.rpOffer) { _data = { ..._data, rpOffer: false }; renderContent(); }
+          if (_data && !_data.offerOff) { _data = { ..._data, offerOff: true }; renderContent(); }
           return;
         }
         // The access card can go stale without any usage change (access granted elsewhere), so it is
@@ -1076,7 +1099,7 @@
             _data.r7 === res.r7 && _data.pred5h === res.pred5h && _data.pred7d === res.pred7d &&
             _data.w5s === res.w5s && _data.w7s === res.w7s &&
             _data.noUsage === res.noUsage && _data.noUsageFree === res.noUsageFree &&
-            _data.eu === res.eu && _data.plan === res.plan &&
+            _data.eu === res.eu && _data.plan === res.plan && _offerDrawn === offerLineHtml(res) &&
             _data.rpOffer === res.rpOffer && _rpDrawn === resetPassChipHtml(res)) return;
         _data = res;
         renderContent();
@@ -1166,8 +1189,11 @@
 
   function init() {
     // Load language + enabled setting + last seen notice ID
-    chrome.storage.local.get({ ct_last_seen_notice_id: null }, (local) => {
+    chrome.storage.local.get({ ct_last_seen_notice_id: null, ct_offer_closed: null }, (local) => {
       _lastSeenId = local.ct_last_seen_notice_id;
+      _offerClosed = local.ct_offer_closed;
+      _offerRead = true;
+      if (_data) renderContent();
     });
     chrome.storage.sync.get({ lang: 'auto', sidebarUsageEnabled: true }, (cfg) => {
       _lang = cfg.lang === 'auto' ? detectLang() : cfg.lang;
@@ -1233,6 +1259,7 @@
     // Folded/expanded in another tab → follow it here.
     if (CORE && CORE.syncSidebarFoldChange && CORE.syncSidebarFoldChange(changes, area)) syncFold();
     // Notices read in another claude.ai panel (the Duet card shares the key) → drop the badge here too.
+    if (area === 'local' && changes.ct_offer_closed) { _offerClosed = changes.ct_offer_closed.newValue ?? null; renderContent(); }
     if (area === 'local' && changes.ct_last_seen_notice_id) { _lastSeenId = changes.ct_last_seen_notice_id.newValue ?? null; updateBellBadge(); }
     if (area === 'local' && _login && SIDEBAR_LOGIN_KEYS.some((k) => changes[k])) resyncLogin();
     if (area === 'local' && changes.ct_entitlement) { if (_enabled) fetchAds(); return; } // a disabled panel has no slot to refresh (Codex U3 2R #7)

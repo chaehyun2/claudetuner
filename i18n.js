@@ -965,10 +965,6 @@ const TRANSLATIONS = {
     'err_last_success': '마지막 성공',
     'err_last_attempt': '마지막 시도',
     'err_next_attempt': '다음 시도',
-    'promo_peak': 'Peak Hours — 5h 한도 빠르게 소진 중',
-    'promo_peak_sub': '평일 {0}',
-    'promo_peak_remaining': '약 {0}시간 남음',
-    'promo_peak_detail': 'Anthropic은 피크 시간(평일 {0})에 5h 세션 한도를 더 빠르게 소진시킵니다. 같은 사용량이라도 이 시간대에는 리밋에 더 빨리 도달할 수 있습니다. 7d 주간 한도에는 영향 없습니다. 주말은 항상 오프피크입니다.',
     // Notification settings
     'notify_settings': '알림 설정',
     'notify_blocked': '⚠️ 시스템 설정에서 Chrome 알림이 차단되어 있습니다. 알림을 받으려면 시스템 설정 → 알림 → Google Chrome에서 허용해주세요.',
@@ -2000,10 +1996,6 @@ const TRANSLATIONS = {
     'err_last_success': 'Last success',
     'err_last_attempt': 'Last attempt',
     'err_next_attempt': 'Next attempt',
-    'promo_peak': 'Peak Hours — 5h limit drains faster',
-    'promo_peak_sub': 'Weekdays {0}',
-    'promo_peak_remaining': '~{0}h remaining',
-    'promo_peak_detail': 'Anthropic drains the 5h session limit faster during peak hours (weekdays {0}). You may hit the limit sooner even with the same usage. The 7d weekly limit is not affected. Weekends are always off-peak.',
     // Notification settings
     'notify_settings': 'Notifications',
     'notify_blocked': '⚠️ System notifications for Chrome are blocked. To receive alerts, go to System Settings → Notifications → Google Chrome and enable them.',

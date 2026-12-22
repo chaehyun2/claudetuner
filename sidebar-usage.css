@@ -107,6 +107,11 @@
   padding: 0 7px;
 }
 
+/* "Usage counts half" offer box (CORE.usageOfferLineHtml) */
+.ct-sb-offer {
+  margin: 0 0 4px;
+}
+
 /* Limit row */
 .ct-sb-limit {
   padding: 3px 0;

@@ -124,7 +124,7 @@ export function shouldKeepSkippedOrg(pollState) {
 export function upsertClaudeOrg(prevOrgs, bestOrg, snapshot, now = Date.now(), noUsage = false, resetPasses = undefined) {
   const list = Array.isArray(prevOrgs) ? prevOrgs : [];
   if (!bestOrg || !bestOrg.uuid) return list;
-  const passes = resetPasses === undefined ? {} : { resetPasses: resetPasses ?? null };
+  const passes = { ...(resetPasses === undefined ? {} : { resetPasses: resetPasses ?? null }), ...(bestOrg.created_at ? { createdAt: bestOrg.created_at } : {}) };
   if (list.some((o) => o.uuid === bestOrg.uuid)) {
     return list.map((o) => (o.uuid === bestOrg.uuid ? { ...o, ...freshFields(snapshot, o, now, !!noUsage), noUsage: !!noUsage, noUsagePlan: noUsage ? (snapshot.plan ?? null) : null, ...passes } : o));
   }

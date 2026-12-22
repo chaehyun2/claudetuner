@@ -16,9 +16,6 @@
     [data-theme="dark"] .runner-pause { color: var(--text-muted); }
     [data-theme="dark"] .runner-pause:hover { color: var(--text-secondary); }
     [data-theme="dark"] .info-row:not(:last-child) { border-bottom-color: var(--border); }
-    [data-theme="dark"] .offpeak-banner.is-offpeak { background: #052e16; border-color: #166534; color: #86efac; }
-    [data-theme="dark"] .offpeak-banner.is-peak { background: #1a1500; border-color: #854d0e; color: #fde68a; }
-    [data-theme="dark"] .offpeak-banner .op-tooltip { background: #1a1000; color: var(--text-secondary); }
     [data-theme="dark"] .notice-banner.nb-info { background: #0c1a33; border-color: #1e40af; }
     [data-theme="dark"] .notice-banner.nb-warning { background: #1a1500; border-color: #854d0e; }
     [data-theme="dark"] .notice-banner.nb-critical { background: #2a0a0a; border-color: #991b1b; }
@@ -254,7 +251,7 @@
     body.ct-view-overview #info-section,
     body.ct-view-overview #cancel-downgrade-wrap,
     body.ct-view-overview #plan-actions,
-    body.ct-view-overview #offpeak-banner,
+    body.ct-view-overview #usage-offer,
     body.ct-view-overview #dash-nudge,
     body.ct-view-overview #org-chips { display: none !important; }
 
@@ -367,16 +364,7 @@
     .chart-meta { font-size: 10px; color: var(--text-muted); }
     .chart-legend { display: flex; gap: 12px; justify-content: center; margin-top: 3px; font-size: 9px; }
 
-    /* Off-peak 프로모션 배너 */
-    .offpeak-banner { border-radius: 8px; padding: 6px 10px; margin-bottom: 10px; font-size: 11px; font-weight: 500; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-    .offpeak-banner.is-offpeak { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
-    .offpeak-banner.is-peak { background: #fefce8; border: 1px solid #fde68a; color: #854d0e; }
-    .offpeak-banner .op-icon { font-size: 13px; flex-shrink: 0; }
-    .offpeak-banner .op-text { flex: 1; }
-    .offpeak-banner .op-sub { font-size: 9px; opacity: 0.8; }
-    .offpeak-banner .op-help { width: 16px; height: 16px; border-radius: 50%; border: 1px solid currentColor; font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0.6; flex-shrink: 0; }
-    .offpeak-banner .op-help:hover { opacity: 1; }
-    .offpeak-banner .op-tooltip { width: 100%; margin-top: 2px; padding: 6px 8px; background: #fef9c3; border-radius: 4px; font-size: 10px; line-height: 1.5; opacity: 0.95; }
+    .usage-offer { margin-bottom: 10px; }
 
     /* 상태 배너 */
     .status-banner { border-radius: 8px; padding: 6px 10px; margin-bottom: 10px; font-size: 11px; font-weight: 500; }

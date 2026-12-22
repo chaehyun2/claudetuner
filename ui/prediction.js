@@ -378,54 +378,14 @@ export function renderStatusBanner(util5h, util7d, history, resets5h, resets7d, 
   banner.classList.remove('hidden');
 }
 
-// === Peak hours banner (Anthropic official: weekdays 12:00-18:00 UTC, shown only during peak) ===
-// Disabled: Anthropic removed peak hour limit reduction for Pro/Max (2026-05-07)
-export function renderPeakBanner() {
-  const el = document.getElementById('offpeak-banner');
+// "Claude usage counts half" offer box (usage-shared.js decides who and when). Empty for everyone else.
+export function renderUsageOffer(account) {
+  const el = document.getElementById('usage-offer');
   if (!el) return;
-  el.classList.add('hidden');
-  return; // peak hours no longer apply — re-enable if Anthropic brings them back
-
-  const now = new Date();
-  const utcHour = now.getUTCHours();
-  const utcDay = now.getUTCDay(); // 0=Sun, 6=Sat
-  const isWeekday = utcDay >= 1 && utcDay <= 5;
-  const isPeak = isWeekday && utcHour >= 12 && utcHour < 18;
-
-  if (!isPeak) {
-    el.classList.add('hidden');
-    return;
-  }
-
-  const remaining = 18 - utcHour;
-  // Convert UTC 12:00-18:00 to user's local time
-  const today = new Date();
-  const peakStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), 12));
-  const peakEnd = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate(), 18));
-  const locale = getLang() === 'ko' ? 'ko-KR' : 'en-US';
-  const fmt = (d) => d.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit', hour12: true });
-  const localRange = `${fmt(peakStart)}–${fmt(peakEnd)}`;
-  el.className = 'offpeak-banner is-peak';
-  const detailText = t('promo_peak_detail', localRange);
-  el.innerHTML = `<span class="op-icon">🔥</span><span class="op-text">${t('promo_peak')}<br><span class="op-sub">${t('promo_peak_sub', localRange)} · ${t('promo_peak_remaining', remaining)}</span></span><span class="op-help" title="${detailText}">?</span>`;
-  el.classList.remove('hidden');
-
-  // Toggle detail description on ? click
-  const helpBtn = el.querySelector('.op-help');
-  if (helpBtn) {
-    helpBtn.onclick = (e) => {
-      e.stopPropagation();
-      let tooltip = el.querySelector('.op-tooltip');
-      if (tooltip) {
-        tooltip.remove();
-      } else {
-        tooltip = document.createElement('div');
-        tooltip.className = 'op-tooltip';
-        tooltip.textContent = detailText;
-        el.appendChild(tooltip);
-      }
-    };
-  }
+  const core = globalThis.__ctUsageCore;
+  const html = core?.usageOfferHtml ? core.usageOfferHtml(account, getLang()) : '';
+  el.innerHTML = html;
+  el.classList.toggle('hidden', !html);
 }
 
 // === Helper functions ===

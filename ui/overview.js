@@ -659,7 +659,11 @@ export function renderOverview() {
     return { html: _renderCard(o, hist, model, count), acct: _summaryAccount(o, model, count, nowMs) };
   });
   const summary = _summaryHtml(overviewVerdict(cards.map((c) => c.acct), nowMs), nowMs);
-  const html = summary + hint + cards.map((c) => c.html).join('');
+  // One box however many Claude accounts are listed.
+  const core = globalThis.__ctUsageCore;
+  const offerOrg = core?.usageOfferActive && orgs.find((o) => core.usageOfferActive(o, nowMs));
+  const offer = offerOrg ? core.usageOfferHtml(offerOrg, getLang(), nowMs) : '';
+  const html = offer + summary + hint + cards.map((c) => c.html).join('');
 
   // renderOverview() re-runs on every storage change (background collection, cross-device
   // order sync, ...). When the markup is unchanged, skip the innerHTML teardown entirely —

@@ -6,7 +6,7 @@ import { noteSurface } from '../bg/block-state.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, claudeFailureDemoteOrg, isClaudeNoticeSnoozed } from '../bg/claude-notice.js';
 import { renderGaugeReset } from './gauge-facts.js';
 import { state, _filteredHistory, isDetailHidden } from './state.js';
-import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderPeakBanner, _restoreGaugeHTML } from './prediction.js';
+import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderUsageOffer, _restoreGaugeHTML } from './prediction.js';
 import { renderResetPassChip } from './reset-pass-ui.js';
 import { _shouldSuppressRec, _renderRecommendation, maybeShowDashNudge } from './recommend.js';
 import { maybeShowPapNudge } from './pap-nudge.js';
@@ -653,8 +653,8 @@ export function _updateUICore(status) {
       renderStatusBanner(util5h, util7d, _filteredHistory(), s.five_hour?.resets_at, s.seven_day?.resets_at, s.five_hour?.window_seconds, s.seven_day?.window_seconds);
     }
 
-    // Peak hours banner
-    renderPeakBanner();
+    renderUsageOffer({ provider: s.provider, plan: s.plan, h5: util5h, d7: util7d,
+      createdAt: (state.collectedOrgs || []).find((o) => o.uuid === s.claude_org_uuid)?.createdAt });
 
     // User info + version (last collection time removed to save footer space)
     _setFooterText(

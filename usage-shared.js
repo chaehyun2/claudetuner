@@ -2039,6 +2039,54 @@
     return '$' + n.toLocaleString('en-US', { minimumFractionDigits: cents, maximumFractionDigits: cents });
   }
 
+  // ── "Usage counts half" offer box ──
+  // support.claude.com "Holiday 2026 usage promotion": 5h and weekly limits, paid plans. The server keeps its own
+  // copy as whole UTC days (worker/src/utils/usage-promo.ts, for token estimates) — change both if Anthropic moves the end.
+  const USAGE_OFFER = { startMs: Date.UTC(2026, 11, 21, 19), endMs: Date.UTC(2027, 0, 4, 0),
+    createdBeforeMs: Date.UTC(2026, 11, 21, 18),   // accounts / organizations created later are not part of it
+    url: 'https://support.claude.com/en/articles/19096155-holiday-2026-usage-promotion' };   // Anthropic's own article; no Korean version, /ko/ redirects here
+  const USAGE_OFFER_TEXT = {
+    ko: { title: 'Claude 사용량 절반만 차감 중', short: '사용량 절반만 차감 중', close: '닫기', limits: '5시간·주간 한도 모두', weekly: '주간 한도', until: (end) => `${end}까지`, left: (n) => `${n}일 남음`, last: '곧 종료', open: '자세히 보기 — Anthropic 도움말' },
+    en: { title: 'Claude usage counts half right now', short: 'Usage counts half', close: 'Close', limits: '5-hour and weekly limits', weekly: 'weekly limit', until: (end) => `until ${end}`, left: (n) => `${n} day${n === 1 ? '' : 's'} left`, last: 'Ends soon', open: 'Learn more — Anthropic help article' },
+  };
+
+  /** Is this Claude account inside the offer? Free is not part of it; an account with no usage bar (usage-based
+   *  Enterprise, withheld figures) has nothing the box could explain; an unknown plan or creation date stays quiet. */
+  function usageOfferActive({ provider, plan, h5, d7, createdAt }, nowMs = Date.now()) {
+    return (provider || 'claude') === 'claude' && !!plan && !/free|unknown/i.test(plan) && (h5 != null || d7 != null)
+      && Date.parse(createdAt || '') < USAGE_OFFER.createdBeforeMs   // NaN (unknown) → false
+      && nowMs >= USAGE_OFFER.startMs && nowMs < USAGE_OFFER.endMs;
+  }
+
+  /** The box itself: solid colours with inline styles, so it reads the same in the popup and on claude.ai, light or dark. */
+  function usageOfferHtml(account, lang, nowMs = Date.now()) {
+    if (!usageOfferActive(account, nowMs)) return '';
+    const T = USAGE_OFFER_TEXT[lang === 'ko' ? 'ko' : 'en'];
+    const end = new Date(USAGE_OFFER.endMs).toLocaleString(lang === 'ko' ? 'ko-KR' : 'en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const days = Math.floor((USAGE_OFFER.endMs - nowMs) / 86400000);
+    return `<a class="ct-usage-offer" href="${USAGE_OFFER.url}" target="_blank" rel="noopener noreferrer" title="${T.open}" style="text-decoration:none;cursor:pointer;`
+      + 'display:flex;align-items:center;gap:9px;box-sizing:border-box;width:100%;padding:8px 10px;border-radius:10px;'
+      + 'background:linear-gradient(100deg,#4338ca,#7c3aed);color:#fff;line-height:1.3;text-align:left;">'
+      + '<span aria-hidden="true" style="flex:none;display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:8px;background:#fff;color:#5b21b6;font-size:20px;font-weight:800;">½</span>'
+      + '<span style="flex:1;min-width:0;">'
+      + `<span style="display:block;font-size:13px;font-weight:700;color:#fff;">${T.title} ›</span>`
+      + `<span style="display:block;margin-top:1px;font-size:11px;color:#ede9fe;">${account.h5 == null ? T.weekly : T.limits} · <span style="white-space:nowrap;">${escapeHtml(T.until(end))}</span> · <b style="color:#fff;white-space:nowrap;">${days >= 1 ? T.left(days) : T.last}</b></span>`
+      + '</span></a>';
+  }
+
+  /** The sidebar's version: one thin line (press = Anthropic's article) with a close button. The rest of the box's text is its tooltip. */
+  function usageOfferLineHtml(account, lang, nowMs = Date.now()) {
+    if (!usageOfferActive(account, nowMs)) return '';
+    const T = USAGE_OFFER_TEXT[lang === 'ko' ? 'ko' : 'en'];
+    const loc = lang === 'ko' ? 'ko-KR' : 'en-US', end = new Date(USAGE_OFFER.endMs);
+    const full = end.toLocaleString(loc, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const day = end.toLocaleDateString(loc, { month: 'short', day: 'numeric' });
+    return `<div class="ct-usage-offer" role="note" title="${escapeHtml(`${T.title} · ${account.h5 == null ? T.weekly : T.limits} · ${T.until(full)}`)}" style="display:flex;align-items:center;gap:5px;box-sizing:border-box;width:100%;height:24px;padding:0 2px 0 7px;border-radius:6px;`
+      + 'background:linear-gradient(100deg,#4338ca,#7c3aed);color:#fff;font-size:11px;line-height:1;">'
+      + `<a href="${USAGE_OFFER.url}" target="_blank" rel="noopener noreferrer" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fff;line-height:1.7;text-decoration:none;cursor:pointer;"><b aria-hidden="true" style="margin-right:5px;font-size:14px;color:#fff;">½</b><b style="color:#fff;">${T.short}</b> · ${escapeHtml(T.until(day))} ›</a>`
+      + `<button type="button" class="ct-usage-offer-x" aria-label="${T.close}" title="${T.close}" style="flex:none;width:22px;height:22px;padding:0;border:none;background:none;color:#fff;font-size:14px;line-height:1;cursor:pointer;">×</button></div>`;
+  }
+
   // Build stamp for background's liveness probe (#2672 revivePanelsInTab): an orphan left by
   // the previous build has the old version, so the thawed tab still gets re-injected.
   try { globalThis.__ctUsageCoreVer = chrome.runtime.getManifest().version; } catch { /* context dead */ }
@@ -2124,5 +2172,10 @@
     // ── Claude Duet credit (#3533) ──
     duetCreditView,
     formatDuetDollars,
+    // ── "Usage counts half" offer box ──
+    USAGE_OFFER,
+    usageOfferActive,
+    usageOfferHtml,
+    usageOfferLineHtml,
   };
 })();

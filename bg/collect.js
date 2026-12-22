@@ -2059,6 +2059,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           // Reset-pass summary (#2092): rebuilt field by field like everything here, so it must be
           // named or it is silently dropped. null = never read (「모름」), not 0 passes.
           resetPasses: orgUsageMap[o.uuid]?.resetPasses ?? null,
+          createdAt: o.created_at ?? null,   // stays on this device: who the "usage counts half" offer covers
           updatedAt: Date.now(),
         });
       }
