@@ -27,7 +27,7 @@
 import { PROVIDER_LABELS, RP_AUTO_DEFAULTS, RP_AUTO_ENABLED } from './constants.js';
 import { bt } from './i18n.js';
 import { readHistory } from './usage-history-db.js';
-import { planAutoRun, recordPresence, RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
+import { planAutoRun, planReservedRun, recordPresence, RP_AUTO_PREF_KEYS, sanitizeReservations, shouldAskReservations } from './reset-pass-auto-policy.js';
 import { getConfig, authedFetch } from './storage.js';
 import { loginProvenTokenEmail } from './skill-update-server.js';
 import { createCountedNotification, logNotification } from './notifications.js';
@@ -42,6 +42,12 @@ const STATE_TTL_MS = 30 * 24 * 3600000;
 const CLAIM_PATH = '/api/ext/reset-pass-auto/lease';
 const RESULT_PATH = '/api/ext/reset-pass-auto/result';
 const SETTINGS_PATH = '/api/ext/reset-pass-auto/settings';
+// #4181: passes reserved from the phone app. { at: last asked, off: the server said the feature is off, list, listAt: when
+// the server last gave that list }. A list older than RESERVED_LIST_MAX_MS is not acted on and holds nothing back.
+const RESERVED_KEY = 'rpReservedState';
+const RESERVED_LIST_MAX_MS = 150 * 60 * 1000;   // two cycles of the slowest rhythm (a free plan: 60 minutes)
+const RESERVED_PATH = '/api/ext/reset-pass-auto/reserved';
+const REFUSE_PATH = '/api/ext/reset-pass-auto/reserved/refuse';
 const OUTCOMES = new Set(['done', 'released', 'unknown']);
 
 /** provider → consumer. Keys must equal RP_AUTO_PROVIDERS (bg/constants.js) — pinned by the guard. */
@@ -66,6 +72,41 @@ async function serverCall(method, path, body) {
   } catch { return null; }
 }
 
+/**
+ * Asks the server for the person's reservations and keeps the answer for the NEXT cycle. Never awaited by the cycle: a slow
+ * answer must not hold up the collection or the automatic use (R1-B3). Acting on a kept list is safe — the lease checks the
+ * reservation is still waiting, so one cancelled since is simply not granted.
+ */
+async function askReservations(orgs, now, ask) {
+  const { [RESERVED_KEY]: seen } = await chrome.storage.local.get({ [RESERVED_KEY]: null });
+  const kept = keptList(seen, now);
+  if (!shouldAskReservations({ orgs, lastAskedMs: seen?.at, waiting: kept.length > 0, off: seen?.off === true, nowMs: now })) return;
+  // Stamped before the request: collections started while it is out do not ask again.
+  await chrome.storage.local.set({ [RESERVED_KEY]: { ...seen, at: now } });
+  const got = await ask();
+  const answered = !!got && (got.off === true || Array.isArray(got.reservations));
+  const { [RESERVED_KEY]: cur } = await chrome.storage.local.get({ [RESERVED_KEY]: null });
+  if (!answered || cur?.at !== now) return;   // no answer, or a later request already took over
+  await chrome.storage.local.set({ [RESERVED_KEY]: { at: now, off: got.off === true, list: got.off ? [] : sanitizeReservations(got.reservations), listAt: now } });
+}
+
+/** The reservations the server gave lately enough to act on (RESERVED_LIST_MAX_MS). */
+function keptList(seen, now) {
+  return Array.isArray(seen?.list) && Number.isFinite(seen.listAt) && now - seen.listAt < RESERVED_LIST_MAX_MS ? seen.list : [];
+}
+
+/** GET the reservations: the body, { off: true } when the feature is off or not on this server, null for no answer. */
+async function fetchReservations() {
+  try {
+    const email = await loginProvenTokenEmail();
+    const config = await getConfig();
+    if (!email || !config?.serverUrl) return null;
+    const res = await authedFetch(config, `${config.serverUrl}${RESERVED_PATH}`, {}, { requireTokenEmail: email });
+    if (res?.status === 404) return { off: true };
+    return res?.ok ? await res.json().catch(() => null) : null;
+  } catch { return null; }
+}
+
 /** Opt-in → server, only when it changed since the last acknowledged sync. */
 async function syncSettings(prefs, synced) {
   const body = { claude: prefs[RP_AUTO_PREF_KEYS.claude] === true, chatgpt: prefs[RP_AUTO_PREF_KEYS.chatgpt] === true };
@@ -77,18 +118,20 @@ async function syncSettings(prefs, synced) {
 
 /**
  * One cycle. Returns the set of org keys (`provider:uuid`) whose pass was spent or attempted, so the
- * reset-pass cards skip their limit card. `deps` is for tests (consumers, clock).
+ * reset-pass cards skip their limit card. `deps` is for tests (consumers, serverCall, fetchReservations, readHistory; `settled` waits for the server follow-up).
  */
 export async function runResetPassAuto(now = Date.now(), deps = {}) {
   const handled = new Set();
-  const local = await chrome.storage.local.get({ [PRESENCE_KEY]: [], [STATE_KEY]: {}, [SYNCED_KEY]: null, collectedOrgs: [] });
+  const local = await chrome.storage.local.get({ [PRESENCE_KEY]: [], [STATE_KEY]: {}, [SYNCED_KEY]: null, [RESERVED_KEY]: null, collectedOrgs: [] });
   const presence = recordPresence(local[PRESENCE_KEY], now);
   await chrome.storage.local.set({ [PRESENCE_KEY]: presence });
   if (!RP_AUTO_ENABLED && deps.enabled !== true) return handled;
 
   const prefs = await chrome.storage.sync.get(RP_AUTO_DEFAULTS);
-  await syncSettings(prefs, local[SYNCED_KEY]);
+  if (!deps.serverCall) await syncSettings(prefs, local[SYNCED_KEY]);
   const consumers = deps.consumers || RESET_PASS_CONSUMERS;
+  const call = deps.serverCall || serverCall;
+  const canConsume = (p) => !!consumerOf(consumers, p);
 
   const state = {};
   const raw = local[STATE_KEY];
@@ -97,17 +140,28 @@ export async function runResetPassAuto(now = Date.now(), deps = {}) {
   }
   let history = [];
   const anyOn = Object.values(RP_AUTO_PREF_KEYS).some((k) => prefs[k] === true);
-  if (anyOn) { try { history = await readHistory(); } catch { history = []; } }
-  const picks = planAutoRun({
-    orgs: local.collectedOrgs, prefs, state, history, presence, nowMs: now,
-    canConsume: (p) => !!consumerOf(consumers, p),
-  });
+  if (anyOn) { try { history = await (deps.readHistory || readHistory)(); } catch { history = []; } }
+  // What the person asked for by hand comes first; the automatic rule leaves an account with a reservation alone.
+  const kept = keptList(local[RESERVED_KEY], now);
+  const ended = new Set();
+  const { picks: reserved, refusals, held } = planReservedRun({ reservations: kept, orgs: local.collectedOrgs, state, nowMs: now, canConsume });
+  const taken = new Set(held);
+  const picks = [...reserved, ...planAutoRun({
+    orgs: local.collectedOrgs, prefs, state, history, presence, nowMs: now, canConsume,
+  }).filter((p) => !taken.has(p.key))];
 
-  for (const { key, provider, org, decision, observedMs } of picks) {
+  for (const { key, provider, org, decision, observedMs, reservationId } of picks) {
     const prev = state[key];
     const attempts = prev && prev.claim === decision.claim ? (prev.attempts || 0) + 1 : 1;
     const ident = { provider, org_key: String(org.uuid), claim_key: decision.claim };
-    const grant = await serverCall('POST', CLAIM_PATH, { ...ident, kind: decision.kind, reason: decision.reason, observed_ms: observedMs });
+    const grant = await call('POST', CLAIM_PATH, { ...ident, kind: decision.kind, reason: decision.reason, observed_ms: observedMs,
+      ...(reservationId ? { reservation_id: reservationId } : {}) });
+    if (reservationId && grant?.granted !== true) {
+      // Refused = no longer waiting (cancelled, used elsewhere): forget it — the server offers it again if it is. No answer =
+      // next cycle. Neither holds the account back from the automatic use.
+      if (grant) ended.add(reservationId);
+      continue;
+    }
     if (!grant || grant.granted !== true) {
       // Another browser holds it, or no trustworthy answer: hold this org for a while either way.
       state[key] = { at: now, claim: decision.claim, outcome: grant ? 'taken' : 'no_claim', attempts };
@@ -119,16 +173,28 @@ export async function runResetPassAuto(now = Date.now(), deps = {}) {
     handled.add(key);
     let result;
     try {
-      result = await consumerOf(consumers, provider)({ org, kind: decision.kind, reason: decision.reason, expires_at: decision.expires_at });
+      result = await consumerOf(consumers, provider)({ org, kind: decision.kind, reason: decision.reason, expires_at: decision.expires_at, ...(decision.expect ? { expect: decision.expect } : {}) });
     } catch { result = { outcome: 'unknown', code: 'throw' }; }
     const outcome = OUTCOMES.has(result?.outcome) ? result.outcome : 'unknown';
     state[key] = { at: now, claim: decision.claim, outcome, attempts };
     await chrome.storage.local.set({ [STATE_KEY]: state });
     if (outcome !== 'released') await forgetPassesOf(provider, org.uuid, now);
-    await serverCall('POST', RESULT_PATH, { ...ident, outcome, code: typeof result?.code === 'string' ? result.code.slice(0, 40) : null });
+    await call('POST', RESULT_PATH, { ...ident, outcome, code: typeof result?.code === 'string' ? result.code.slice(0, 40) : null });
     await autoCard(provider, org, decision, outcome);
   }
   await chrome.storage.local.set({ [STATE_KEY]: state });
+  for (const r of refusals) ended.add(r.id);
+  for (const p of reserved) if (['done', 'unknown'].includes(state[p.key]?.outcome)) ended.add(p.reservationId);
+  if (ended.size) {
+    // Read again: an answer asked for by an earlier cycle may have landed while this one was working.
+    const { [RESERVED_KEY]: cur } = await chrome.storage.local.get({ [RESERVED_KEY]: null });
+    if (Array.isArray(cur?.list)) await chrome.storage.local.set({ [RESERVED_KEY]: { ...cur, list: cur.list.filter((r) => !ended.has(r?.id)) } });
+  }
+  const later = (async () => {
+    for (const r of refusals) await call('POST', REFUSE_PATH, r);
+    await askReservations(local.collectedOrgs, now, deps.fetchReservations || fetchReservations);
+  })().catch(() => {});
+  if (deps.settled) await later;
   return handled;
 }
 
@@ -164,11 +230,12 @@ async function autoCard(provider, org, decision, outcome) {
   if (outcome === 'released') return;  // nothing happened; the next cycle may try again
   const label = PROVIDER_LABELS[provider] || provider;
   const ok = outcome === 'done';
-  const reason = decision.reason === 'last_chance' ? 'rp_auto_reason_expiry' : 'rp_auto_reason_blocked';
+  const byHand = decision.reason === 'reserved';
+  const reason = byHand ? 'rp_auto_reason_reserved' : decision.reason === 'last_chance' ? 'rp_auto_reason_expiry' : 'rp_auto_reason_blocked';
   createCountedNotification(`rp-auto-${provider}-${org.uuid}`, {
     type: 'basic', iconUrl: 'icons/icon128.png',
-    title: await bt(ok ? 'rp_auto_done_title' : 'rp_auto_unknown_title', label),
-    message: await bt(ok ? 'rp_auto_done_msg' : 'rp_auto_unknown_msg', await bt(reason)),
+    title: await bt(ok ? (byHand ? 'rp_reserved_done_title' : 'rp_auto_done_title') : (byHand ? 'rp_reserved_unknown_title' : 'rp_auto_unknown_title'), label),
+    message: await bt(ok ? (byHand ? 'rp_reserved_done_msg' : 'rp_auto_done_msg') : 'rp_auto_unknown_msg', await bt(reason)),
     priority: ok ? 1 : 2,
   }, 'rp-auto');
   logNotification('rp-auto');

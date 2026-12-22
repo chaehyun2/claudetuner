@@ -32,7 +32,7 @@
 // 🔴 ZERO chrome.*: unit-tested under plain Node. The only import is the pure pass model.
 import {
   blockedSlotsOf, clearNowCall, isPassCount, liveResetPasses, modelPassClearsNow, orgHistory, passKindClears,
-  pastWeeklyBlocks,
+  pastWeeklyBlocks, RESET_PASS_TICKETS_MAX,
 } from './reset-pass-model.js';
 
 const HOUR_MS = 3600000;
@@ -267,4 +267,125 @@ export function planAutoRun({ orgs, prefs, state, history, presence, nowMs, canC
     out.push({ key, provider, org, decision, observedMs });
   }
   return out;
+}
+
+// ── Reservations (#4181): a pass the person asked for from the phone app ──────────────────────────
+//
+// The tap was the consent for that ONE pass, so no opt-in toggle is read here. The person decided on a reading, though,
+// and this runs later: the pass must still be held, the window it was about must not have reset since, and for ChatGPT it
+// must still pay. Otherwise the reservation is refused with why — never "used anyway".
+
+/** Mirrors the server's clock-skew margin (routes/ext-reset-pass-auto.ts RP_AUTO_CLOCK_SKEW_MS). */
+export const RP_RESERVED_SKEW_MS = 5 * 60 * 1000;
+/** Two readings of one window's reset time this close are the same window. */
+const RP_RESERVED_SAME_WINDOW_MS = 30 * 60 * 1000;
+/** Readings of one window differ by rounding; a used pass moves them far more. */
+const RP_RESERVED_USED_SLACK = 5;
+/** Ask at every cycle while the app would offer a reservation; otherwise a pass holder asks this rarely. */
+export const RP_RESERVED_IDLE_POLL_MS = 6 * HOUR_MS;
+/** …and never more often than this, nor within this of an answer that the feature is off. */
+export const RP_RESERVED_MIN_POLL_MS = 8 * 60 * 1000;
+export const RP_RESERVED_OFF_POLL_MS = 2 * HOUR_MS;
+/** The app offers one inside 48 hours of expiry, by its own clock. */
+const RP_RESERVED_SOON_MS = RP_AUTO_LAST_CHANCE_MS + HOUR_MS;
+
+/** Should this cycle ask the server for reservations? Never for someone holding no pass. */
+export function shouldAskReservations({ orgs, lastAskedMs, waiting, off, nowMs }) {
+  const since = Number.isFinite(lastAskedMs) ? nowMs - lastAskedMs : Infinity;
+  if (since < (off === true ? RP_RESERVED_OFF_POLL_MS : RP_RESERVED_MIN_POLL_MS)) return false;
+  let holds = false;
+  for (const org of Array.isArray(orgs) ? orgs : []) {
+    if (!org || !org.uuid || !RP_AUTO_PREF_KEYS[org.provider || 'claude']) continue;
+    const live = liveResetPasses(org.resetPasses, nowMs);
+    if (live?.known !== true || !isPassCount(live.available) || live.available < 1) continue;
+    holds = true;
+    const soon = (Array.isArray(live.tickets) ? live.tickets : []).some((t) => Date.parse(t?.expires_at) - nowMs <= RP_RESERVED_SOON_MS);
+    const wall = blockedSlotsOf(org).length > 0 || (Array.isArray(org.additionalLimits) ? org.additionalLimits : []).some((l) => l?.used >= 100);
+    if (soon || wall) return true;
+  }
+  if (!holds && !waiting) return false;
+  return waiting === true || since >= RP_RESERVED_IDLE_POLL_MS;
+}
+
+/**
+ * What this browser reads now of the window a pass is about: `{ used, resets_ms }`, and when that window began. The consumer compares it with a fresh
+ * reading right before the use — usage only falls inside one window when some pass was used (R1).
+ */
+function reservedReading(org, r, live) {
+  if (r.kind === 'model') {
+    const l = (Array.isArray(org.additionalLimits) ? org.additionalLimits : []).find((x) => x && x.name === live.model_name);
+    const at = Date.parse(l?.resetsAt || '');
+    return { used: typeof l?.used === 'number' ? l.used : null, resets_ms: null, began: Number.isFinite(at) ? at - WEEK_HOURS * HOUR_MS : null };
+  }
+  for (const slot of PACE_WINDOW_OF[r.kind] || []) {
+    const used = slot === 'seven_day' ? org.d7 : org.h5;
+    const at = Date.parse((slot === 'seven_day' ? org.resetsAt7d : org.resetsAt5h) || '');
+    if (typeof used !== 'number' && !Number.isFinite(at)) continue;
+    const span = Number(slot === 'seven_day' ? org.w7s : org.w5s) * 1000 || (slot === 'seven_day' ? WEEK_HOURS : 5) * HOUR_MS;
+    return { used: typeof used === 'number' ? used : null, resets_ms: Number.isFinite(at) ? at : null, began: Number.isFinite(at) ? at - span : null };
+  }
+  return { used: null, resets_ms: null, began: null };
+}
+
+/** One reservation against this browser's reading of its account: `use`, `refuse` (with the server's code) or `wait`. */
+export function decideReserved(r, org, nowMs) {
+  const provider = org.provider || 'claude';
+  const observed = Number(org.resetPasses?.observed_at);
+  if (!Number.isFinite(observed) || !(observed > r.created_ms + RP_RESERVED_SKEW_MS)) return { action: 'wait' };
+  if (r.resets_ms != null && nowMs >= r.resets_ms) return { action: 'refuse', code: 'window_reset' };
+  const live = liveResetPasses(org.resetPasses, nowMs);
+  if (live?.known === true && live.available === 0) return { action: 'refuse', code: 'pass_gone' };
+  if (live?.known !== true || live.kinds_known !== true || !Array.isArray(live.tickets)) return { action: 'wait' };
+  const ticket = live.tickets.find((t) => t && t.kind === r.kind && Date.parse(t.expires_at) === r.expires_ms);
+  // A full list may leave passes out; only a complete one proves the pass is gone.
+  if (!ticket) return live.tickets.length < RESET_PASS_TICKETS_MAX ? { action: 'refuse', code: 'pass_gone' } : { action: 'wait' };
+  const { began, ...reading } = reservedReading(org, r, live);
+  // The window running now began after the tap: whatever it reads — even blocked again — is not what was reserved for (R1-B2).
+  if (began != null && began > r.created_ms + RP_RESERVED_SAME_WINDOW_MS) return { action: 'refuse', code: 'window_reset' };
+  if (r.resets_ms != null && reading.resets_ms != null && Math.abs(reading.resets_ms - r.resets_ms) > RP_RESERVED_SAME_WINDOW_MS) return { action: 'refuse', code: 'window_reset' };
+  // Not read this time (the limit is missing from the answer): that says nothing about the moment — never a refusal (R3-B1).
+  if (reading.used === null || began === null) return { action: 'wait' };
+  // Usage only falls inside one window when a pass was used — by hand, since the tap (deploy-1.59.23 F1).
+  if (typeof r.used_pct === 'number' && reading.used < r.used_pct - RP_RESERVED_USED_SLACK) return { action: 'refuse', code: 'already_used' };
+  // With time left on the pass it was reserved to lift a block. No block any more → that moment has passed (R1-B2: a model
+  // limit has no reset time in the app, so this is the only thing that tells).
+  if (r.expires_ms - nowMs > RP_RESERVED_SOON_MS) {
+    const slots = blockedSlotsOf(org);
+    const wall = r.kind === 'model' ? reading.used >= 100 : passKindClears(r.kind, slots);
+    if (!wall) return { action: 'refuse', code: 'window_reset' };
+  }
+  if (provider === 'chatgpt') {
+    if (!lastChancePays(r.kind, chatgptPaceWindows(org), nowMs)) return { action: 'refuse', code: 'no_longer_pays' };
+  } else if (!usableOf(live, r.kind)) return { action: 'wait' };
+  return { action: 'use', decision: {
+    action: 'use', kind: r.kind, reason: 'reserved', expires_at: ticket.expires_at,
+    claim: claimKey(`reserved|${r.kind}|${ticket.expires_at}|${r.id}|o${observed}`), expect: reading,
+  } };
+}
+
+/** The server's list → rows of the shape decideReserved reads; anything else is dropped. */
+export function sanitizeReservations(raw) {
+  const int = (v) => Number.isSafeInteger(v) && v > 0;
+  return (Array.isArray(raw) ? raw : []).filter((r) => r && int(r.id) && RP_AUTO_PREF_KEYS[r.provider] && typeof r.org_key === 'string' && r.org_key
+    && ['full', 'five_hour', 'weekly', 'model'].includes(r.kind) && int(r.expires_ms) && int(r.created_ms) && (r.resets_ms == null || int(r.resets_ms))).slice(0, 10);
+}
+
+/**
+ * Which reservations to use now and which to refuse. `held` = every account with one: the automatic rule stands down there,
+ * or it uses one pass while the reservation waits and the reservation then uses a second (R1-B1). An org under an attempt
+ * hold, or not read since one, waits.
+ */
+export function planReservedRun({ reservations, orgs, state, nowMs, canConsume }) {
+  const picks = [], refusals = [], held = [];
+  for (const r of sanitizeReservations(reservations)) {
+    const org = (Array.isArray(orgs) ? orgs : []).find((o) => o && (o.provider || 'claude') === r.provider && String(o.uuid) === r.org_key);
+    if (!org || !canConsume(r.provider)) continue;   // another browser of this person collects that account
+    const key = `${r.provider}:${org.uuid}`, prev = state?.[key], observedMs = Number(org.resetPasses?.observed_at);
+    held.push(key);
+    if (prev && Number.isFinite(prev.at) && (nowMs - prev.at < RP_AUTO_ATTEMPT_HOLD_MS || (NEEDS_FRESH_DATA.has(prev.outcome) && !(observedMs > prev.at)))) continue;
+    const d = decideReserved(r, org, nowMs);
+    if (d.action === 'refuse') refusals.push({ id: r.id, code: d.code });
+    else if (d.action === 'use') picks.push({ key, provider: r.provider, org, decision: d.decision, observedMs, reservationId: r.id });
+  }
+  return { picks, refusals, held };
 }

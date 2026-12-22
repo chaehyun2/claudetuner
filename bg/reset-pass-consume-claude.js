@@ -33,6 +33,9 @@ const CODE_RE = /^[a-z0-9_]{1,40}$/;
 // fetchClaudeApi errors that mean the request was refused before it could apply (or never left).
 // Policy reasons (bg/reset-pass-auto-policy.js decideAutoUse) for a limit the person is at now.
 const WALL_REASONS = new Set(['blocked', 'model_blocked']);
+/** Readings differ by rounding and jitter; a pass or a reset moves them far more. */
+const EXPECT_USED_SLACK = 5;
+const EXPECT_RESET_SLACK_MS = 30 * 60 * 1000;
 const RELEASED_ERR_RE = /^err_(?:auth_failed|rate_limit|http:4\d\d|no_cookies|session_expired|account_mismatch)\b/;
 
 /** The spend path for an org — one place, so the guard can pin it to this file. */
@@ -89,6 +92,19 @@ export function claudeStillBlocked(usageData, kind, reason, grantId = null) {
   return kind === 'full' && (five || week);
 }
 
+/**
+ * A reserved pass (#4181): is the fresh reading still the one the decision saw? `expect` = { used, resets_ms }. Usage only
+ * falls inside one window when a pass was used, and a moved reset is a new window. Unreadable → false (nothing is sent).
+ */
+export function claudeStillAsExpected(usageData, kind, expect, grantId) {
+  if (!expect) return true;
+  if (typeof expect.used !== 'number') return false;
+  if (kind === 'model') { const u = claudeModelGrantUsed(usageData, grantId); return typeof u === 'number' && u >= expect.used - EXPECT_USED_SLACK; }
+  const w = kind === 'five_hour' ? usageData?.five_hour : (usageData?.seven_day || usageData?.five_hour);
+  if (typeof w?.utilization !== 'number' || w.utilization < expect.used - EXPECT_USED_SLACK) return false;
+  return expect.resets_ms == null || Math.abs(Date.parse(w.resets_at || '') - expect.resets_ms) <= EXPECT_RESET_SLACK_MS;
+}
+
 /** The spend answer → { outcome, code }. */
 export function claudeSpendOutcome(body) {
   if (!body || typeof body !== 'object') return { outcome: 'unknown', code: 'unreadable' };
@@ -109,7 +125,7 @@ export function claudeSpendErrorOutcome(err) {
  * The RESET_PASS_CONSUMERS.claude contract: ({ org, kind, reason, expires_at }) → { outcome, code }.
  * deps.fetchApi = fetchClaudeApi; deps.now / deps.uuid for tests.
  */
-export async function consumeClaudeResetPass({ org, kind, reason, expires_at: expiresAt } = {}, deps = {}) {
+export async function consumeClaudeResetPass({ org, kind, reason, expires_at: expiresAt, expect } = {}, deps = {}) {
   const fetchApi = deps.fetchApi;
   const nowMs = Number.isFinite(deps.now) ? deps.now : Date.now();
   if (typeof fetchApi !== 'function' || !ORG_UUID_RE.test(String(org?.uuid || ''))) return { outcome: 'released', code: 'bad_input' };
@@ -120,6 +136,7 @@ export async function consumeClaudeResetPass({ org, kind, reason, expires_at: ex
   const grantId = pickClaudeGrant(usage, kind, expiresAt, nowMs, reason);
   if (!grantId) return { outcome: 'released', code: 'no_grant' };
   if (!claudeStillBlocked(usage, kind, reason, grantId)) return { outcome: 'released', code: 'no_longer_blocked' };
+  if (!claudeStillAsExpected(usage, kind, expect, grantId)) return { outcome: 'released', code: 'window_reset' };
 
   const requestId = typeof deps.uuid === 'function' ? deps.uuid() : crypto.randomUUID();
   let body;

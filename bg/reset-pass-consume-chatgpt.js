@@ -37,7 +37,7 @@ const CODE_RE = /^[a-z0-9_]{1,40}$/;
  * The whole spend, self-contained (no outer references — it is serialized into a tab).
  * @returns {Promise<{sent:false, code:string} | {sent:true, status:number, body:any} | {sent:true, threw:true}>}
  */
-export async function chatgptSpendRun(base, accountId, kind, reason, expiresAt, nowMs, requestId, splitSeconds, extraHeaders) {
+export async function chatgptSpendRun(base, accountId, kind, reason, expiresAt, nowMs, requestId, splitSeconds, expect, extraHeaders) {
   const KIND_OF = { codex_rate_limits: 'full', codex_five_hour: 'five_hour', codex_weekly: 'weekly' };
   const WALL = ['blocked', 'model_blocked'];
   const hx = extraHeaders || {};
@@ -85,6 +85,9 @@ export async function chatgptSpendRun(base, accountId, kind, reason, expiresAt, 
       const pays = !!w && typeof w.used_percent === 'number' && w.used_percent > 0 && leftMs > 0
         && w.used_percent * spanMs >= (spanMs - Math.min(leftMs, spanMs)) * 100;
       if (!pays) return pre('no_longer_pays');
+      // A reserved pass (#4181): the same window the decision saw, and no pass used in it since (usage never falls otherwise).
+      if (expect && !(typeof expect.used === 'number' && w.used_percent >= expect.used - 5
+        && (expect.resets_ms == null || Math.abs(w.reset_at * 1000 - expect.resets_ms) <= 1800000))) return pre('window_reset');
     }
   } catch { return pre('usage_failed'); }
   let credits;
@@ -146,12 +149,12 @@ async function cookieHeaders() {
  * The RESET_PASS_CONSUMERS.chatgpt contract: ({ org, kind, reason, expires_at }) → { outcome, code }.
  * deps.now / deps.uuid / deps.run for tests.
  */
-export async function consumeChatGPTResetPass({ org, kind, reason, expires_at: expiresAt } = {}, deps = {}) {
+export async function consumeChatGPTResetPass({ org, kind, reason, expires_at: expiresAt, expect } = {}, deps = {}) {
   const accountId = org?.resetAccountId;
   if (typeof accountId !== 'string' || !ACCOUNT_RE.test(accountId) || accountId === 'unknown') return { outcome: 'released', code: 'no_account' };
   const nowMs = Number.isFinite(deps.now) ? deps.now : Date.now();
   const requestId = typeof deps.uuid === 'function' ? deps.uuid() : crypto.randomUUID();
-  const args = [CHATGPT_API_BASE, accountId, kind, reason ?? null, expiresAt ?? null, nowMs, requestId, WINDOW_SPLIT_SECONDS];
+  const args = [CHATGPT_API_BASE, accountId, kind, reason ?? null, expiresAt ?? null, nowMs, requestId, WINDOW_SPLIT_SECONDS, expect ?? null];
   if (typeof deps.run === 'function') return chatgptSpendOutcome(await deps.run(args));
 
   let tabs = [];

@@ -426,6 +426,10 @@ export const BG_I18N = {
     rp_auto_unknown_msg: '{0} 쓰려고 했지만 성공했는지 알 수 없어요. 눌러서 사용량 설정에서 확인하세요',
     rp_auto_reason_blocked: '한도에 막혀서',
     rp_auto_reason_expiry: '패스가 곧 만료돼서',
+    rp_auto_reason_reserved: '휴대폰에서 예약하셔서',
+    rp_reserved_done_title: '예약한 {0} 초기화 패스를 썼어요',
+    rp_reserved_done_msg: '휴대폰 앱에서 예약한 패스예요. 눌러서 사용량 설정 열기',
+    rp_reserved_unknown_title: '예약한 {0} 초기화 패스 — 결과를 확인해 주세요',
   },
   en: {
     // #966 badge tooltip. 🔴 Twin of `pin_move_title` in the popup dictionary
@@ -565,5 +569,9 @@ export const BG_I18N = {
     rp_auto_unknown_msg: 'Tried to use one {0}, but could not confirm it worked. Click to check your usage settings',
     rp_auto_reason_blocked: 'because you hit a limit',
     rp_auto_reason_expiry: 'because it was about to expire',
+    rp_auto_reason_reserved: 'pass because you reserved it on your phone',
+    rp_reserved_done_title: 'Your reserved {0} reset pass was used',
+    rp_reserved_done_msg: 'You reserved it in the phone app. Click to open usage settings',
+    rp_reserved_unknown_title: 'Your reserved {0} reset pass — please check the result',
   },
 };
