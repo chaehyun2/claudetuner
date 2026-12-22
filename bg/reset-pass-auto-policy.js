@@ -24,6 +24,11 @@
 // the window's clock. So for ChatGPT the last-chance rule also needs lastChancePays (the blocked
 // rule is u = 100, which always pays). Unknown usage → no last-chance spend.
 //
+// 🪤 ChatGPT's usable count (`applicable_available_count`) is NOT "may be used": it is 1 only while a
+// limit is at 100% and 0 for everyone else (1,102 accounts, 2026-12-22), yet a pass was used at 4%
+// (2026-12-11). Requiring it made the last-chance rule never fire for ChatGPT (#4366), so there a held,
+// unexpired pass is enough; the blocked rule keeps reading it (at a wall it is right).
+//
 // 🔴 ZERO chrome.*: unit-tested under plain Node. The only import is the pure pass model.
 import {
   blockedSlotsOf, clearNowCall, isPassCount, liveResetPasses, modelPassClearsNow, orgHistory, passKindClears,
@@ -157,7 +162,8 @@ export function chatgptPaceWindows(org) {
  * @param {boolean}  a.clearNow    clearNowCall(live, blocked, …) for this org
  * @param {Array}    a.scopedLimits org.additionalLimits ({name, used}) — Claude model passes
  * @param {number[]} a.presence    recordPresence stamps
- * @param {object}  [a.paceWindows] ChatGPT only (chatgptPaceWindows): a pass restarts its window, so
+ * @param {object}  [a.paceWindows] ChatGPT only (chatgptPaceWindows) — its presence marks a ChatGPT
+ *                                  org here: a pass restarts its window, so
  *                                  last chance also needs lastChancePays. Absent (Claude) = no pace rule.
  * @param {number}   a.nowMs
  * @returns {null | {action:'use', kind, reason, expires_at, claim}
@@ -194,7 +200,8 @@ export function decideAutoUse({ live, blocked, clearNow, scopedLimits, presence,
     const exp = Date.parse(t?.expires_at);
     if (!Number.isFinite(exp) || exp <= nowMs) continue;
     if (exp - nowMs > RP_AUTO_LAST_CHANCE_MS) break;
-    if (!usableOf(live, t.kind)) continue;
+    // ChatGPT (paceWindows): the usable count says nothing below 100% — see the header (#4366).
+    if (!paceWindows && !usableOf(live, t.kind)) continue;
     if (paceWindows && !lastChancePays(t.kind, paceWindows, nowMs)) continue;
     const at = exp - nowMs <= RP_AUTO_FINAL_MARGIN_MS ? nowMs : plannedUseAt(exp, presence, nowMs);
     if (nowMs >= at) return use(t.kind, 'last_chance', t);

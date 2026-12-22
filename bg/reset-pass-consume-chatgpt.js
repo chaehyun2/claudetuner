@@ -15,7 +15,8 @@
 //
 // 🔴 Everything is re-read right before the POST, in one run: the session's bearer, /wham/usage
 // (its account must be the one whose passes were observed — org.resetAccountId; for a block, a window
-// this kind clears must STILL be at 100% — a pass spent by hand since lifts it, batch review 1.58.0 B1),
+// this kind clears must STILL be at 100% — a pass spent by hand since lifts it, batch review 1.58.0 B1; for a last
+// chance, the pace rule must STILL pay — the decision may be 2h old and the window may have reset since, #4366),
 // and the credit detail (the person may have spent it by hand since). No matching credit → nothing is sent.
 //
 // The run is ONE self-contained function (chatgptSpendRun) so it can execute in a chatgpt.com tab
@@ -68,6 +69,22 @@ export async function chatgptSpendRun(base, accountId, kind, reason, expiresAt, 
       const stuck = [rl && rl.primary_window, rl && rl.secondary_window]
         .some((w) => w && typeof w.used_percent === 'number' && w.used_percent >= 100 && clears(w.limit_window_seconds));
       if (!stuck) return pre('no_longer_blocked');
+    } else {
+      // lastChancePays (bg/reset-pass-auto-policy.js) on the fresh reading, inlined: this function is serialized into a
+      // tab. test/reset-pass-auto-guard.mjs [8] runs both on the same cases. Unreadable or already reset → nothing sent.
+      const rl = u.json.rate_limit;
+      const list = [rl && rl.primary_window, rl && rl.secondary_window].filter(Boolean);
+      // A window without its span could be the weekly one: never judged by the other window instead.
+      if (!list.every((w) => typeof w.limit_window_seconds === 'number' && w.limit_window_seconds > 0)) return pre('no_longer_pays');
+      const long = list.find((w) => w.limit_window_seconds >= splitSeconds);
+      const short = list.find((w) => w.limit_window_seconds < splitSeconds);
+      const w = kind === 'five_hour' ? short : kind === 'weekly' ? long : (long || short);
+      const spanMs = w ? w.limit_window_seconds * 1000 : 0;
+      const leftMs = w && typeof w.reset_at === 'number' ? w.reset_at * 1000 - nowMs : NaN;
+      // Nothing used = nothing to clear (e.g. another pass was used by hand while this ran): keep it.
+      const pays = !!w && typeof w.used_percent === 'number' && w.used_percent > 0 && leftMs > 0
+        && w.used_percent * spanMs >= (spanMs - Math.min(leftMs, spanMs)) * 100;
+      if (!pays) return pre('no_longer_pays');
     }
   } catch { return pre('usage_failed'); }
   let credits;

@@ -378,7 +378,9 @@ export function installModelPicker(ctx) {
       // FINAL value, after the seed (2R: with the locked column first, a null seed made it Auto
       // before any check ran). It takes the first runnable row no sibling holds; when every row is
       // taken it keeps the value it had.
-      if (current != null && known.has(toValue(current))) {
+      // The same for a Claude column whose model left the list altogether (#4355 1R: one found on claude.ai's menu
+      // and withdrawn there later) — it became Auto beside an Auto column.
+      if (current != null && (known.has(toValue(current)) || col.provider === 'claude')) {
         const taken = new Set();
         for (const other of state.columns.values()) {
           if (other !== col && other.provider === col.provider) taken.add(toValue(other.model == null ? null : carry(other.model, other)));
@@ -414,7 +416,10 @@ export function installModelPicker(ctx) {
     // while the site still serves `gpt-6-luna-wm`, and a Luna thread's follow-up went to the seed or
     // the list's first Work row — another model answering, nobody told (order- and seed-dependent,
     // Codex work-carry 1R). Checked AFTER the mode branch, which only runs when the value crossed.
-    const ownMode = (v) => col.provider === 'gemini' || (col.provider === 'chatgpt' && !crossesMode(col, v));
+    // A Claude thread too (#4355): a model found on claude.ai's own menu may be missing from this browser's list
+    // (a conversation synced from another device, no claude.ai tab yet). claude.ai refuses an id it withdrew
+    // out loud (`model_unavailable`), so keeping it never hides who answered.
+    const ownMode = (v) => col.provider !== 'chatgpt' || !crossesMode(col, v);
     if (kept == null && state.sessionStarted && current != null && !known.has(toValue(current)) && ownMode(toValue(current))) {
       kept = toValue(current);
       value = kept;

@@ -202,6 +202,7 @@ import { OUTPUT_IMAGE_MIMES, MAX_OUTPUT_IMAGES, MAX_OUTPUT_IMAGE_BYTES, OUTPUT_I
 import { SITE_ORIGINS, providerForUrl, conversationRef } from '../vendor-ai/sites.js';
 import { ERROR_CODES } from '../vendor-ai/errors.js';
 import { GEMINI_REFUSED_PERSISTENTLY_MESSAGE } from '../vendor-ai/gemini-batch.js';
+import { addClaudeModels } from '../vendor-ai/models.js';
 import { PROVIDER_LABELS } from './constants.js';
 import { REVIEW_EVENTS, REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './review-nudge.js';
 import { ATTACH_TYPES, attachTypeOf, providerTakesTypes } from '../ui/compare/attach-types.js';
@@ -1071,6 +1072,28 @@ const LIVE_SOURCES = new Set([MODELS_SOURCE.VERSIONS, MODELS_SOURCE.CATEGORIES, 
 /** A provider whose list should be asked for again once a tab exists. */
 function catalogPending(provider, source) {
   return PROVIDER_SITES[provider].liveCatalog === true && !LIVE_SOURCES.has(source);
+}
+
+// chrome.storage.local: the Claude models claude.ai's own menu named that the package does not list yet
+// (`[{ id, label }]`, vendor-ai v0.56.0 `discovered` rows, #4355). The menu is readable only through an
+// open claude.ai tab; without this a new model the user picked would leave the list — and its column
+// fall back to Auto — the next time the page opens with that tab closed.
+export const CLAUDE_FOUND_MODELS_KEY = 'compareClaudeFoundModels';
+/**
+ * The Claude list with the remembered new models. `menuRead` (the `models_listed` diag's `menu`) = this
+ * list came with the site's menu: its discovered rows ARE the answer and replace what was remembered
+ * (none = the static list caught up, or the site withdrew them). Otherwise the remembered rows are added;
+ * the package re-checks each one. Ids and labels only: a plan lock belongs to the read it came from.
+ * Never throws, and waits for a hung storage no longer than `timeoutMs`.
+ */
+export async function withFoundClaudeModels(storage, list, menuRead, timeoutMs = SELECTED_MODELS_READ_TIMEOUT_MS) {
+  if (menuRead) {
+    const found = list.filter((m) => m.discovered === true).map(({ id, label }) => ({ id, label }));
+    Promise.resolve().then(() => storage.set({ [CLAUDE_FOUND_MODELS_KEY]: found })).catch(() => {});
+    return list;
+  }
+  const rows = await withTimeout(Promise.resolve().then(() => storage.get(CLAUDE_FOUND_MODELS_KEY)).then((r) => r?.[CLAUDE_FOUND_MODELS_KEY], () => null), timeoutMs, null);
+  return addClaudeModels(list, rows);
 }
 
 // Port message types, both directions.
@@ -2811,7 +2834,7 @@ export function createCompareController({
 
   // One provider's picker list for COMPARE_STATUS. A throwaway client — the ChatGPT list needs a
   // client because it asks chatgpt.com through an OPEN tab's bridge (never opens one), as Gemini's
-  // does gemini.google.com (package v0.24.0); Claude answers its static catalog (plus the plan gate). Capped here (listModelsTimeoutMs) regardless of the package's own cap; the
+  // does gemini.google.com (package v0.24.0); Claude answers its static catalog plus the plan gate and the new models claude.ai's menu names (withFoundClaudeModels). Capped here (listModelsTimeoutMs) regardless of the package's own cap; the
   // client is disposed afterwards (it opened nothing, so that closes nothing) so its timers and
   // listeners cannot outlive the probe.
   // Returns `{ list, source }` — `source` per MODELS_SOURCE: the package's `models_listed` diag when
@@ -2819,6 +2842,8 @@ export function createCompareController({
   async function providerModels(provider, geminiAccount = null) {
     let client = null;
     let source = null;
+    let menuRead = false;
+    const found = (list) => (provider === 'claude' ? withFoundClaudeModels(storage, list, menuRead) : list);
     try {
       await leversReady;
       client = createClient(provider, clientDeps, clientOptions(provider, false, null, geminiAccount));
@@ -2829,7 +2854,7 @@ export function createCompareController({
         Promise.resolve().then(() => client.listModels({ onEvent: (ev) => {
           if (ev?.type !== 'diag') return;
           logInfo(provider, ev.stage, ev.detail);
-          if (ev.stage === 'models_listed' && typeof ev.detail?.source === 'string') source = ev.detail.source;
+          if (ev.stage === 'models_listed' && typeof ev.detail?.source === 'string') { source = ev.detail.source; menuRead = ev.detail.menu === true; }
         } })).catch(() => null),
         listModelsTimeoutMs,
         null,
@@ -2837,12 +2862,13 @@ export function createCompareController({
       // The org the listing resolved (Claude, package v0.37.0) — the one a send would use NOW, so the
       // column's plan badge can name IT rather than the org the collector reads usage for (#2054).
       const org = provider === 'claude' && typeof client.listedOrg === 'function' ? client.listedOrg() : null;
-      if (Array.isArray(list) && list.length) return { list, source: source || MODELS_SOURCE.STATIC, org };
+      if (Array.isArray(list) && list.length) return { list: await found(list), source: source || MODELS_SOURCE.STATIC, org };
     } catch { /* fall through to the static list */ } finally {
       if (client) Promise.resolve().then(() => client.dispose()).catch(() => {});
     }
     let list = [];
-    try { list = await staticModels(provider); } catch { list = []; }
+    menuRead = false; // a listing that timed out may still have reported its menu: this list is not that answer
+    try { list = await found(await staticModels(provider)); } catch { list = []; }
     return { list, source: Array.isArray(list) && list.length ? MODELS_SOURCE.STATIC : MODELS_SOURCE.NONE };
   }
 

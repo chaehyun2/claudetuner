@@ -3,7 +3,7 @@
 // textarea) and close over nothing of mountComparePage(). Bodies as they were in compare.js;
 // compare.js re-exports the public ones (listenEmbedTheme, sendableTargets, localHHMM).
 
-import { COMPARE_PROVIDERS, COMPOSER_MAX_HEIGHT, EMBED_THEME_LIGHT, EMBED_THEME_DARK, FEEDBACK_CONTEXT_FIELD, FEEDBACK_CONTEXT_MAX, FEEDBACK_MODEL_UNKNOWN, FEEDBACK_COLUMN_RE, FEEDBACK_UA_RE, FEEDBACK_VERSION_RE, FEEDBACK_ERROR_RE, FEEDBACK_ERROR_PART_RE, MODEL_ID_RE, STAGE_SEND_START, STAGE_FIRST_CHUNK, STAGE_STREAM_DONE, TTFT_MAX_MS } from './constants.js';
+import { COMPARE_PROVIDERS, COMPOSER_MAX_HEIGHT, EMBED_THEME_LIGHT, EMBED_THEME_DARK, FEEDBACK_CONTEXT_FIELD, FEEDBACK_CONTEXT_MAX, FEEDBACK_MODEL_UNKNOWN, FEEDBACK_COLUMN_RE, FEEDBACK_UA_RE, FEEDBACK_VERSION_RE, FEEDBACK_ERROR_RE, FEEDBACK_ERROR_PART_RE, MODEL_ID_RE, STAGE_SEND_START, STAGE_FIRST_CHUNK, STAGE_STREAM_DONE, TTFT_MAX_MS, parseColId } from './constants.js';
 
 /**
  * The analytics id of an example prompt (the empty-state chips): FNV-1a 32-bit of its text as 8
@@ -364,4 +364,21 @@ export function readTiming(v, cap = TTFT_MAX_MS) {
   const ok = (ms) => Number.isInteger(ms) && ms >= 0 && ms <= cap;
   if (!ok(v.first)) return null;
   return { first: v.first, ...(ok(v.total) && v.total >= v.first ? { total: v.total } : {}) };
+}
+
+/**
+ * TRUE when a column laid out on ANOTHER model already sends `model` (null = Auto): its own model is locked by the plan or
+ * left the catalog, so renderModelSelect resolved it to this one while its id stayed (#4352, #4355). Reading only the ids,
+ * 「＋ 열 추가」 handed the same model out again and one request went twice. `auto` columns are left out: their seed is
+ * re-derived and steps aside for an explicit column.
+ */
+export function sentBySubstitute(columns, provider, model) {
+  const want = model == null ? null : String(model);
+  for (const col of columns) {
+    if (!col || col.provider !== provider || col.modelKnown !== true) continue;
+    const own = parseColId(col.id).model;
+    const sends = col.model == null ? null : String(col.model);
+    if (own != null && sends !== String(own) && sends === want) return true;
+  }
+  return false;
 }

@@ -74,7 +74,7 @@ const DEBATE_SEAT_KEY = 'debateSeat';
 const DEBATE_SEAT_OFF_KEY = 'debateSeatOff';
 import { readAttachment, pickAttachableAll, reserveAttachments, unsupportedProviders, targetsTakingFiles, providerTakesFiles, formatBytes } from './ui/compare/attachments.js';
 import { findLink, textWithoutLink, mayOfferLink, linkChipText, linkErrorText } from './ui/compare/link.js';
-import { sendMessage, localHHMM, autoGrow, bindComposer, embedHostOf, listenEmbedTheme, sendableTargets, feedbackContext, feedbackColumn, feedbackError, feedbackUrl, lockedInCatalog, lockedSuffix, exampleCode, answerTiming } from './ui/compare/helpers.js';
+import { sendMessage, localHHMM, autoGrow, bindComposer, embedHostOf, listenEmbedTheme, sendableTargets, feedbackContext, feedbackColumn, feedbackError, feedbackUrl, lockedInCatalog, lockedSuffix, sentBySubstitute, exampleCode, answerTiming } from './ui/compare/helpers.js';
 import { NARROW_MEDIA, REDUCED_MOTION_MEDIA } from './ui/compare/constants.js';
 import { installHistory } from './ui/compare/history.js';
 import { installHistorySync } from './ui/compare/history-sync.js';
@@ -2631,7 +2631,7 @@ export function mountComparePage(deps) {
         // `locked`: the plan cannot run it (#1831) — listed with 「· Pro 이상」, never picked or auto-added.
         const locked = choiceLocked(p, model);
         const entry = locked ? list.find((m) => m.id != null && String(m.id) === model) : null;
-        out.push({ id, provider: p, model, label: model == null ? t('col_picker_auto') : modelLabelOf(p, model) + (entry ? lockedSuffix(entry, t) : ''), present: has(id) || (twin != null && has(twin)), locked });
+        out.push({ id, provider: p, model, label: model == null ? t('col_picker_auto') : modelLabelOf(p, model) + (entry ? lockedSuffix(entry, t) : ''), present: has(id) || (twin != null && has(twin)) || sentBySubstitute(state.columns.values(), p, model), locked });
       }
     }
     return out;
