@@ -214,6 +214,9 @@ button:disabled { cursor: not-allowed; }
 .cmp-ready-hint, .cmp-ready-checking { margin: 0; font-size: 12px; color: var(--text-secondary); }
 .cmp-ready-hint:empty, .cmp-ready-checking:empty { display: none; }
 .cmp-ready[data-nudge] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-light); } /* U4: a single-provider send is held here */
+.cmp-ready-why { margin: 0; max-width: 640px; font-size: 12.5px; color: var(--text-secondary); line-height: 1.55; } /* 「질문 먼저」: what allowing does, before Chrome's dialog */
+/* v2 gate: with the strip on screen its one 「지금 허용하기」 is enough — the columns' quiet copies would make three of the same button. */
+body:has(#cmp-ready:not([hidden])) .cmp-perm-btn-strip { display: none; }
 /* A chip is a whole question (server pool, 2026-09-20): up to two lines with an ellipsis, at most 300px wide
    so three sit in one row from ~1000px and wrap below; the full text is the title. */
 .cmp-example-chip { display: inline-flex; align-items: center; min-height: 28px; max-width: 300px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); color: var(--text-primary); font: inherit; font-size: 12.5px; line-height: 1.4; text-align: left; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }

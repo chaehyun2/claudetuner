@@ -443,6 +443,10 @@ export const COMPARE_EVENT_NAMES = Object.freeze([
   // shown (counts + `cta`), 「모두 연결」 (`providers_n`), 「다른 AI 추가하기」 (`provider`, `action`), the single-provider
   // hold (`provider`) and 「그래도 보내기」. Every one carries `visit_id` (a per-mount random id, also on `open`/`send`).
   'onboard_arm', 'onboard_shown', 'onboard_connect_click', 'onboard_add_click', 'onboard_nudge', 'onboard_nudge_send',
+  // 「질문 먼저」 site-access funnel (ui/compare/perm-funnel.js), per visit with `visit_id`, `arm` and `kind` (v2 | base):
+  // a gate seen (`providers_n`), Chrome's prompt started (`action` strip|gate|send|row), the first send after a gate
+  // (accepted — CONSUME_OK; `reason` granted|denied|unavailable|undecided) and the page hidden before any send (`reason`).
+  'perm_seen', 'perm_ask', 'perm_send', 'perm_leave',
   // The CWS review banner (#1966): `source` (compare | debate) only. Sent WITHOUT the prefix — see below.
   ...REVIEW_EVENTS,
 ]);

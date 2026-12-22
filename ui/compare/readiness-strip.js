@@ -123,7 +123,9 @@ export function installReadinessStrip(ctx) {
    */
   function holdSingleProviderSend(text, targets) {
     const providers = new Set(targets.map((id) => (state.columns.get(id) || {}).provider).filter(Boolean));
-    if (providers.size !== 1 || !state.readinessShown) { state.nudging = false; return false; }
+    // v2: the person already answered Chrome's prompt with a no on this visit — that IS the choice;
+    // holding the send to ask again was a second wall right after the first (perm-funnel.js).
+    if (providers.size !== 1 || !state.readinessShown || (ctx.permRefused && ctx.permRefused())) { state.nudging = false; return false; }
     const key = sendKey(text, targets);
     if (bypassKey === key) { bypassKey = null; state.nudging = false; return false; }
     bypassKey = null;
@@ -160,9 +162,17 @@ export function installReadinessStrip(ctx) {
     clear(box);
     checking = null;
     const nudge = state.nudging;
-    const head = el('p', 'cmp-ready-title', nudge ? t('ready_nudge_title', PROVIDER_META[nudge.provider].label) : t(TITLE_KEY[cta]));
+    const refused = cta === READY_CTA_CONNECT && !!(ctx.permRefused && ctx.permRefused());
+    const gatedNames = r.permissionGated.map((p) => PROVIDER_META[p].label).join(t('provider_list_sep'));
+    const title = nudge ? t('ready_nudge_title', PROVIDER_META[nudge.provider].label)
+      : cta === READY_CTA_CONNECT ? t(refused ? 'ready_strip_title_refused' : TITLE_KEY[cta], gatedNames)
+        : t(TITLE_KEY[cta]);
+    const head = el('p', 'cmp-ready-title', title);
     if (nudge) box.setAttribute('data-nudge', '1'); else box.removeAttribute('data-nudge');
+    if (refused) box.setAttribute('data-refused', '1'); else box.removeAttribute('data-refused');
     box.appendChild(head);
+    // 「질문 먼저」 (perm-funnel.js): what allowing does, and what Chrome's own dialog will call it — read BEFORE the dialog.
+    if (cta === READY_CTA_CONNECT && !nudge) box.appendChild(el('p', 'cmp-ready-why', t('ready_strip_why', gatedNames)));
     const list = el('ul', 'cmp-ready-rows');
     for (const row of readinessRows(r, ctx.allColumns().map((c) => c.provider))) {
       const li = el('li', 'cmp-ready-row');
@@ -176,7 +186,7 @@ export function installReadinessStrip(ctx) {
     box.appendChild(list);
     const actions = el('div', 'cmp-ready-actions');
     if (cta === READY_CTA_CONNECT) {
-      const btn = el('button', 'cmp-btn cmp-btn-primary cmp-ready-connect', t('ready_strip_connect_all'));
+      const btn = el('button', 'cmp-btn cmp-btn-primary cmp-ready-connect', t(refused ? 'perm_gate_btn_again' : 'ready_strip_connect_all'));
       btn.type = 'button';
       const hint = el('p', 'cmp-ready-hint');
       hint.setAttribute('aria-live', 'polite');
@@ -185,7 +195,7 @@ export function installReadinessStrip(ctx) {
       btn.addEventListener('click', () => {
         // Before the request on purpose: the prompt must start in this click (requestProviderPermission's first await is the prompt).
         track('onboard_connect_click', { visit_id: visitId, providers_n: r.permissionGated.length });
-        ctx.requestProviderPermission(r.permissionGated[0], btn, hint);
+        ctx.requestProviderPermission(r.permissionGated[0], btn, hint, 'strip');
       });
       actions.appendChild(btn);
       actions.appendChild(hint);
@@ -217,7 +227,7 @@ export function installReadinessStrip(ctx) {
     if (!state.readinessShown || !r) { box.hidden = true; state.nudging = false; return; }
     const cta = readinessCta(r);
     const order = ctx.allColumns().map((c) => c.provider).join(',');
-    const next = JSON.stringify([cta, r, order, state.nudging ? state.nudging.provider : null]);
+    const next = JSON.stringify([cta, r, order, state.nudging ? state.nudging.provider : null, !!(ctx.permRefused && ctx.permRefused())]);
     if (next !== shape) { build(r, cta); shape = next; }
     if (checking) checking.textContent = state.checking ? t('gate_checking') : '';
     box.hidden = false;

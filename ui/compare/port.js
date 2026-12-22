@@ -65,6 +65,7 @@ export function installPort(ctx) {
         const first = !state.sessionStarted;
         // firstRound before the bubbles: the first question's 「공유」 names that round (#1784 U3c).
         if (first) { state.firstRound = state.roundInFlight; ctx.commitPrompt(state.question); ctx.renderQuestionBubbles(); if (!state.sessionId) state.sessionId = ctx.newSessionId(); }
+        if (first && ctx.notePermSend) ctx.notePermSend(); // perm-funnel.js: the visit's first ACCEPTED question after a site-access gate
         state.sessionStarted = true;
         state.rounds++;
         // A summary (or its retry) is ABOUT a comparison, not a new one: it leaves the active round

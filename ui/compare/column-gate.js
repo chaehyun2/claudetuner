@@ -5,6 +5,8 @@
 // ui/compare/history.js.
 
 import { PROVIDER_META, SECONDS_PER_HOUR, SECONDS_PER_DAY, GATE_PERMISSION, GATE_LOGIN, GATE_UNKNOWN, USAGE_FULL_PCT } from './constants.js';
+// The 「질문 먼저」 gate (v2, #2418 A/B `on` arm) and its funnel events.
+import { permGateMode, permReason, PERM_GATE_BASE, PERM_GATE_ASK_AT_SEND, PERM_GATE_REFUSED, PERM_GATE_SIGNIN, PERM_GATE_ALLOW_NEXT } from './perm-funnel.js';
 // The popup's gauge palette (ui/util.js is dependency-free): the mini gauges here read like the
 // overview cards — same thresholds, same colours (user request 2026-09-18).
 import { gaugeColor } from '../util.js';
@@ -184,11 +186,15 @@ export function installColumnGate(ctx) {
   async function askSitePermission(providers, via = null) {
     let granted = false;
     let unavailable = false;
+    if (ctx.notePermAsk) ctx.notePermAsk(via); // synchronous (a fire-and-forget message) — the gesture still holds
     try { granted = (await chrome.permissions.request({ origins: providers.map((p) => PROVIDER_META[p].origin) })) === true; } catch {
       unavailable = !!embedHost;
     }
+    // `reason` splits granted=false into a real no and a prompt the iframe would not show (it used to read as a refusal).
+    const reason = ctx.notePermAnswer ? ctx.notePermAnswer(granted, unavailable) : permReason(granted, unavailable);
+    const extra = ctx.visitId ? { reason, visit_id: ctx.visitId, arm: state.onboardArm || 'pending' } : { reason };
     // One event per provider the prompt covered, so the per-provider gate → grant funnel stays comparable.
-    for (const p of providers) track('permission_result', via ? { provider: p, granted, via } : { provider: p, granted });
+    for (const p of providers) track('permission_result', via ? { provider: p, granted, via, ...extra } : { provider: p, granted, ...extra });
     return { granted, unavailable };
   }
   /** The send path's 「the prompt moved to an extension tab」 line, in every column still waiting on access (#1838). */
@@ -197,7 +203,7 @@ export function installColumnGate(ctx) {
       if (col.gate && col.gate.kind === GATE_PERMISSION && col.gate.hint) col.gate.hint.textContent = t('provider_permission_tab_hint');
     }
   }
-  async function requestProviderPermission(provider, btn, hint) {
+  async function requestProviderPermission(provider, btn, hint, via = 'gate') {
     // One prompt at a time across the page (#2418 U2 Codex 1R): the readiness strip's 「모두 연결」, a
     // column gate's 「권한 허용」 and 「보내기」 (sendInitial) all share `permissionAsking`.
     if (state.disabled || state.permissionAsking) return;
@@ -207,7 +213,7 @@ export function installColumnGate(ctx) {
     try {
       // The extension's own tab is where the prompt is guaranteed when the iframe refused to show it:
       // open this page there with the same query and say so. The button stays; a retry is possible.
-      const asked = askSitePermission(providers); // synchronous start: the gesture holds
+      const asked = askSitePermission(providers, via); // synchronous start: the gesture holds
       ctx.updateControls(); // 「보내기」 waits while the prompt is open
       const { unavailable: promptUnavailable } = await asked;
       if (promptUnavailable) ctx.openInExtensionTab();
@@ -236,13 +242,18 @@ export function installColumnGate(ctx) {
     // The gate speaks through the body (title + action); the header pill stays empty so the same
     // words are not shown twice.
     ctx.setBadge(col, null);
-    if (col.gate && col.gate.kind === kind && col.gate.box.parentNode === col.body) { syncGateStatus(col); return; }
+    // v2 (「질문 먼저」): what a permission gate says depends on the page — the mode is part of its shape.
+    const mode = kind === GATE_PERMISSION ? permissionGateMode() : null;
+    if (col.gate && col.gate.kind === kind && col.gate.mode === mode && col.gate.box.parentNode === col.body) { syncGateStatus(col); return; }
+    const sameKind = !!(col.gate && col.gate.kind === kind && col.gate.box.parentNode === col.body); // a v2 mode change only: not a new gate
     clear(col.body);
     const box = el('div', 'cmp-col-state');
     box.setAttribute('data-gate', kind);
     box.appendChild(dot(col.provider));
-    const gate = { kind, box, status: null, hint: null, btn: null };
-    if (kind === GATE_PERMISSION) {
+    const gate = { kind, mode, box, status: null, hint: null, btn: null };
+    if (kind === GATE_PERMISSION && mode !== PERM_GATE_BASE) {
+      buildPermissionGateV2(col, box, gate, mode);
+    } else if (kind === GATE_PERMISSION) {
       box.appendChild(el('p', 'cmp-col-state-title', t('provider_permission_required')));
       box.appendChild(el('p', 'cmp-col-state-desc', t('provider_permission_desc', meta.label)));
       const btn = el('button', 'cmp-btn cmp-btn-primary cmp-perm-btn', permissionButtonLabel(col.provider));
@@ -279,7 +290,63 @@ export function installColumnGate(ctx) {
     col.gate = gate;
     col.body.appendChild(box);
     syncGateStatus(col);
-    track('gate_shown', { provider: col.provider, kind }); // once per gate build, not per refresh
+    if (!sameKind) track('gate_shown', { provider: col.provider, kind }); // once per gate build, not per refresh (nor per v2 mode change)
+    if (kind === GATE_PERMISSION && ctx.notePermSeen) ctx.notePermSeen();
+  }
+  /** v2: rebuild a permission gate whose mode no longer matches the page (a no, the session starting, a tab switch). */
+  function syncPermissionGates() {
+    for (const col of state.columns.values()) {
+      if (col.participated || !col.gate || col.gate.kind !== GATE_PERMISSION || col.gate.mode === PERM_GATE_BASE) continue;
+      if (col.gate.mode !== permissionGateMode()) renderColumnGate(col, GATE_PERMISSION);
+    }
+  }
+  /** The v2 permission gate's mode for the page as it is now (perm-funnel.js permGateMode). */
+  function permissionGateMode() {
+    return permGateMode({
+      v2: !!(ctx.permV2 && ctx.permV2()),
+      loggedIn: state.status ? state.status.loggedIn : null,
+      crosscheck: !(ctx.debateChosen && ctx.debateChosen()),
+      sessionStarted: !!state.sessionStarted,
+      refused: !!(ctx.permRefused && ctx.permRefused()),
+    });
+  }
+  /**
+   * v2 「질문 먼저」 permission gate (#2418 A/B `on`): no error title, no 「다시 확인」 (a focus re-reads
+   * the status by itself), and the button only where it is the way forward. Before the first
+   * cross-check send 「보내기」 asks by itself, so the gate is a calm placeholder with a quiet
+   * 「지금 허용하기」; after a no it offers 「다시 허용하기」; signed out of Claude Tuner it has no button —
+   * the sign-in notice is the one next step.
+   */
+  function buildPermissionGateV2(col, box, gate, mode) {
+    const meta = PROVIDER_META[col.provider];
+    box.setAttribute('data-perm-mode', mode);
+    const titleKey = mode === PERM_GATE_ASK_AT_SEND ? 'perm_gate_title_send' : mode === PERM_GATE_REFUSED ? 'perm_gate_title_refused' : 'perm_gate_title_allow';
+    const descKey = mode === PERM_GATE_ASK_AT_SEND ? 'perm_gate_desc_send' : mode === PERM_GATE_REFUSED ? 'perm_gate_desc_refused'
+      : mode === PERM_GATE_SIGNIN ? 'perm_gate_desc_signin' : mode === PERM_GATE_ALLOW_NEXT ? 'perm_gate_desc_next' : 'perm_gate_desc_allow';
+    box.appendChild(el('p', 'cmp-col-state-title', t(titleKey, meta.label)));
+    box.appendChild(el('p', 'cmp-col-state-desc', t(descKey, meta.label)));
+    if (mode === PERM_GATE_SIGNIN) return;
+    // 「보내기」 is the main way before the first send — the gate's button is then the quiet alternative.
+    // Before the first send the strip (when it shows) carries the ONE button: `cmp-perm-btn-strip` hides the
+    // columns' copies under it (compare.css), so a gate's button only shows where it is the sole way.
+    const quiet = mode === PERM_GATE_ASK_AT_SEND;
+    const preSend = quiet || mode === PERM_GATE_REFUSED;
+    const btn = el('button', `${quiet ? 'cmp-btn cmp-btn-sm' : 'cmp-btn cmp-btn-primary'} cmp-perm-btn${preSend ? ' cmp-perm-btn-strip' : ''}`, permissionGateButtonLabel(col.provider, mode));
+    btn.type = 'button';
+    btn.setAttribute('data-origin', meta.origin);
+    gate.btn = btn;
+    const hint = el('p', 'cmp-col-state-hint');
+    hint.setAttribute('aria-live', 'polite');
+    btn.addEventListener('click', () => requestProviderPermission(col.provider, btn, hint));
+    box.appendChild(btn);
+    box.appendChild(hint);
+    gate.hint = hint;
+  }
+  /** v2 button words: 「지금 허용하기」 beside 「보내기」, 「다시 허용하기」 after a no, else the batched label. */
+  function permissionGateButtonLabel(provider, mode) {
+    if (mode === PERM_GATE_ASK_AT_SEND) return t('perm_gate_btn_now');
+    if (mode === PERM_GATE_REFUSED) return t('perm_gate_btn_again');
+    return permissionButtonLabel(provider, 'perm_gate_btn_allow');
   }
 
   /** Item 3: the plan label under the model pill, from the status answer; hidden when the SW has none. */
@@ -368,12 +435,12 @@ export function installColumnGate(ctx) {
     if (col.gate && col.gate.status) col.gate.status.textContent = state.checking ? t('gate_checking') : '';
     // The gate is kept across status re-reads, so the label follows the set it would request now
     // (another column granted elsewhere / a column added or removed).
-    if (col.gate && col.gate.btn) col.gate.btn.textContent = permissionButtonLabel(col.provider);
+    if (col.gate && col.gate.btn) col.gate.btn.textContent = col.gate.mode && col.gate.mode !== PERM_GATE_BASE ? permissionGateButtonLabel(col.provider, col.gate.mode) : permissionButtonLabel(col.provider);
   }
   // Everything another file reaches (compare.js destructures the names it calls bare).
   Object.assign(ctx, {
     gateKindFor, checkAgainButton, providerLoginLink, permissionButtonLabel, requestProviderPermission, permissionPendingProviders, askSitePermission, notePermissionTabHint, renderColumnGate, renderPlan, countdown, usageResetAt,
-    windowText, miniGauge, renderUsage, syncGateStatus,
+    windowText, miniGauge, renderUsage, syncGateStatus, syncPermissionGates,
     // Per-column account facts over the live status (#2054 ③) — the module functions above, bound to state.
     columnFacts: (col) => columnFacts(state.status, col), columnSendOrg: (col) => columnSendOrg(state.status, col), columnAccount: (col) => columnAccount(state.status, col),
   });

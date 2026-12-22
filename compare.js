@@ -90,6 +90,7 @@ import { installDebate } from './ui/compare/debate.js';
 import { installShare } from './ui/compare/share.js';
 import { installOpenInProvider, OPEN_FROM_HEAD } from './ui/compare/open-in-provider.js';
 import { installReviewNudge, REVIEW_SOURCE_COMPARE, REVIEW_SOURCE_DEBATE } from './ui/compare/review-nudge.js';
+import { installPermFunnel } from './ui/compare/perm-funnel.js';
 import { installReadinessStrip, ONBOARD_ARM_ON } from './ui/compare/readiness-strip.js';
 import { installRoundFooter, threadless, resendable } from './ui/compare/round-footer.js';
 import { installSummaryCard } from './ui/compare/summary-card.js';
@@ -257,6 +258,7 @@ export function mountComparePage(deps) {
     roundStartedAt: null, // clock.now() at the last beginSend — analytics `round_done.ms`
     checking: false,      // a COMPARE_STATUS read is in flight (gates show 「확인 중…」)
     permissionAsking: false, // 「보내기」's site-permission prompt is open (#1838) — the send waits on it
+    permOutcome: null,    // perm-funnel.js: the last answer to Chrome's site-access prompt on this visit — granted | denied | unavailable
     notice: null,         // { kind, owner } of the notice on screen (see NOTICE_OWNER_*), null when none
     idleEnded: false,     // the keepalive stopped for lack of activity (the session then dies by itself: idle copy)
     summaryPending: null, // colId of the judge whose 「요약·비교」 FOLLOWUP awaits its CONSUME_OK / CONSUME_FAIL (C5)
@@ -486,6 +488,7 @@ export function mountComparePage(deps) {
   installOpenInProvider(ctx);
   installReviewNudge(ctx);
   installReadinessStrip(ctx); // #2418: the 「연결하기」 strip above the composer
+  installPermFunnel(ctx); // 「질문 먼저」 site-access screen (v2) + its funnel events — after the strip (visitId)
   const { historyStorage, historyUpdate, newSessionId, snapshotSession, fitEntry, persistSession, syncHistoryButton, paintHistoryList, openHistoryPanel, closeHistoryPanel, clearHistory, loadSession } = ctx;
   const { focusQuietly, clearCopyFeedback, attachCopy, copyButton, allColumns, firstColumnOf, firstAccountColumnOf, colLabel, modelLabelOf, compareMarkdown, columnMarkdown, syncCopyAll } = ctx;
   const { closePicker, togglePicker, toggleServicePicker, syncServiceButton, applyModelPick, renderPickerLabel, setColumnModel, renderModelSelect, syncModelHint, applyModels, hasAutoOption, modelsFor, columnsFor, modelsCsv, gaCol, servedModelId } = ctx;
@@ -2213,7 +2216,7 @@ export function mountComparePage(deps) {
     actionHint.setAttribute('aria-live', 'polite');
     actions.appendChild(actionHint);
     retryBtn.addEventListener('click', () => retryColumn(col.id));
-    permBtn.addEventListener('click', () => requestProviderPermission(provider, permBtn, actionHint));
+    permBtn.addEventListener('click', () => requestProviderPermission(provider, permBtn, actionHint, 'row'));
     autoBtn.addEventListener('click', () => retryColumnOnAuto(col.id));
     jumpBtn.addEventListener('click', () => {
       col.userScrolledUp = false;
@@ -3251,6 +3254,7 @@ export function mountComparePage(deps) {
     state.readiness = computeReadiness(state.status, allColumns(), state.excludeSrc, src);
     state.readinessShown = readinessVisible({ readiness: state.readiness, status: state.status, crosscheckTab: !ctx.debateChosen(), sessionStarted: state.sessionStarted, disabled: state.disabled, armOn: state.onboardArm === ONBOARD_ARM_ON });
     ctx.renderReadiness();
+    ctx.syncPermissionGates(); // v2 gate words follow a refusal / the session starting without a full renderColumns (Codex R1 후속)
   }
 
   /**
@@ -3828,7 +3832,15 @@ export function mountComparePage(deps) {
     // their plan is unknown until the site is readable; the MODELS re-list catches up after the
     // tab opens); refused / dismissed → the round goes to the columns that can take it.
     if (!debateTab() && !state.disabled && !state.sending && !state.sessionStarted && currentQuestion() && !quotaExhausted()) {
-      const pending = ctx.permissionPendingProviders();
+      // v2: after a no on this visit, 「보내기」 does not ask again — it sends to the AIs that are ready, and the
+      // gates / strip offer 「다시 허용하기」 (perm-funnel.js). The control arm keeps asking at every send.
+      // With NOTHING ready (원본 제외 hid the only one) it asks again — a 보내기 that does nothing is a dead end (Codex R1 B1).
+      // v2 signed out of Claude Tuner: no prompt — the send cannot go anyway; sendNow says to sign in (Codex R1 후속).
+      const v2 = !!(ctx.permV2 && ctx.permV2());
+      const skipAsk = v2 && (!loggedIn() || (ctx.permRefused() && currentTargets().length > 0));
+      // Signed out with nothing sendable, 보내기 would do nothing: point at the sign-in notice's button instead (Codex R2 후속).
+      if (v2 && !loggedIn() && !currentTargets().length) { const cta = noticeBox.querySelector('a, button'); if (cta) { revealNode(noticeBox); cta.focus(); } return; }
+      const pending = skipAsk ? [] : ctx.permissionPendingProviders();
       if (pending.length) {
         // What the user pressed 「보내기」 ON. If any of it changed while the prompt was open (the
         // question edited, the debate tab chosen, a link read started) the queued send is dropped,
