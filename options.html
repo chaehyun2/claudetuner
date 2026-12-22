@@ -150,8 +150,10 @@
     .status-table td { padding: 6px 0; border-top: 1px solid var(--bg-hover); font-weight: 600; color: var(--text-primary); }
     .status-table td:first-child { color: var(--text-secondary); font-weight: 400; }
     .status-table th:last-child, .status-table td:last-child { text-align: right; }
-    .app-qr { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
-    .app-qr img { flex: none; border-radius: 4px; background: #fff; }
+    .app-qr { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
+    .app-qr-store { flex: none; text-align: center; font-size: 11px; color: var(--text-muted); }
+    .app-qr img { display: block; margin: 0 auto 4px; border-radius: 4px; background: #fff; }
+    .app-qr > div { flex: 1 1 160px; min-width: 0; }
     .app-qr p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--text-primary); }
     .app-qr p.app-qr-hint { margin-top: 4px; font-size: 11px; color: var(--text-muted); }
     .dash-link { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--bg-hover); text-decoration: none; color: var(--accent); font-size: 13px; font-weight: 600; }
@@ -262,14 +264,19 @@
         <span data-i18n="btn_dashboard_link"></span>
         <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
       </a>
-      <!-- #3114 Android app on Google Play (Android only — the iOS app is not released). -->
+      <!-- #3114/#4135 phone apps on the App Store and Google Play. -->
+      <a class="dash-link" href="https://apps.apple.com/app/id6848006433" target="_blank" rel="noopener">
+        <span data-i18n="btn_ios_app_link"></span>
+        <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
+      </a>
       <a class="dash-link" href="https://play.google.com/store/apps/details?id=com.claudetuner.widget" target="_blank" rel="noopener">
         <span data-i18n="btn_android_app_link"></span>
         <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
       </a>
-      <!-- #3317 QR for the same Play URL (static asset, regenerate with scripts/gen-android-qr.py). -->
+      <!-- #3317 QR per store URL (static assets, regenerate with scripts/gen-app-qr.py). -->
       <div class="app-qr">
-        <img src="icons/android-app-qr.svg" width="96" height="96" alt="Google Play QR">
+        <span class="app-qr-store"><img src="icons/ios-app-qr.svg" width="96" height="96" alt="App Store QR"><span data-i18n="app_promo_ios"></span></span>
+        <span class="app-qr-store"><img src="icons/android-app-qr.svg" width="96" height="96" alt="Google Play QR"><span data-i18n="app_promo_android"></span></span>
         <div>
           <p data-i18n="app_promo_benefit"></p>
           <p class="app-qr-hint" data-i18n="app_promo_scan"></p>

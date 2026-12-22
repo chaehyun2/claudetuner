@@ -59,7 +59,7 @@
 
 import { makeT, resolveLang } from './ui/compare-i18n.js';
 import { createImageStore, idbBackend, imageIdsOf } from './ui/compare/image-store.js';
-import { COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, ColumnMap, PROVIDER_META, LOGIN_URL, PRO_URL, QUOTA_LOW_REMAINING, FOLLOWUP_ALL, COPY_KIND_QUESTION, COPY_KIND_COLUMN, COPY_KIND_ALL, EVENT_MSG_TYPE, SEND_KIND_SEND, SEND_KIND_FOLLOWUP, SEND_KIND_SUMMARY, SEND_KIND_RETRY, SEND_KIND_RESUME, SEND_KIND_DEBATE, SEND_KIND_DEBATE_TURN, SEND_KIND_DEBATE_MOD, RESET_MSG_TYPE, RESET_CODE_STATUS_UNAVAILABLE, FOLLOWUP_ID_BOTTOM, SVG_NS, MODEL_SOURCE_REQUESTED, FOLLOW_AT_BOTTOM_PX, AUTO_REFRESH_MIN_MS, STATUS_REPLY_TIMEOUT_MS, GATE_JOINED, NOTICE_OWNER_PAGE, NOTICE_OWNER_STATUS, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, AUTO_REFRESH_LISTENERS, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, CODE_NETWORK_ERROR, BADGE_STALLED_CLS, CODE_AUTH_REQUIRED, GATE_CODES, HISTORY_TEXT_MAX, HISTORY_SEARCH_DEBOUNCE_MS, EXAMPLE_CHIP_COUNT, EXAMPLE_Q_MAX, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, BADGE_WAITING, BADGE_UPLOADING, WAIT_TICK_MS, WAIT_ELAPSED_SHOW_MS, MS_PER_SECOND } from './ui/compare/constants.js';
+import { COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, ColumnMap, PROVIDER_META, LOGIN_URL, PRO_URL, QUOTA_LOW_REMAINING, FOLLOWUP_ALL, COPY_KIND_QUESTION, COPY_KIND_COLUMN, COPY_KIND_ALL, EVENT_MSG_TYPE, SEND_KIND_SEND, SEND_KIND_FOLLOWUP, SEND_KIND_SUMMARY, SEND_KIND_RETRY, SEND_KIND_RESUME, SEND_KIND_DEBATE, SEND_KIND_DEBATE_TURN, SEND_KIND_DEBATE_MOD, RESET_MSG_TYPE, RESET_CODE_STATUS_UNAVAILABLE, FOLLOWUP_ID_BOTTOM, SVG_NS, MODEL_SOURCE_REQUESTED, FOLLOW_AT_BOTTOM_PX, AUTO_REFRESH_MIN_MS, STATUS_REPLY_TIMEOUT_MS, GATE_JOINED, NOTICE_OWNER_PAGE, NOTICE_OWNER_STATUS, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, AUTO_REFRESH_LISTENERS, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, CODE_NETWORK_ERROR, BADGE_STALLED_CLS, CODE_AUTH_REQUIRED, GATE_CODES, HISTORY_TEXT_MAX, HISTORY_SEARCH_DEBOUNCE_MS, EXAMPLE_CHIP_COUNT, EXAMPLE_Q_MAX, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, BADGE_WAITING, BADGE_UPLOADING, WAIT_TICK_MS, WAIT_ELAPSED_SHOW_MS, SLOW_MODEL_HINT_MS, isSlowModel, MS_PER_SECOND } from './ui/compare/constants.js';
 import { ATTACH_MAX_BYTES, ATTACH_MAX_FILES, ATTACH_MAX_TOTAL_BYTES, ATTACH_ERR_READ, ATTACH_ERR_TYPE, ATTACH_ERR_COUNT } from './ui/compare/constants.js';
 import { ATTACH_ACCEPT, ATTACH_FORMATS_LABEL, attachTypeOf, isImageType } from './ui/compare/attach-types.js';
 import { FEEDBACK_URL, FEEDBACK_SOURCE, FEEDBACK_ERRORS_MAX, CODE_ABORTED } from './ui/compare/constants.js';
@@ -2314,7 +2314,23 @@ export function mountComparePage(deps) {
     const fmt = (v) => (v / MS_PER_SECOND).toFixed(1);
     return ms ? { first: fmt(ms.first), total: ms.total != null ? fmt(ms.total) : null } : null;
   }
+  /**
+   * Under the caret of a cross-check answer: the model is one that is slow to its first word (4 Neon, #4325),
+   * once it has waited SLOW_MODEL_HINT_MS in silence. No stream event marks that silence, so the ticker's own
+   * repaint drives it — and every exit from the waiting state repaints the badge, which takes it away.
+   * Not a debate turn (its own note offers a skip) nor a summary (its card has its own hint).
+   */
+  function syncSlowModelHint(col) {
+    const turn = col.turns[col.turns.length - 1];
+    const on = col.badgeKey === BADGE_WAITING && col.status === 'streaming' && col.waitingSince != null
+      && clock.now() - col.waitingSince >= SLOW_MODEL_HINT_MS && isSlowModel(col.provider, col.model)
+      && !!turn && turn.role === 'assistant' && !turn.kind && !!turn.root;
+    if (on === !!col.slowModelHint) return;
+    if (on) { col.slowModelHint = el('p', 'cmp-slow-model-hint', t('slow_model_hint')); turn.node.after(col.slowModelHint); }
+    else { col.slowModelHint.remove(); col.slowModelHint = null; }
+  }
   function paintBadge(col) {
+    syncSlowModelHint(col);
     const m = col.servedModel;
     const modelText = m ? String(m.label || m.id || '') : '';
     const showModel = !!modelText && MODEL_BADGE_KEYS.has(col.badgeKey);

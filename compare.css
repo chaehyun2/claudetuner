@@ -505,6 +505,7 @@ html[data-incognito="1"] .cmp-check-incognito { color: var(--text-primary); font
 .cmp-turn-block-assistant { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .cmp-turn-block-assistant .cmp-turn-assistant { width: 100%; min-width: 0; }
 .cmp-turn-block-assistant > .cmp-copy { margin-left: -2px; }
+.cmp-slow-model-hint { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text-secondary); }
 .cmp-turn-user { display: inline-block; max-width: 100%; font-size: 13px; color: var(--text-primary); background: var(--bg-subtle); border-radius: 12px 12px 4px 12px; padding: 7px 12px; white-space: pre-wrap; }
 .cmp-turn-assistant { min-height: 1.6em; }
 .cmp-turn-assistant.is-skipped { color: var(--text-secondary); font-size: 13px; font-style: italic; }

@@ -270,6 +270,7 @@ export const COMPARE_I18N = {
     col_uploading_n_elapsed: '파일 {0}/{1} 올리는 중 · {2}초',
     col_waiting: '응답 대기 중…',
     col_waiting_elapsed: '응답 대기 중 · {0}초',
+    slow_model_hint: '이 모델은 답을 시작하기까지 2분 넘게 걸릴 때도 있어요',
     elapsed_seconds: '{0}초',
     col_streaming: '답변 중…',
     col_done: '완료',
@@ -621,6 +622,7 @@ export const COMPARE_I18N = {
     // (DEBATE_SLOW_BY_PROVIDER `pct`, a column's first turn: `firstPct` — #2076), {2} = when THIS turn is auto-skipped, in seconds from
     // its send (that provider's `skipMs` / `firstSkipMs`, or later for a turn whose round got under way late).
     debate_slow_note: '대부분 몇 초 안에 답하지만, {0}초보다 오래 걸리는 경우가 약 {1}% 있어요. 조금 더 기다리거나 이번 차례를 건너뛸 수 있어요. ({2}초가 지나면 자동으로 건너뛰어요)',
+    debate_slow_note_model: '이 모델은 답을 시작하기까지 오래 걸리는 편이에요. {0}초를 넘기는 경우가 약 {1}%예요. 조금 더 기다리거나 이번 차례를 건너뛸 수 있어요. ({2}초가 지나면 자동으로 건너뛰어요)',
     debate_slow_skip: '이번 차례 건너뛰기',
     debate_slow_wait: '{0}초 더 기다리기',
     debate_slow_wait_all: '이 토론 내내 {0}초 더 기다리기',
@@ -1120,6 +1122,7 @@ export const COMPARE_I18N = {
     col_uploading_n_elapsed: 'Uploading file {0}/{1} · {2}s',
     col_waiting: 'Waiting for reply…',
     col_waiting_elapsed: 'Waiting · {0}s',
+    slow_model_hint: 'This model can take over 2 minutes to start answering',
     elapsed_seconds: '{0}s',
     col_streaming: 'Answering…',
     col_done: 'Done',
@@ -1452,6 +1455,7 @@ export const COMPARE_I18N = {
     debate_refused_out: 'Google kept refusing {0}, so it left this debate — it looks like a usage limit. The other AIs carry on',
     debate_refused_pause: 'Google kept refusing {0}, so the debate is paused — it looks like a usage limit. Press ▶ Continue in a while',
     debate_slow_note: 'Most turns start within a few seconds, but about {1}% take longer than {0} seconds. You can wait a little longer or skip this turn. (It\'s skipped automatically after {2} seconds.)',
+    debate_slow_note_model: 'This model is often slow to start answering: about {1}% of its turns take longer than {0} seconds. You can wait a little longer or skip this turn. (It\'s skipped automatically after {2} seconds.)',
     debate_slow_skip: 'Skip this turn',
     debate_slow_wait: 'Wait {0}s more',
     debate_slow_wait_all: 'Wait {0}s more on every turn',

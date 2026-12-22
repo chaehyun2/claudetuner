@@ -602,13 +602,26 @@ export const DEBATE_SLOW_BY_PROVIDER = Object.freeze({
   claude: Object.freeze({ skipMs: 120 * 1000, firstSkipMs: 120 * 1000, pct: 1, firstPct: 1 }),
 });
 export const DEBATE_SLOW_DEFAULT = DEBATE_SLOW_BY_PROVIDER.gemini;
+// Models slow enough to need their own row, by column id (#4325). 4 Neon is slow at the source — gemini.google.com
+// itself took 11–331 s to its first word on the same day (docs/DESIGN-gemini-web-protocol.md §12.5) — so its
+// provider's row is wrong for it twice: the note said 「약 4%」 and 60 s cut turns that were still coming.
+// Measured on prod compare_events 2026-11-24..12-22, same method as above: first n=39 >30 s 44% · later n=284
+// >30 s 59%; past 60 s, 32 later turns did answer and 30 were given up on.
+export const GEMINI_NEON_COL_ID = colIdOf('gemini', 'e6fa609c3fa255c0');
+export const DEBATE_SLOW_BY_MODEL = Object.freeze({
+  [GEMINI_NEON_COL_ID]: Object.freeze({ skipMs: 120 * 1000, firstSkipMs: 120 * 1000, pct: 59, firstPct: 44 }),
+});
+/** Whether a column's model is one measured as slow to its first word (it has its own row above). */
+export const isSlowModel = (provider, model) => Object.hasOwn(DEBATE_SLOW_BY_MODEL, colIdOf(provider, model));
+// A cross-check column on such a model says so under its caret once it has waited this long with nothing to show.
+export const SLOW_MODEL_HINT_MS = 30 * 1000;
 // The note's 「더 기다리기」 (#1943, 2026-10-07): each press moves this turn's auto-skip this much later. Not a longer
 // default — on prod 2026-09-28..10-07 a Gemini turn silent at 60 s had its first text by 120 s only ~1/3 of the
 // time (Kaplan-Meier, n=129), so a longer skip for everyone would cost ~50 s per slow turn to save a third of them.
 export const DEBATE_SLOW_WAIT_MORE_MS = 60 * 1000;
-/** The skip time and the note's share for a turn of `provider` (`first` = the column's first turn). */
-export function debateSlowFor(provider, first) {
-  const row = Object.hasOwn(DEBATE_SLOW_BY_PROVIDER, provider) ? DEBATE_SLOW_BY_PROVIDER[provider] : DEBATE_SLOW_DEFAULT;
+/** The skip time and the note's share for a turn of `provider` (`first` = the column's first turn; `model` = the column's model, null = Auto). */
+export function debateSlowFor(provider, first, model = null) {
+  const row = isSlowModel(provider, model) ? DEBATE_SLOW_BY_MODEL[colIdOf(provider, model)] : Object.hasOwn(DEBATE_SLOW_BY_PROVIDER, provider) ? DEBATE_SLOW_BY_PROVIDER[provider] : DEBATE_SLOW_DEFAULT;
   return first ? { skipMs: row.firstSkipMs, pct: row.firstPct } : { skipMs: row.skipMs, pct: row.pct };
 }
 // Under 「충분히 논의 후 결론」 (the balanced pace, 2026-09-29 user request) the moderator concludes on its

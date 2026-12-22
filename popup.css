@@ -187,7 +187,8 @@
     .app-promo-btn:hover { color: var(--text-secondary); }
     .app-promo-pop { width: min(260px, calc(100vw - 32px)); margin: auto; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); color: var(--text-primary); text-align: center; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
     .app-promo-pop::backdrop { background: rgba(0,0,0,.25); }
-    .app-promo-pop img { display: block; margin: 0 auto 10px; border-radius: 4px; background: #fff; }
+    .app-promo-stores { display: flex; justify-content: center; gap: 16px; margin-bottom: 10px; }
+    .app-promo-pop img { display: block; margin: 0 auto 4px; border-radius: 4px; background: #fff; }
     .app-promo-pop p { margin: 0 0 6px; font-size: 12px; line-height: 1.5; }
     .app-promo-pop p.app-promo-hint { font-size: 11px; color: var(--text-muted); }
     .app-promo-pop a { font-size: 12px; font-weight: 600; color: var(--accent); text-decoration: none; }
