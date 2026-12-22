@@ -300,6 +300,9 @@ export function installPort(ctx) {
         const turn = col.turns[col.turns.length - 1];
         col.status = 'error';
         col.errorCode = msg.code || 'unknown';
+        // The server's in-band number, when the SW lifted one (a Gemini 1095 refusal behind rate_limited —
+        // debate.js benchIfLimited words that turn differently, #4198). Overwritten by every ERROR.
+        col.errorInBandCode = Number.isInteger(msg.inBandCode) ? msg.inBandCode : null;
         col.errorTitle = ctx.errorTitle(msg);
         // This entire text was the provider's failure sentence, not a partial answer.
         if (col.errorCode === CODE_PROVIDER_ERROR) turn.text = '';
@@ -336,6 +339,8 @@ export function installPort(ctx) {
         // rollback cannot reach it, and rendered next to the C3 buttons that answer it.
         if (isReadiness) col.readiness = { code: col.errorCode, title: col.errorTitle, text: turn.errorText };
         track('column_error', { provider: col.provider, col: ctx.gaCol(col), code: col.errorCode, reason: typeof msg.reason === 'string' ? msg.reason : '', readiness: isReadiness });
+        // The report link carries the code (never the text) — what an inquiry like 「끊긴 건지 오류인지 모르겠다」 needs.
+        if (ctx.noteFeedbackError) ctx.noteFeedbackError(col, col.errorCode, typeof msg.reason === 'string' ? msg.reason : '', msg.inBandCode);
         return;
       }
       case 'ACTIVITY': {

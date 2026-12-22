@@ -44,7 +44,8 @@ import { PLAN_AUTO_NOTIF_PREFIX, findPlanAutoCard, planChangeUrl, cardOrgId, can
 import { cancelAutoDowngradeChatgpt } from './bg/plan-auto-chatgpt.js';
 import { collectAndSend as _collectAndSend, getLastActiveOrgId, reportSyncPauseState } from './bg/collect.js';
 import { withCollectLock } from './bg/collect-lock.js';
-import { getCadence, isCollectionPaused, setCadenceChangeHandler } from './bg/cadence-config.js';
+import { getCadence, isCollectionPaused, setCadenceChangeHandler, setOrgDroppedHandler } from './bg/cadence-config.js';
+import { signalDroppedOrg } from './bg/selorg-signal.js';
 import { collectChatGPT } from './bg/collect-chatgpt.js';
 import { getProviderState, displayableProviderError, snoozeProviderError, reportClaudeCollectSkipped } from './bg/provider-state.js';
 import { collectGemini } from './bg/collect-gemini.js';
@@ -2499,3 +2500,4 @@ setCollectAndSendRef(collectAndSend);
 // — without this the existing alarms keep their old period until an unrelated event
 // fires the reschedule.
 setCadenceChangeHandler(async () => { await updatePollAlarm(); await updateAdFlushAlarm(); });
+setOrgDroppedHandler(signalDroppedOrg);

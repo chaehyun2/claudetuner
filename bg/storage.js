@@ -1229,6 +1229,7 @@ export async function postSnapshot(config, payload, onSendFailure) {
     uuid: payload && payload.claude_org_uuid,
     provider: (payload && payload.provider) || 'claude',
     account: payload && payload.user_email,
+    weekly: payload?.seven_day?.utilization ?? null,
   });
   // Store ext_token from server (TOFU issuance or refresh). No-downgrade: a refresh that
   // returns 'ingest' must not strip a logged-in user's 'full' token (Phase 2 단계 4).

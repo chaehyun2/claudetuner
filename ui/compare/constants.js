@@ -779,3 +779,15 @@ export const FEEDBACK_COLUMN_RE = /^[a-z]+:[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 // characters; the cap is what a HEADER is worth, not a budget to fill with something else.
 export const FEEDBACK_UA_RE = /^[A-Za-z0-9 ._:;,()/-]{1,180}$/;
 export const FEEDBACK_VERSION_RE = /^[0-9]+(\.[0-9]+){0,3}$/;
+// The page's recent column failures in the report (`Errors:` line) — a column entry, then OUR error
+// code, then the SW's reason and the provider's in-band number when there was one:
+// `gemini:e6fa609c3fa255c0=no_tab/load_timeout`, `gemini:auto=in_band_error#1097`. A report that said
+// only which columns were open could not tell 「연결이 끊겼다」 from a timeout from an in-band
+// refusal (inquiry 2026-12-21, Gemini). Same rule as the lines above: every part is matched whole
+// or the entry is dropped / the part omitted — never cut. Codes and reasons are our own enums, but
+// the reason comes over a port, so it is re-checked rather than trusted.
+export const FEEDBACK_ERROR_RE = /^[a-z]+:[A-Za-z0-9][A-Za-z0-9._-]{0,63}=[a-z][a-z0-9_-]{0,39}(\/[a-z][a-z0-9_-]{0,39})?(#[0-9]{1,6})?$/;
+export const FEEDBACK_ERROR_PART_RE = /^[a-z][a-z0-9_-]{0,39}$/;
+// The newest N failures the page saw (aborts by the user are not failures). Six fits the context
+// budget with every other line at its longest.
+export const FEEDBACK_ERRORS_MAX = 6;

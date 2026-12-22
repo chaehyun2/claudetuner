@@ -456,6 +456,13 @@ export const COMPARE_EVENT_UNPREFIXED = Object.freeze([...REVIEW_EVENTS]);
 export const COMPARE_KINDS = Object.freeze(['send', 'followup', 'summary', 'retry', 'resume', 'debate', 'debate_turn', 'debate_mod', 'suggest']);
 // Kinds whose text the PAGE composed (a summary request, a debate's prompts): no question signals.
 const COMPOSED_KINDS = Object.freeze(['summary', 'debate', 'debate_turn', 'debate_mod', 'suggest']);
+// A debate's own sends. Gemini is asked to think at its site's 「Low」 level on them (2026-12-22): the site names a
+// level on every request and we sent none, while 4 Neon's debate turns took ~20 s (p50) to their first word and were
+// skipped. Whether Low is faster is read from compare_events by ext_version. A cross-check keeps sending none.
+const DEBATE_KINDS = Object.freeze(['debate', 'debate_turn', 'debate_mod']);
+export const DEBATE_GEMINI_THINKING_LEVEL = 'low';
+/** The `thinkingLevel` a column's send carries (vendor-ai v0.54.0), or null for the provider's own. */
+export const thinkingLevelFor = (provider, kind) => (provider === 'gemini' && DEBATE_KINDS.includes(kind) ? DEBATE_GEMINI_THINKING_LEVEL : null);
 // The only kind a FOLLOWUP{fresh} may carry (runSend): the suggested-question send asks in a throwaway conversation.
 export const FRESH_KIND = 'suggest';
 // Bounds on what the consume / outcome bodies carry (the server validates the same caps; a body
@@ -3981,7 +3988,7 @@ export function createCompareController({
     // passed on EVERY send, so the client's conversation always runs on what the page shows.
     // `attachments` = the round's files (normalizeSendAttachments), the SAME array for every
     // column: each client uploads its own copy to its own site, and none of them mutates it.
-    async function sendOne(col, text, mayOpenTab, sendSignal, attachments = []) {
+    async function sendOne(col, text, mayOpenTab, sendSignal, attachments = [], thinkingLevel = null) {
       const { id: colId, provider, model } = col;
       // Names and sizes only — the bytes never reach a log line.
       if (attachments.length > 0) logInfo(provider, 'attachments', { col: colId, files: attachments.map((a) => ({ name: a.name, type: a.type, bytes: a.bytes })) });
@@ -4070,6 +4077,7 @@ export function createCompareController({
           {
             mayOpenTab: mayOpenTab === true,
             model,
+            thinkingLevel,
             // Only the three fields the package reads — `bytes` is this module's own bookkeeping
             // and has no meaning on the other side of the call.
             attachments: attachments.map((a) => ({ name: a.name, type: a.type, data: a.data })),
@@ -4474,7 +4482,7 @@ export function createCompareController({
           for (const col of ready) postError(col, SW_CODES.ABORTED, 'stopped before send', null);
         } else {
           // A Slack cross-check asks for Slack-friendly formatting (cseAnswerPrompt); the page still shows the question as asked.
-          await Promise.all(ready.map((col) => sendOne(col, cseJob ? cseAnswerPrompt(textFor(col)) : textFor(col), mayOpenTab, send.signal, attachments)));
+          await Promise.all(ready.map((col) => sendOne(col, cseJob ? cseAnswerPrompt(textFor(col)) : textFor(col), mayOpenTab, send.signal, attachments, thinkingLevelFor(col.provider, message.kind))));
         }
         post({ type: PORT_MSG.ALL_DONE });
         // Still pending after the CONSUME_OK refresh (it ran while the tab was still loading, say):

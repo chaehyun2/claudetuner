@@ -62,7 +62,7 @@ import { createImageStore, idbBackend, imageIdsOf } from './ui/compare/image-sto
 import { COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, ColumnMap, PROVIDER_META, LOGIN_URL, PRO_URL, QUOTA_LOW_REMAINING, FOLLOWUP_ALL, COPY_KIND_QUESTION, COPY_KIND_COLUMN, COPY_KIND_ALL, EVENT_MSG_TYPE, SEND_KIND_SEND, SEND_KIND_FOLLOWUP, SEND_KIND_SUMMARY, SEND_KIND_RETRY, SEND_KIND_RESUME, SEND_KIND_DEBATE, SEND_KIND_DEBATE_TURN, SEND_KIND_DEBATE_MOD, RESET_MSG_TYPE, RESET_CODE_STATUS_UNAVAILABLE, FOLLOWUP_ID_BOTTOM, SVG_NS, MODEL_SOURCE_REQUESTED, FOLLOW_AT_BOTTOM_PX, AUTO_REFRESH_MIN_MS, STATUS_REPLY_TIMEOUT_MS, GATE_JOINED, NOTICE_OWNER_PAGE, NOTICE_OWNER_STATUS, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, AUTO_REFRESH_LISTENERS, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, CODE_NETWORK_ERROR, BADGE_STALLED_CLS, CODE_AUTH_REQUIRED, GATE_CODES, HISTORY_TEXT_MAX, HISTORY_SEARCH_DEBOUNCE_MS, EXAMPLE_CHIP_COUNT, EXAMPLE_Q_MAX, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, BADGE_WAITING, BADGE_UPLOADING, WAIT_TICK_MS, WAIT_ELAPSED_SHOW_MS, MS_PER_SECOND } from './ui/compare/constants.js';
 import { ATTACH_MAX_BYTES, ATTACH_MAX_FILES, ATTACH_MAX_TOTAL_BYTES, ATTACH_ERR_READ, ATTACH_ERR_TYPE, ATTACH_ERR_COUNT } from './ui/compare/constants.js';
 import { ATTACH_ACCEPT, ATTACH_FORMATS_LABEL, attachTypeOf, isImageType } from './ui/compare/attach-types.js';
-import { FEEDBACK_URL, FEEDBACK_SOURCE } from './ui/compare/constants.js';
+import { FEEDBACK_URL, FEEDBACK_SOURCE, FEEDBACK_ERRORS_MAX, CODE_ABORTED } from './ui/compare/constants.js';
 import { PROFILE_PHOTO_KEY, profilePhotoFor } from './bg/profile-photo.js';
 import { MODE_DEBATE, MODE_CROSSCHECK, pickDebateDefault, repickSeat, seatToAdd } from './ui/compare/debate-core.js';
 // storage.sync key of each tab's column layout (see syncStorage below).
@@ -74,7 +74,7 @@ const DEBATE_SEAT_KEY = 'debateSeat';
 const DEBATE_SEAT_OFF_KEY = 'debateSeatOff';
 import { readAttachment, pickAttachableAll, reserveAttachments, unsupportedProviders, targetsTakingFiles, providerTakesFiles, formatBytes } from './ui/compare/attachments.js';
 import { findLink, textWithoutLink, mayOfferLink, linkChipText, linkErrorText } from './ui/compare/link.js';
-import { sendMessage, localHHMM, autoGrow, bindComposer, embedHostOf, listenEmbedTheme, sendableTargets, feedbackContext, feedbackColumn, feedbackUrl, lockedInCatalog, lockedSuffix, exampleCode, answerTiming } from './ui/compare/helpers.js';
+import { sendMessage, localHHMM, autoGrow, bindComposer, embedHostOf, listenEmbedTheme, sendableTargets, feedbackContext, feedbackColumn, feedbackError, feedbackUrl, lockedInCatalog, lockedSuffix, exampleCode, answerTiming } from './ui/compare/helpers.js';
 import { NARROW_MEDIA, REDUCED_MOTION_MEDIA } from './ui/compare/constants.js';
 import { installHistory } from './ui/compare/history.js';
 import { installHistorySync } from './ui/compare/history-sync.js';
@@ -251,6 +251,8 @@ export function mountComparePage(deps) {
     // analytics, never in a prompt or a history entry.
     feedbackName: '',
     feedbackEmail: '',
+    // The newest column failures this page saw, as feedbackError() entries — codes only, never text.
+    feedbackErrors: [],
     mePhoto: null,
     roundStartedAt: null, // clock.now() at the last beginSend — analytics `round_done.ms`
     checking: false,      // a COMPARE_STATUS read is in flight (gates show 「확인 중…」)
@@ -726,6 +728,7 @@ export function mountComparePage(deps) {
       columns: feedbackColumns(),
       quota: feedbackQuotaText(),
       rounds: state.rounds,
+      errors: state.feedbackErrors,
       src: src || '',
       ua: nav && typeof nav.userAgent === 'string' ? nav.userAgent : '',
     });
@@ -780,7 +783,15 @@ export function mountComparePage(deps) {
     track('feedback_open', { framed: !!embedHost, rounds: state.rounds });
   });
   syncFeedbackLink();
-  Object.assign(ctx, { syncFeedbackLink, feedbackColumns, feedbackQuotaText });
+  /** Records one column failure for the report (port.js ERROR) — a user's stop is not one. */
+  function noteFeedbackError(col, code, reason, inBandCode) {
+    if (!col || code === CODE_ABORTED) return;
+    const entry = feedbackError(feedbackColumn(parseColId(col.id).provider, col.model), code, reason, inBandCode);
+    if (!entry) return;
+    state.feedbackErrors = [...state.feedbackErrors, entry].slice(-FEEDBACK_ERRORS_MAX);
+    syncFeedbackLink();
+  }
+  Object.assign(ctx, { syncFeedbackLink, feedbackColumns, feedbackQuotaText, noteFeedbackError });
 
   const noticeBox = el('div', 'cmp-notices');
   noticeBox.id = 'cmp-notices';

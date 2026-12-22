@@ -65,6 +65,11 @@ function streamKey(ref) {
 let _onChange = null;
 export function setCadenceChangeHandler(fn) { _onChange = fn; }
 
+// Told about every dropped snapshot (bg/selorg-signal.js). Injected for the same reason: that module
+// imports storage.js, which imports this one.
+let _onOrgDropped = null;
+export function setOrgDroppedHandler(fn) { _onOrgDropped = fn; }
+
 // Accept only finite, NON-NEGATIVE numbers; everything else (null/NaN/string/negative)
 // is rejected so a malformed server value can never break the cadence math — it just
 // falls back to the default for that field. A negative floor would otherwise make
@@ -239,6 +244,8 @@ export async function applyServerCadence(response, now = Date.now(), streamRef =
   // being dropped, so the popup can say so. The drop was invisible on the client until now —
   // the POST returns 200 and the extension carried on as though the snapshot had been stored.
   await recordCapDrop(response, streamRef);
+  // Not awaited: it may go to the network, and the collection cycle must not wait for it.
+  if (response.skip_org && streamRef && _onOrgDropped) _onOrgDropped(streamRef);
   // Piggyback: the server reads cf.country and returns it on POST responses so the
   // ad-server targeting filter (usage-shared.js) has a country signal without any
   // extra Worker call (design §3.2/§4). Cache it here — the shared POST chokepoint.

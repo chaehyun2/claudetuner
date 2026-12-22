@@ -1427,7 +1427,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // primary/extra paths POST via authedFetch directly (not postSnapshot), so they
       // need their own call — postSnapshot's call covers only ChatGPT/Gemini. Paths
       // are disjoint (Claude→authedFetch, providers→postSnapshot) so no double-apply.
-      await applyServerCadence(result, Date.now(), { uuid: bestOrg?.uuid, provider: 'claude', account: body && body.user_email });
+      await applyServerCadence(result, Date.now(), { uuid: bestOrg?.uuid, provider: 'claude', account: body && body.user_email, weekly: body?.seven_day?.utilization ?? null });
 
       // Save review nudge state
       if (result.review_nudge) {
@@ -1957,7 +1957,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
                 // that would strand it at full cadence forever. Consume it here, scoped to
                 // THIS org's stream. Failure is non-fatal (cadence stays as-is).
                 follow.push(r.json()
-                  .then(body => applyServerCadence(body, Date.now(), { uuid: extraOrg.uuid, provider: 'claude', account: userEmail }))
+                  .then(body => applyServerCadence(body, Date.now(), { uuid: extraOrg.uuid, provider: 'claude', account: userEmail, weekly: extraUsage.seven_day?.utilization ?? null }))
                   .catch(() => {}));
                 // Returned so the tracked chain settles only after these writes (#2210).
                 return Promise.allSettled(follow);

@@ -35,7 +35,8 @@ export function sanitizeVatNotices(raw) {
       && typeof x.company_name === 'string' && x.company_name && (x.claude === true || x.chatgpt === true))
     .slice(0, LIST_MAX)
     .map((x) => ({ org_id: x.org_id, org_name: text(x.org_name, 100), company_name: text(x.company_name, 100), business_no: x.business_no,
-      requested_at: text(x.requested_at, 40), claude: x.claude === true, chatgpt: x.chatgpt === true }));
+      requested_at: text(x.requested_at, 40), claude: x.claude === true, chatgpt: x.chatgpt === true,
+      ...(x.chatgpt === true && typeof x.chatgpt_until === 'string' ? { chatgpt_until: x.chatgpt_until.slice(0, 40) } : {}) }));
 }
 
 /**
@@ -45,9 +46,14 @@ export function sanitizeVatNotices(raw) {
  */
 export function visibleVatNotices(stored, email, now = Date.now()) {
   if (!stored || !email || stored.me !== email || !Array.isArray(stored.notices)) return [];
-  return stored.notices.filter((n) => {
+  return stored.notices.flatMap((n) => {
     const at = Date.parse(n?.requested_at);
-    return Number.isFinite(at) && now - at <= CARD_MS;
+    if (!Number.isFinite(at) || now - at > CARD_MS) return [];
+    // #4229: the server stops counting a ChatGPT verdict nobody re-read (14 days, CHATGPT_VAT_FRESH_MS) and says when
+    // (`chatgpt_until`). Past it the stored card drops its ChatGPT part — the whole card when nothing else is left.
+    const until = Date.parse(n?.chatgpt_until);
+    if (!n.chatgpt || !Number.isFinite(until) || now <= until) return [n];
+    return n.claude ? [{ ...n, chatgpt: false }] : [];
   });
 }
 

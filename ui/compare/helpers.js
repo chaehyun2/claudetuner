@@ -3,7 +3,7 @@
 // textarea) and close over nothing of mountComparePage(). Bodies as they were in compare.js;
 // compare.js re-exports the public ones (listenEmbedTheme, sendableTargets, localHHMM).
 
-import { COMPARE_PROVIDERS, COMPOSER_MAX_HEIGHT, EMBED_THEME_LIGHT, EMBED_THEME_DARK, FEEDBACK_CONTEXT_FIELD, FEEDBACK_CONTEXT_MAX, FEEDBACK_MODEL_UNKNOWN, FEEDBACK_COLUMN_RE, FEEDBACK_UA_RE, FEEDBACK_VERSION_RE, MODEL_ID_RE, STAGE_SEND_START, STAGE_FIRST_CHUNK, STAGE_STREAM_DONE, TTFT_MAX_MS } from './constants.js';
+import { COMPARE_PROVIDERS, COMPOSER_MAX_HEIGHT, EMBED_THEME_LIGHT, EMBED_THEME_DARK, FEEDBACK_CONTEXT_FIELD, FEEDBACK_CONTEXT_MAX, FEEDBACK_MODEL_UNKNOWN, FEEDBACK_COLUMN_RE, FEEDBACK_UA_RE, FEEDBACK_VERSION_RE, FEEDBACK_ERROR_RE, FEEDBACK_ERROR_PART_RE, MODEL_ID_RE, STAGE_SEND_START, STAGE_FIRST_CHUNK, STAGE_STREAM_DONE, TTFT_MAX_MS } from './constants.js';
 
 /**
  * The analytics id of an example prompt (the empty-state chips): FNV-1a 32-bit of its text as 8
@@ -213,6 +213,18 @@ export function feedbackColumn(provider, model, providers = COMPARE_PROVIDERS) {
   return `${provider}:${feedbackValid(model, MODEL_ID_RE) || FEEDBACK_MODEL_UNKNOWN}`;
 }
 
+/**
+ * One failure as `<column>=<code>[/<reason>][#<in-band number>]` for the report's `Errors:` line,
+ * or '' when the column or the code is not shaped like ours. An unshaped reason / number is
+ * omitted on its own — the code alone is still most of the answer.
+ */
+export function feedbackError(column, code, reason, inBandCode) {
+  if (!feedbackValid(column, FEEDBACK_COLUMN_RE) || !feedbackValid(code, FEEDBACK_ERROR_PART_RE)) return '';
+  const r = feedbackValid(reason, FEEDBACK_ERROR_PART_RE);
+  const n = Number.isInteger(inBandCode) && inBandCode >= 0 && inBandCode < 1e6 ? `#${inBandCode}` : '';
+  return `${column}=${code}${r ? `/${r}` : ''}${n}`;
+}
+
 export function feedbackContext(info, max = FEEDBACK_CONTEXT_MAX) {
   const i = info || {};
   // 🔴 RE-CHECKED HERE, not trusted from the caller. feedbackColumn() builds these, but this
@@ -220,6 +232,8 @@ export function feedbackContext(info, max = FEEDBACK_CONTEXT_MAX) {
   // invariant — the guard caught a raw `'x\ny'` forging a line the moment validation lived only
   // at the call site (Codex 2R, self-inflicted by the 2R fix).
   const cols = (Array.isArray(i.columns) ? i.columns : []).filter((c) => feedbackValid(c, FEEDBACK_COLUMN_RE));
+  // Re-checked here too (same reason as `cols`). Absent = the caller did not say → no line.
+  const errs = Array.isArray(i.errors) ? i.errors.filter((e) => feedbackValid(e, FEEDBACK_ERROR_RE)) : null;
   const pairs = [
     ['Surface', 'AI Cross-Check (beta)'],
     ['Extension', feedbackValid(i.version, FEEDBACK_VERSION_RE)],
@@ -232,6 +246,8 @@ export function feedbackContext(info, max = FEEDBACK_CONTEXT_MAX) {
     ['Columns', cols.length ? cols.join(', ') : 'none'],
     ['Quota', i.quota],
     ['Rounds', Number.isFinite(i.rounds) ? String(i.rounds) : null],
+    // What failed, newest last — `none` means this page saw no failure (a reload starts over).
+    ['Errors', errs ? (errs.length ? errs.join(', ') : 'none') : null],
     ['Asked from', COMPARE_PROVIDERS.includes(i.src) ? i.src : ''],
     ['UA', feedbackValid(i.ua, FEEDBACK_UA_RE)],
   ];
