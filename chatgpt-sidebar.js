@@ -870,7 +870,7 @@
   // (collectedOrgs is left out: it changes on every collection, so it re-asks only while a card is in
   // play, see onStorageChanged.)
   // serverSyncPaused / authBlocked: isServerSyncStalled() drops every card while either holds (R4-B4).
-  const PROMO_LOCAL_KEYS = ['extToken', 'cgPromo', 'cgPromoPlanPreview', 'papNudgeDismissedAt', 'serverSyncPaused', 'authBlocked'];
+  const PROMO_LOCAL_KEYS = ['extToken', 'cgPromo', 'cgPromoPlanPreview', 'papNudgeDismissedAt', 'serverSyncPaused', 'authBlocked', 'rpAutoWords', 'rpAutoOffs'];
   const PROMO_SYNC_KEYS = ['rpAutoChatgpt'];
 
   function updateBellBadge() {

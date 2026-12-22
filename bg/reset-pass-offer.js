@@ -8,7 +8,7 @@
 //
 // GA: bg/cg-promo.js's promo_click with card = rp_offer, surface = <service>_sidebar.
 import { RP_AUTO_ENABLED, RP_AUTO_PROVIDERS, RP_AUTO_DEFAULTS } from './constants.js';
-import { RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
+import { effectiveAutoPrefs, RP_AUTO_LOCAL_DEFAULTS, RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
 import { holdsAny, liveResetPasses } from './reset-pass-model.js';
 import { loginProvenTokenEmail } from './skill-update-server.js';
 import { isServerSyncStalled } from './server-reach.js';
@@ -45,20 +45,20 @@ export async function readRpOffer(provider, resetPasses) {
   try {
     const hideKey = rpOfferHideKey(provider);
     const [local, sync, stalled, email] = await Promise.all([
-      chrome.storage.local.get({ account_deleted: false, [hideKey]: null }),
+      chrome.storage.local.get({ account_deleted: false, [hideKey]: null, ...RP_AUTO_LOCAL_DEFAULTS }),
       chrome.storage.sync.get(RP_AUTO_DEFAULTS),
       isServerSyncStalled(),
       loginProvenTokenEmail(), // what the server lease of a spend asks for (bg/reset-pass-auto.js)
     ]);
     return rpOfferEligible({
-      provider, resetPasses, sync, hidden: local[hideKey],
+      provider, resetPasses, sync: effectiveAutoPrefs({ sync, local, email: email?.toLowerCase() }), hidden: local[hideKey],
       signedIn: !!email && local.account_deleted !== true, stalled, now: Date.now(),
     });
   } catch { return false; }
 }
 
-// Sync paused, login blocked, account deleted (bg/server-reach.js, bg/block-state.js).
-const RP_OFFER_STATE_KEYS = ['serverSyncPaused', 'authBlocked', 'account_deleted'];
+// Sync paused, login blocked, account deleted (bg/server-reach.js, bg/block-state.js); the switches set from the phone app.
+const RP_OFFER_STATE_KEYS = ['serverSyncPaused', 'authBlocked', 'account_deleted', ...Object.keys(RP_AUTO_LOCAL_DEFAULTS)];
 /** PURE. Does this storage change alter whether the offer is drawn? (→ the open panels re-ask) */
 export function rpOfferChanged(changes, area) {
   return (area === 'sync' && Object.values(RP_AUTO_PREF_KEYS).some((k) => changes[k]))

@@ -269,6 +269,102 @@ export function planAutoRun({ orgs, prefs, state, history, presence, nowMs, canC
   return out;
 }
 
+// ── The same switches set from the phone app (#4390) ──────────────────────────────────────────────
+//
+// The server holds the account's last word (services/rp-auto-remote.ts); this browser keeps the list it last heard, per account,
+// and lays it over the switches without changing them. 🔴
+//   - "on" from the app is only a reason to ask: the lease names the word (`app_ms`) and the server grants it only while that
+//     is still the account's word — an old list, another account or a removed link can never use a pass;
+//   - "off" waiting to be told counts here at once, whatever the list says. Turned off while signed out: for whoever signs in next;
+//   - a server that names no list (the feature is off there) has not heard an "off" either: it goes on waiting, is not told every
+//     cycle, and does not stand against the switch being turned on again on another computer;
+//   - a switch turned off under an "on" from the app wins too (another computer, an older version: no list is needed to stop).
+
+export const RP_AUTO_WORDS_KEY = 'rpAutoWords';   // { [email]: { claude?: { on, set_ms, bare }, chatgpt?: … } }
+export const RP_AUTO_OFFS_KEY = 'rpAutoOffs';     // { claude?: { [email | '*']: id }, chatgpt?: … }
+export const RP_AUTO_MOVE_KEY = 'rpAutoMove';     // changes with every move of a switch here
+export const RP_AUTO_NOLIST_KEY = 'rpAutoNoList';  // true = the server's last answer named no list
+export const RP_AUTO_LOCAL_DEFAULTS = Object.freeze({ [RP_AUTO_WORDS_KEY]: null, [RP_AUTO_OFFS_KEY]: null, [RP_AUTO_MOVE_KEY]: null, [RP_AUTO_NOLIST_KEY]: false });
+const ANYONE = '*';
+const UNWRITTEN = '!';   // the switch itself is not turned off yet (or could not be): it says nothing about a later "on"
+const PROVIDERS = Object.keys(RP_AUTO_PREF_KEYS);
+
+/** The "off"s waiting that count for `email`: `{ provider: { [who]: id } }`. */
+export function offsFor(offs, email) {
+  const out = {};
+  for (const p of PROVIDERS) {
+    const mine = Object.entries(offs?.[p] || {}).filter(([who]) => who === ANYONE || who === email);
+    if (mine.length) out[p] = Object.fromEntries(mine);
+  }
+  return out;
+}
+
+/** Adds the waiting "off" of `email` (null = signed out), or drops what a switch turned on again makes void. */
+export function waitOff(offs, provider, email, off) {
+  const { [email || ANYONE]: _mine, [ANYONE]: any, ...rest } = offs?.[provider] || {};
+  return { ...offs, [provider]: off ? { ...rest, ...(any ? { [ANYONE]: any } : {}), [email || ANYONE]: `${UNWRITTEN}${Date.now()}.${Math.random()}` } : rest };
+}
+/** …once the switch itself is written. */
+export const writtenOff = (offs, provider) => ({ ...offs, [provider]: Object.fromEntries(Object.entries(offs?.[provider] || {}).map(([who, id]) => [who, id.replace(UNWRITTEN, '')])) });
+
+/** The services whose switch itself could not be turned off yet, though the person did (`offs` = offsFor's answer). */
+export const unwrittenOffs = (offs) => Object.keys(offs).filter((p) => Object.values(offs[p]).some((id) => id.startsWith(UNWRITTEN)));
+
+/** Without the ones the server has now taken (`told` = offsFor's answer when they were sent) — never one the switch still contradicts. */
+export function forgetOffs(offs, told) {
+  return Object.fromEntries(PROVIDERS.map((p) => [p, Object.fromEntries(Object.entries(offs?.[p] || {}).filter(([who, id]) => told[p]?.[who] !== id || id.startsWith(UNWRITTEN)))]));
+}
+
+const wordsFor = (words, email) => (email && words && Object.hasOwn(words, email) && words[email]) || {};
+
+/** One service's switch for `email`: `{ on, app_ms }` — `app_ms` = the app's word it is on by, null when on by the switch. */
+function switchOf({ sync, local, email }, provider) {
+  const bare = sync?.[RP_AUTO_PREF_KEYS[provider]] === true;
+  const noList = local?.[RP_AUTO_NOLIST_KEY] === true, off = offsFor(local?.[RP_AUTO_OFFS_KEY], email)[provider];
+  if (off) return { on: noList && bare && !Object.values(off).some((id) => id.startsWith(UNWRITTEN)), app_ms: null };
+  const w = wordsFor(local?.[RP_AUTO_WORDS_KEY], email)[provider];
+  if (!w || (noList && w.on)) return { on: bare, app_ms: null };
+  const on = w.on === true && !(w.bare === true && !bare);
+  return { on, app_ms: on ? w.set_ms : null };
+}
+
+/** The switches as they count for `email`, in RP_AUTO_PREF_KEYS' shape. */
+export const effectiveAutoPrefs = (state) => Object.fromEntries(PROVIDERS.map((p) => [RP_AUTO_PREF_KEYS[p], switchOf(state, p).on]));
+/** `{ provider: app_ms }` for the ones on by the app's word. */
+export const appWordsInUse = (state) => Object.fromEntries(PROVIDERS.map((p) => [p, switchOf(state, p).app_ms]).filter(([, ms]) => ms));
+
+/**
+ * The server's list as this browser keeps it. No list → what was heard stays (an "on" is not used meanwhile, but what its `bare`
+ * says of a switch turned off since is still needed when the list is back), but for an "off" of `turnedOn`, just turned on here.
+ */
+export function hearWords({ words, sync, email, auto, turnedOn = null }) {
+  const had = wordsFor(words, email), out = {};
+  if (!Array.isArray(auto)) {
+    for (const p of PROVIDERS) {
+      if (!had[p] || (p === turnedOn && !had[p].on)) continue;
+      // Turned on here over an "on": the switch under it is on now, and turned off later it must still win (R7-B1).
+      out[p] = p === turnedOn ? { ...had[p], bare: true } : had[p];
+    }
+    return { ...words, [email]: out };
+  }
+  for (const w of auto) {
+    if (!w || !PROVIDERS.includes(w.provider) || typeof w.on !== 'boolean' || !(Number.isSafeInteger(w.set_ms) && w.set_ms > 0)) continue;
+    const old = had[w.provider];
+    // `bare` = the switch under it when this word was first heard.
+    out[w.provider] = { on: w.on, set_ms: w.set_ms, bare: old?.set_ms === w.set_ms ? old.bare : sync?.[RP_AUTO_PREF_KEYS[w.provider]] === true };
+  }
+  return { ...words, [email]: out };
+}
+
+/** What to tell the server, and its signature — sent when that changes. Without a word from the app it is the one older versions stored. */
+export function autoReport(state) {
+  const prefs = effectiveAutoPrefs(state), applied = appWordsInUse(state);
+  const body = Object.fromEntries(PROVIDERS.map((p) => [p, prefs[RP_AUTO_PREF_KEYS[p]]]));
+  const onOff = PROVIDERS.map((p) => (body[p] ? 1 : 0)).join('');
+  const any = Object.keys(applied).length > 0;
+  return { sig: any ? `${onOff}|${PROVIDERS.map((p) => applied[p] || 0).join(',')}|${state.email}` : onOff, body: { ...body, ...(any ? { applied } : {}) } };
+}
+
 // ── Reservations (#4181): a pass the person asked for from the phone app ──────────────────────────
 //
 // The tap was the consent for that ONE pass, so no opt-in toggle is read here. The person decided on a reading, though,

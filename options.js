@@ -490,10 +490,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       }).catch(() => {});
       // #3405 reset-pass auto-use: shown only while the feature is enabled; each box writes its own
       // key the moment it changes (no autoSave — that would re-save it with every other setting).
-      import('./bg/constants.js').then(async ({ RP_AUTO_ENABLED, RP_AUTO_DEFAULTS, RP_AUTO_PROVIDERS }) => {
+      Promise.all([import('./bg/constants.js'), import('./bg/reset-pass-auto-policy.js'), import('./bg/reset-pass-auto-remote.js')]).then(async ([
+        { RP_AUTO_ENABLED, RP_AUTO_PROVIDERS }, { effectiveAutoPrefs, RP_AUTO_LOCAL_DEFAULTS }, { autoAccount, markAutoSwitch, readAutoState, tellAutoSwitch }]) => {
         if (!RP_AUTO_ENABLED) return;
-        const cur = await chrome.storage.sync.get(RP_AUTO_DEFAULTS);
+        // As it counts for the signed-in account: the phone app sets the same switches (#4390).
+        const read = async () => effectiveAutoPrefs({ ...await readAutoState(), email: await autoAccount() });
+        const cur = await read();
         for (const id of ['grp-smart-reset', 'toc-smart-reset']) document.getElementById(id).hidden = false;
+        const boxes = [];
+        const redraw = () => read().then((v) => { for (const [cb, k] of boxes) cb.checked = v[k] === true; }).catch(() => {});
+        // Written down at once, one after the other; told one at a time, in the order they were made — the server goes by that.
+        let marks = Promise.resolve(), tells = Promise.resolve(), waiting = 0;
         // Only services with a spend consumer get a toggle; the others' rows stay hidden.
         for (const [p, id, k] of [['claude', 'rp-auto-claude', 'rpAutoClaude'], ['chatgpt', 'rp-auto-chatgpt', 'rpAutoChatgpt']]) {
           if (!RP_AUTO_PROVIDERS.includes(p)) continue;
@@ -501,8 +508,20 @@ document.addEventListener('DOMContentLoaded', async () => {
           const cb = document.getElementById(id);
           cb.checked = cur[k] === true;
           cb.disabled = false;
-          cb.addEventListener('change', () => { chrome.storage.sync.set({ [k]: cb.checked === true }); });
+          boxes.push([cb, k]);
+          cb.addEventListener('change', () => {
+            const on = cb.checked === true;
+            waiting++;
+            // Drawn again after: turning on over an "off" from the app needs the server, and may not have reached it.
+            const marked = marks = marks.then(() => markAutoSwitch(p, on)).catch(() => null);
+            tells = tells.then(() => marked).then((email) => tellAutoSwitch(p, on, email)).catch(() => {}).then(() => { if (--waiting === 0) return redraw(); });
+          });
         }
+        // Changed from the phone app or another computer, or another account signed in, while this page is open.
+        chrome.storage.onChanged.addListener((ch, area) => {
+          const keys = area === 'sync' ? boxes.map(([, k]) => k) : area === 'local' ? ['extToken', ...Object.keys(RP_AUTO_LOCAL_DEFAULTS)] : [];
+          if (waiting === 0 && keys.some((k) => ch[k])) redraw();
+        });
       }).catch(() => {});
       updateBadgePreview();
       updateNotifyExamples();

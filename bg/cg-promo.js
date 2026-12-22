@@ -34,7 +34,7 @@
 //   promo_click    — its button pressed (the target opened)
 //   promo_dismiss  — × pressed
 import { RP_AUTO_ENABLED, RP_AUTO_PROVIDERS, RP_AUTO_DEFAULTS } from './constants.js';
-import { RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
+import { effectiveAutoPrefs, RP_AUTO_LOCAL_DEFAULTS, RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
 import { holdsAutoUsablePass } from './reset-pass-offer.js';
 import { extTokenEmailRaw } from './ext-token-claims.js';
 import { isServerSyncStalled } from './server-reach.js';
@@ -164,11 +164,12 @@ export function createCgPromo({ chrome, sendGAEvent, now = () => Date.now(), sta
   const features = { rpAuto: RP_AUTO_ENABLED === true && RP_AUTO_PROVIDERS.includes('chatgpt') };
 
   async function cards() {
-    const [local, sync, st] = await Promise.all([
-      chrome.storage.local.get(CG_PROMO_LOCAL_DEFAULTS),
+    const [local, bare, st] = await Promise.all([
+      chrome.storage.local.get({ ...CG_PROMO_LOCAL_DEFAULTS, ...RP_AUTO_LOCAL_DEFAULTS }),
       chrome.storage.sync.get(RP_AUTO_DEFAULTS),
       Promise.resolve(stalled()).catch(() => true),
     ]);
+    const sync = effectiveAutoPrefs({ sync: bare, local, email: extTokenEmailRaw(local.extToken)?.toLowerCase() });
     return { local, stalled: st === true, list: cgPromoCards({ local, sync, stalled: st === true, features, now: now() }) };
   }
   // Keep the plan preview fresh without the popup (#3866). Never awaited by `eligible` (the sidebar waits on that

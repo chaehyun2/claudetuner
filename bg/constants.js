@@ -132,6 +132,7 @@ export const RP_NOTIFY_DEFAULTS = Object.freeze({ notifyRpExpiry: true, notifyRp
 // #3405 — reset-pass auto-use opt-in per service (storage.sync, keys = RP_AUTO_PREF_KEYS in
 // bg/reset-pass-auto-policy.js). Both OFF: spending a pass cannot be undone, so only an explicit
 // opt-in does it. ONE literal for the service worker and the options page.
+// 🔴 The phone app can set them too (#4390): read them with effectiveAutoPrefs (bg/reset-pass-auto-policy.js), never bare.
 export const RP_AUTO_DEFAULTS = Object.freeze({ rpAutoClaude: false, rpAutoChatgpt: false });
 // #3405 — the whole feature (kill switch). Off: the options toggles stay hidden and nothing is
 // claimed or spent; only the local presence history is recorded.
