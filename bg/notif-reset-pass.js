@@ -2,15 +2,19 @@
 import { PROVIDER_LABELS, RP_NOTIFY_DEFAULTS } from './constants.js';
 import { bt } from './i18n.js';
 import { readHistory } from './usage-history-db.js';
-import { blockedSlotsOf, clearNowCall, holdsAny, isPassCount, orgHistory, pastWeeklyBlocks, resetPassLiveView, resetPassSiteUrl, RESET_PASS_TICKETS_MAX } from './reset-pass-model.js';
+import { blockedSlotsOf, clearNowCall, holdsAny, isPassCount, MODEL_PASS_KIND, orgHistory, passKindClears, pastWeeklyBlocks, resetPassLiveView, resetPassSiteUrl, RESET_PASS_TICKETS_MAX } from './reset-pass-model.js';
 import { SITE_ORIGINS } from '../vendor-ai/sites.js';
-import { slackDedupKey } from './slack-forward.js';
-import { NUDGE_QUIET_END_HOUR, inNudgeQuietHours, logNotification, createCountedNotification, DAY_MS } from './notifications.js';
+import { chatgptPaceWindows, expiringPassPays, RP_AUTO_LAST_CHANCE_MS, RP_TELL_MIN_USED } from './reset-pass-auto-policy.js';
+import { slackDedupKey, slackDay } from './slack-forward.js';
+import { inNudgeQuietHours, logNotification, createCountedNotification, DAY_MS } from './notifications.js';
 
 // === Usage-limit reset pass notifications (#2092 P2) ===
 //
 // Three cards, each about ONE org's passes (docs/plans/usage-reset-passes.md §3 P2):
-//   rp-expiry  an unused pass expires within 3 days, then within 24 hours — once per pass per step
+//   rp-expiry  an unused pass expires within RP_EXPIRY_LEAD_MS and using it NOW is worth it
+//              (expiringPassWorthUsing) — once per pass, whenever inside that stretch it becomes so.
+//              No earlier 「heads-up」 card (user decision 2026-12-23): 3 days ahead there was nothing
+//              to do, and the phone app it was mirrored to said 「keep it」.
 //   rp-limit   a window is at its limit AND clearNowCall says a pass should clear it now — once per
 //              window cycle (the blocked windows' resets_at)
 //   rp-new     a pass we had not seen before for this org — never on the first observation (an
@@ -26,31 +30,56 @@ import { NUDGE_QUIET_END_HOUR, inNudgeQuietHours, logNotification, createCounted
 // surfaces that judged on their own contradicted each other). Same inputs as the overview badge:
 // the org's own fields and its own history rows (orgHistory, legacy rows for the Claude primary).
 //
-// The ids are FIXED per family and org (#1132): the 24-hour expiry card replaces the 3-day one, a
-// second limit cycle replaces the first. Dedup lives in storage.local (RP_NOTIFY_STATE_KEY), written
-// BEFORE the cards are created, so a service-worker restart can skip a card but never repeat one —
-// the ordering the auth ladder chose for the same reason.
+// The ids are FIXED per family and org (#1132): a second limit cycle replaces the first. Dedup lives in
+// storage.local (RP_NOTIFY_STATE_KEY), written BEFORE the cards are created, so a service-worker restart
+// can skip a card but never repeat one — the ordering the auth ladder chose for the same reason.
 //
 // Quiet hours (the nudge window, 22:00–08:00 local) DEFER these cards rather than drop them: nothing
 // is marked while quiet, so a pass still expiring / a limit still blocked in the same cycle / a new
 // pass still held is announced on the first collection after the window. Not budgeted: they are
 // about the user's own passes, not re-engagement.
 const RP_NOTIFY_STATE_KEY = 'rpNotifyState';
-// Expiry steps, most urgent first. A pass first seen inside the 24h step skips the 3-day card.
-export const RP_EXPIRY_STEPS = [{ tag: '1d', ms: DAY_MS }, { tag: '3d', ms: 3 * DAY_MS }];
-// Overnight expiry (user decision 2026-10-07): a pass that would lapse before the coming quiet
-// window ends gets its 24h card in any non-quiet cycle that sees it — not only once it is 24h away
-// (the last cycle before 22:00 may be the morning one, and a DST night is 25h — Codex 4R). A
-// deferred card is never shown after its pass expired: lapsed tickets are dropped before any card
-// is decided (rpTicketCounts). 🪤 A pass FIRST observed during quiet hours that lapses before
+// A pass is announced only this close to its expiry — the app's and auto-use's own 「last chance」. Longer than
+// the quiet window, so a pass lapsing overnight is due before 22:00; lapsed tickets are dropped before any
+// card is decided (rpTicketCounts). 🪤 A pass FIRST observed during quiet hours that lapses before
 // NUDGE_QUIET_END_HOUR is never warned: no earlier cycle knew it.
+export const RP_EXPIRY_LEAD_MS = RP_AUTO_LAST_CHANCE_MS;
+const RP_EXPIRY_TAG = 'due';
+// Tags of versions up to 1.59.29: a pass their 24-hour card announced is not announced again.
+const RP_EXPIRY_OLD_TAG = '1d';
+const ACCOUNT_KINDS = ['full', 'five_hour', 'weekly'];
+// The app's STALE_AFTER_MINUTES (shared/presentation/rules.ts).
+export const RP_READING_MAX_AGE_MS = 90 * 60 * 1000;
 
-/** The end of the quiet window that follows `now` (local NUDGE_QUIET_END_HOUR, DST-safe). */
-function rpNextQuietEnd(now) {
-  const d = new Date(now);
-  if (d.getHours() >= NUDGE_QUIET_END_HOUR) d.setDate(d.getDate() + 1);
-  d.setHours(NUDGE_QUIET_END_HOUR, 0, 0, 0);
-  return d.getTime();
+/**
+ * Would using this expiring pass now give the person something back? Never true where the app's pass screen
+ * says 「keep it」 (shared/presentation/rules.ts passAdvice). Claude: only a pass the site lets them use now,
+ * on a window (or, for a model pass, a model limit) used at least RP_TELL_MIN_USED percent. ChatGPT: the pace
+ * rule. Unknown, or read longer ago than the app calls current (an org kept from an earlier collection) → false:
+ * the next good reading decides.
+ */
+export function expiringPassWorthUsing(provider, kind, live, org, now) {
+  if (!(now - Number(live?.observed_at) <= RP_READING_MAX_AGE_MS)) return false;
+  if (provider === 'chatgpt') return expiringPassPays(provider, kind, chatgptPaceWindows(org), now);
+  // The site names usable passes only as counts: unless every held one is usable, the expiring one may not be, and
+  // the person would spend another pass (the app's passUsable says 「unclear」 there).
+  const kinds = kind === MODEL_PASS_KIND ? [MODEL_PASS_KIND] : ACCOUNT_KINDS;
+  const usable = live?.usable_by_kind || {};
+  if (!(usable[kind] > 0) || !kinds.every((k) => (usable[k] || 0) >= (live.by_kind?.[k] || 0))) return false;
+  if (kind === MODEL_PASS_KIND) {
+    return (Array.isArray(org?.additionalLimits) ? org.additionalLimits : [])
+      .some((l) => l && l.name === live.model_name && typeof l.used === 'number' && l.used >= RP_TELL_MIN_USED);
+  }
+  const one = (used, resetsAt) => ({ used, resetsAtMs: Date.parse(resetsAt || '') });
+  return expiringPassPays(provider, kind, { seven_day: one(org?.d7, org?.resetsAt7d), five_hour: one(org?.h5, org?.resetsAt5h) }, now);
+}
+
+/** The soonest expiry among the passes that clear every blocked slot, or null. */
+function rpClearingExpiry(live, blocked, now) {
+  const at = (Array.isArray(live?.tickets) ? live.tickets : [])
+    .filter((t) => passKindClears(t.kind, blocked) && (live.usable_by_kind?.[t.kind] || 0) > 0)
+    .map((t) => Date.parse(t.expires_at)).filter((ms) => ms > now);
+  return at.length ? Math.min(...at) : null;
 }
 // Two resets_at readings this close are the same window cycle (providers jitter by seconds).
 const RP_LIMIT_SAME_CYCLE_TOL_MS = 30 * 60 * 1000;
@@ -228,27 +257,23 @@ export async function checkResetPassNotifications(now = Date.now(), autoHandled 
       if (Number.isFinite(exp) && exp > now) cur.exp[k] = v;
     }
     if (prefs.notifyRpExpiry === true && tickets && !quiet) {
-      let step = null, count = 0, earliest = Infinity;
-      const quietEnd = rpNextQuietEnd(now);
+      let count = 0, earliest = Infinity;
       const marks = [];
       for (const [k, c] of Object.entries(tickets)) {
         const exp = Date.parse(k.split('|')[1] || '');
         if (!Number.isFinite(exp) || exp <= now) continue;
-        const hit = exp <= quietEnd ? RP_EXPIRY_STEPS[0] : RP_EXPIRY_STEPS.find((st) => exp - now <= st.ms);
+        if (exp - now > RP_EXPIRY_LEAD_MS) continue;
         // A mark holds how many passes of that kind and expiry were announced (1.55.8 stored `1`, the
         // same reading): one more pass with the very same expiry is announced too (1.55.9 batch review).
-        if (!hit || rpExpMarked(cur.exp[`${k}|${hit.tag}`]) >= c) continue;
-        // The 24h card stands for the 3-day one too: never show the 3-day card after it.
-        for (const st of RP_EXPIRY_STEPS.slice(RP_EXPIRY_STEPS.indexOf(hit))) {
-          const m = `${k}|${st.tag}`;
-          const was = rpExpMarked(cur.exp[m]);
-          if (was < c) { marks.push([m, cur.exp[m] ?? null]); cur.exp[m] = c; }
-        }
-        if (!step || hit.ms < step.ms) step = hit;
+        const m = `${k}|${RP_EXPIRY_TAG}`;
+        if (Math.max(rpExpMarked(cur.exp[m]), rpExpMarked(cur.exp[`${k}|${RP_EXPIRY_OLD_TAG}`])) >= c) continue;
+        if (!expiringPassWorthUsing(provider, k.split('|')[0], live, org, now)) continue;
+        marks.push([m, cur.exp[m] ?? null]);
+        cur.exp[m] = c;
         count += c;
         earliest = Math.min(earliest, exp);
       }
-      if (step) cards.push({ fam: 'expiry', key, at: now, provider, tail, label, step: step.tag, count, earliest, undo: { marks } });
+      if (count) cards.push({ fam: 'expiry', key, at: now, provider, tail, label, count, earliest, undo: { marks } });
     }
 
     // ── limit reached + a pass clears it now ──
@@ -288,7 +313,7 @@ export async function checkResetPassNotifications(now = Date.now(), autoHandled 
             cur.lim[sl] = rpLimEnd(sl, end, now);
             if (end === null) cur.limU[sl] = 1; else delete cur.limU[sl];
           }
-          cards.push({ fam: 'limit', key, at: now, provider, tail, label, undo });
+          cards.push({ fam: 'limit', key, at: now, provider, tail, label, undo, lim, expires: rpClearingExpiry(live, blocked, now) });
         }
       }
     }
@@ -303,9 +328,9 @@ export async function checkResetPassNotifications(now = Date.now(), autoHandled 
     if (c.fam === 'expiry') {
       createCountedNotification(`rp-expiry-${c.tail}`, {
         ...base,
-        title: await bt(c.step === '1d' ? 'rp_notif_expiry1_title' : 'rp_notif_expiry3_title', c.label),
+        title: await bt(c.earliest - now <= DAY_MS ? 'rp_notif_expiry1_title' : 'rp_notif_expiry2_title', c.label),
         message: await bt('rp_notif_expiry_msg', c.count, rpDate(c.earliest)) + scope,
-        priority: c.step === '1d' ? 2 : 1,
+        priority: 2,
       }, 'rp-expiry', undefined, rpSlack(c, c.earliest)).then((id) => { if (!id) rpUndoCard(c); });
       logNotification('rp-expiry');
     } else if (c.fam === 'limit') {
@@ -314,7 +339,7 @@ export async function checkResetPassNotifications(now = Date.now(), autoHandled 
         title: await bt('rp_notif_limit_title', c.label),
         message: await bt('rp_notif_limit_msg') + scope,
         priority: 2,
-      }, 'rp-limit').then((id) => { if (!id) rpUndoCard(c); });  // not mirrored: §9 pass ∈ expiring·new
+      }, 'rp-limit', undefined, rpLimitPush(c, now)).then((id) => { if (!id) rpUndoCard(c); });
       logNotification('rp-limit');
     } else {
       createCountedNotification(`rp-new-${c.tail}`, {
@@ -328,11 +353,25 @@ export async function checkResetPassNotifications(now = Date.now(), autoHandled 
   }
 }
 
-// Slack mirror of an rp-expiry card (#3142) — the only reset-pass card mirrored. `tail` =
-// `<provider>-<org uuid>`; the earliest expiry makes one expiry one DM on every device.
+// The rp-limit card on the phone (#4181): a push only — the server never sends it to Slack, which already
+// gets usage_danger for the same limit. One per blocked cycle on every computer: keyed on the blocked
+// windows' refill times, rounded because providers jitter them by seconds.
+const RP_LIMIT_KEY_ROUND_MS = 10 * 60 * 1000;
+function rpLimitPush(c, now) {
+  const account = String(c.tail).slice(String(c.provider).length + 1);
+  const cycle = Object.keys(c.lim).sort().map((sl) => (c.lim[sl] === null
+    ? `${sl}.${slackDay(now)}` : `${sl}.${Math.round(c.lim[sl] / RP_LIMIT_KEY_ROUND_MS) * RP_LIMIT_KEY_ROUND_MS}`)).join('.');
+  const data = { provider: c.provider, pass: 'limit' };
+  if (c.expires !== null) data.expires_at_ms = c.expires;   // the app opens on the pass that expires then
+  return { category: 'reset_pass', dedupKey: slackDedupKey(c.provider, account, 'limit', cycle), data };
+}
+
+// Mirror of an rp-expiry card (#3142) to Slack and the phone. `worth_now` = judged above on a live reading, so the
+// server does not judge it again on its stored one, which may lag by a send interval. `tail` = `<provider>-<org uuid>`; the earliest expiry makes one expiry one
+// message on every device.
 function rpSlack(c, earliest) {
   const account = String(c.tail).slice(String(c.provider).length + 1);
-  const data = { provider: c.provider, pass: 'expiring' };
+  const data = { provider: c.provider, pass: 'expiring', worth_now: true };
   if (Number.isFinite(earliest)) data.expires_at_ms = earliest;
   return { category: 'reset_pass', dedupKey: slackDedupKey(c.provider, account, 'expiring', earliest), data };
 }

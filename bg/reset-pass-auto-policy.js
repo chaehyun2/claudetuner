@@ -113,6 +113,9 @@ function earliestTicket(live, kind, nowMs) {
 
 // The window a pass of each kind is judged against for the pace rule — the longest it restarts.
 const PACE_WINDOW_OF = { full: ['seven_day', 'five_hour'], weekly: ['seven_day'], five_hour: ['five_hour'] };
+// Least usage (%) of the window a Claude pass clears for "it expires soon" to be worth an alert (#4181): of the
+// 2026-12-11 batch a third of the holders never passed 50% — an unused pass cost them nothing.
+export const RP_TELL_MIN_USED = 50;
 
 // 🔴 Copied verbatim (types aside) to worker/src/utils/reset-pass-pace.ts for the server's "Chrome is closed"
 // alert (#3442) — edit here first, then copy. test/reset-pass-auto-guard.mjs [2c] compares the texts.
@@ -144,6 +147,24 @@ export function lastChancePays(kind, windows, nowMs) {
   const left = Math.min(Math.max(w.resetsAtMs - nowMs, 0), w.spanMs);
   // used% ≥ elapsed%, cross-multiplied so an exact tie is not lost to float division.
   return w.used * w.spanMs >= (w.spanMs - left) * 100;
+}
+
+/**
+ * Is a pass of `kind` that is about to lapse worth telling the person about NOW (#4181)? ChatGPT: the pace rule.
+ * Claude keeps the reset time, so a pass never costs anything — but it only gives back what was used: below
+ * RP_TELL_MIN_USED percent of the window it clears there is nothing to act on. A full pass is judged on the week,
+ * but a 5-hour limit that is blocking right now counts too. Unknown usage → false.
+ */
+export function expiringPassPays(provider, kind, windows, nowMs) {
+  if (provider === 'chatgpt') return lastChancePays(kind, windows, nowMs);
+  let least = RP_TELL_MIN_USED;
+  for (const slot of PACE_WINDOW_OF[kind] || []) {
+    const w = windows?.[slot];
+    if (typeof w?.used !== 'number' || !Number.isFinite(w.used)) continue;
+    if (w.used >= least && !(w.resetsAtMs <= nowMs)) return true;
+    least = 100;
+  }
+  return false;
 }
 // ── copied block (end) ──
 

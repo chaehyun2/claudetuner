@@ -411,8 +411,8 @@ export const BG_I18N = {
     authblock_r4_msg: '인증하지 않으면 사용량은 이 브라우저에서만 볼 수 있습니다. 다시 알리지 않겠습니다 — 필요하면 확장 아이콘을 눌러 언제든 Claude Tuner 인증을 할 수 있습니다.',
     // #2092 P2 사용 한도 초기화 패스 알림(bg/notifications.js checkResetPassNotifications). {0} = 서비스
     // 이름, 같은 서비스 카드가 2개 이상이면 「서비스 · 조직명」. 클릭 = 해당 사이트 사용량 설정(딥링크만).
-    rp_notif_expiry3_title: '{0} 초기화 패스가 3일 안에 만료돼요',
-    rp_notif_expiry1_title: '{0} 초기화 패스가 24시간 안에 만료돼요',
+    rp_notif_expiry2_title: '{0} 초기화 패스가 이틀 안에 만료돼요 — 지금 쓰면 이득이에요',
+    rp_notif_expiry1_title: '{0} 초기화 패스가 24시간 안에 만료돼요 — 지금 쓰면 이득이에요',
     rp_notif_expiry_msg: '쓰지 않은 패스 {0}장 · 가장 빠른 만료 {1}. 쓰지 않으면 사라져요 — 눌러서 사용량 설정 열기',
     rp_notif_limit_title: '{0} 한도 도달 — 초기화 패스로 지금 풀 수 있어요',
     rp_notif_limit_msg: '보유한 초기화 패스 한 장으로 막힌 한도를 바로 풀 수 있어요. 눌러서 사용량 설정 열기',
@@ -556,8 +556,8 @@ export const BG_I18N = {
     authblock_r4_title: 'Last reminder',
     authblock_r4_msg: "Without verifying, your usage stays visible only on this browser. We won't remind you again — you can verify Claude Tuner any time from the extension icon.",
     // #2092 P2 reset-pass notifications. {0} = service, or 「service · org」 with 2+ cards for it.
-    rp_notif_expiry3_title: '{0} reset pass expires within 3 days',
-    rp_notif_expiry1_title: '{0} reset pass expires within 24 hours',
+    rp_notif_expiry2_title: '{0} reset pass expires within 2 days — worth using now',
+    rp_notif_expiry1_title: '{0} reset pass expires within 24 hours — worth using now',
     rp_notif_expiry_msg: '{0} unused pass(es) · earliest expiry {1}. Unused passes are lost — click to open usage settings',
     rp_notif_limit_title: '{0} limit reached — a reset pass can clear it now',
     rp_notif_limit_msg: 'One of your reset passes lifts the blocked limit right away. Click to open usage settings',
