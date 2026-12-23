@@ -18,7 +18,7 @@
 //   wins; Stop aborts the stream and pauses, the queue survives. ⏸ 멈춤 (#1816) never aborts: it
 //   lets the turn in flight finish and stops before the next one (`pauseAfter`).
 
-import { TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
+import { TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
 import { BRAND_MARK_VIEWBOX, BRAND_MARK_PATHS, BRAND_WORDMARK } from './brand-marks.js';
 import { answeredTurn, exampleSentCode, sendMessage, storageGet } from './helpers.js';
 import { usageFloorHit, USAGE_FLOOR_PCT, USAGE_MAX_AGE_MS } from './usage-floor.js';
@@ -1979,7 +1979,10 @@ export function installDebate(ctx) {
           if (cur.wrapUp) d.wrapNow = true;
           // A skipped call (no words in time) is a failed one, not the user's Stop: the loop goes on.
           if (col && col.status === 'error' && col.errorCode === CODE_ABORTED && !cur.skipped) { d.phase = PHASE_PAUSED; renderBar(); return false; }
-          if (d.modFails >= 2) { d.modKind = MOD_AUTO; ctx.showNotice('warn', [t('debate_mod_fallback')]); track('debate_mod_fallback', {}); }
+          const modRefused = !!col && col.status === 'error' && col.errorCode === CODE_MODEL_UNAVAILABLE; // no second try: it cannot succeed (#4462)
+          // On the turn itself too: the next turn's send, in this same task, wipes the page notice.
+          if (modRefused && turn) { turn.errorText = t('debate_mod_model_fallback'); ctx.paintAssistant(col); }
+          if (modRefused || d.modFails >= 2) { d.modKind = MOD_AUTO; ctx.showNotice('warn', [t(modRefused ? 'debate_mod_model_fallback' : 'debate_mod_fallback')]); track('debate_mod_fallback', {}); }
         }
       } else {
         if (entry) { entry.text = answered ? turn.text : ''; entry.pending = false; }
@@ -2096,14 +2099,21 @@ export function installDebate(ctx) {
    * would fail the same way — one debate ran 12 failed Claude turns in 4 minutes (2026-10-05). With
    * three or more debaters it leaves this run's rotation; with two the run pauses instead, so ▶ 계속
    * after the reset goes on with both. True = handled (left, or paused) — the caller skips dropIfDead.
+   * The same for a model its service refused (model_unavailable — a paid model on a Free plan): asking
+   * again cannot succeed, and one debate sent 53 refused Claude turns in 6 minutes (2026-12-22).
    */
   function benchIfLimited(id, col) {
     const d = state.debate;
-    if (!col || col.status !== 'error' || col.errorCode !== CODE_RATE_LIMITED || !d.eligible.has(id)) return false;
+    if (!col || col.status !== 'error' || !d.eligible.has(id)) return false;
+    const modelRefused = col.errorCode === CODE_MODEL_UNAVAILABLE;
+    if (!modelRefused && col.errorCode !== CODE_RATE_LIMITED) return false;
     const name = nameOf(id);
     const out = d.eligible.size > 2;
-    if (out) d.eligible.delete(id);
-    else {
+    // A refused model never answers again in this debate, so it leaves for good even with two: the pause then
+    // offers 「결론 내기」 from the one left (advance lets a conclusion through), and ▶ ends the run as too few.
+    if (out || modelRefused) d.eligible.delete(id);
+    if (!out && modelRefused) d.phase = PHASE_PAUSED;
+    else if (!out) {
       // ▶ 계속 asks the OTHER one first (autoNext skips prev) and a conclusion goes to it too (concluderOf),
       // until this one answers again — also after an opening, where nothing else sets prev.
       d.phase = PHASE_PAUSED;
@@ -2114,14 +2124,14 @@ export function installDebate(ctx) {
     // A Gemini 1095 the account kept getting is a refusal the server never called a usage limit: say what
     // happened and only suspect the limit, as the column line does (err_rate_limited_refused, #4198).
     const refused = col.errorInBandCode === PROVIDER_REFUSED_IN_BAND_CODE;
-    const key = refused ? (out ? 'debate_refused_out' : 'debate_refused_pause') : (out ? 'debate_limited_out' : 'debate_limited_pause');
+    const key = modelRefused ? (out ? 'debate_model_out' : 'debate_model_pause') : refused ? (out ? 'debate_refused_out' : 'debate_refused_pause') : (out ? 'debate_limited_out' : 'debate_limited_pause');
     const line = t(key, name, subjectParticle(name));
     // On the failed turn itself (kept by the history like a skip line): a page notice alone is wiped by
     // the next turn's send in the same task when the run goes on.
     const turn = ctx.lastAssistantTurn(col);
     if (turn) { turn.errorText = line; ctx.paintAssistant(col); }
     if (!out) ctx.showNotice('warn', [line]);
-    track('debate_limited', { provider: col.provider, out });
+    track('debate_limited', { provider: col.provider, out, reason: modelRefused ? 'model' : 'limit' });
     return true;
   }
 
@@ -2149,7 +2159,7 @@ export function installDebate(ctx) {
     // (columnDead): it leaves the rotation — and a dead moderator hands the floor to the rule.
     for (const id of [...d.eligible]) if (ctx.columnDead(colOf(id))) d.eligible.delete(id);
     if (d.modKind === MOD_AI && d.modCol && ctx.columnDead(colOf(d.modCol))) d.modKind = MOD_AUTO;
-    if (d.eligible.size < 2) { d.phase = PHASE_TOO_FEW; reportFinish('too_few'); notify(NOTIFY_STOPPED); renderBar(); return; }
+    if (d.eligible.size < 2 && !(d.wrapNow && d.eligible.size)) { d.phase = PHASE_TOO_FEW; reportFinish('too_few'); notify(NOTIFY_STOPPED); renderBar(); return; }
     // The run's safeguards (plan §15.1, #1971): a hidden tab while nobody is at the computer → wait for the
     // user (no notification — nobody is there to read it); the floors no option lifts → stop; the send
     // budget spent → stop and ask (unless 「계속 진행」).

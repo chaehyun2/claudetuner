@@ -202,7 +202,7 @@ import { OUTPUT_IMAGE_MIMES, MAX_OUTPUT_IMAGES, MAX_OUTPUT_IMAGE_BYTES, OUTPUT_I
 import { SITE_ORIGINS, providerForUrl, conversationRef } from '../vendor-ai/sites.js';
 import { ERROR_CODES } from '../vendor-ai/errors.js';
 import { GEMINI_REFUSED_PERSISTENTLY_MESSAGE } from '../vendor-ai/gemini-batch.js';
-import { addClaudeModels } from '../vendor-ai/models.js';
+import { addClaudeModels, annotateClaudeModels, claudeGatePlan } from '../vendor-ai/models.js';
 import { PROVIDER_LABELS } from './constants.js';
 import { REVIEW_EVENTS, REVIEW_NUDGE_MSG_TYPE, recordReviewNudgeAction } from './review-nudge.js';
 import { ATTACH_TYPES, attachTypeOf, providerTakesTypes } from '../ui/compare/attach-types.js';
@@ -404,7 +404,7 @@ export const COMPARE_EVENT_NAMES = Object.freeze([
   'debate_discarded',
   // #1943: the slow note's 「더 기다리기」 pressed (`provider`, `all` 0/1 = 「이 토론 내내」) — each press moves that turn's auto-skip later.
   'debate_slow_wait',
-  // A debater its service refused on the usage limit (`provider`, `out` = left the rotation; false = the run paused with two).
+  // A debater its service refused on the usage limit or, `reason` = 'model', for its model (`provider`, `out` = left the rotation; false = the run paused with two).
   'debate_limited',
   // #1917: the rating and counts only (`rating`, `reasons` = how many chips, `note` = 0/1) — the note itself goes to our server, never GA.
   'debate_feedback',
@@ -1098,6 +1098,30 @@ export async function withFoundClaudeModels(storage, list, menuRead, timeoutMs =
   }
   const rows = await withTimeout(Promise.resolve().then(() => storage.get(CLAUDE_FOUND_MODELS_KEY)).then((r) => r?.[CLAUDE_FOUND_MODELS_KEY], () => null), timeoutMs, null);
   return addClaudeModels(list, rows);
+}
+
+// The families claude.ai's plan gate puts above Free (every Opus / Fable is `pro`, Sonnet and Haiku `free` —
+// vendor-ai models.js, live 2026-12-22), for when the gate itself could not be read.
+const CLAUDE_PAID_FAMILY_RE = /^claude-(opus|fable)-/;
+// How old a collected Free plan may be and still lock: a stale one belongs to someone who has upgraded since
+// (a Free row 8 days old was running Opus, 2026-12-22), and a wrong lock costs more than one refused send.
+export const CLAUDE_FREE_PLAN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+/**
+ * The Claude list with Opus / Fable locked for an account known to be on Free, when the plan gate was not read
+ * (no claude.ai tab open: the static list locks nothing, and a new Free user filled a debate with models that
+ * can only be refused). A list that carries the gate's own tiers is returned as it is. Free = the org a send
+ * would use says so now (`org`, package listedOrg()), else EVERY collected Claude org was Free within
+ * CLAUDE_FREE_PLAN_MAX_AGE_MS — which of several a send uses is unknown here.
+ */
+export function lockPaidClaudeModels(list, org, collected, now = Date.now()) {
+  if (!Array.isArray(list) || list.some((m) => m && m.minimumTier)) return list;
+  const rows = (Array.isArray(collected) ? collected : []).filter((o) => o && (!o.provider || o.provider === 'claude'));
+  // `freeSeenAt` (bg/org-merge.js), never `plan` + `updatedAt`: a local-only collect moves the second and keeps the first.
+  const freshFree = (o) => Number.isFinite(o.freeSeenAt) && Math.abs(now - o.freeSeenAt) <= CLAUDE_FREE_PLAN_MAX_AGE_MS;
+  const free = org ? claudeGatePlan(org) === 'free' : rows.length > 0 && rows.every(freshFree);
+  if (!free) return list;
+  const paid = list.filter((m) => m && typeof m.id === 'string' && CLAUDE_PAID_FAMILY_RE.test(m.id));
+  return annotateClaudeModels(list, new Map(paid.map((m) => [m.id, 'pro'])), 'free');
 }
 
 // Port message types, both directions.
@@ -2948,6 +2972,7 @@ export function createCompareController({
       const geminiAccount = sendable.includes('gemini') ? await geminiAuthuserForTab(sender?.tab?.id) : null;
       const geminiEmail = geminiAccount !== null ? geminiEmailForTab(sender?.tab?.id) : null;
       catalogs = await catalogsFor(sendable, geminiAccount);
+      if (catalogs.models.claude) catalogs.models.claude = lockPaidClaudeModels(catalogs.models.claude, catalogs.orgs.claude || null, await collectedP);
       // AFTER the catalogs: the Claude listing names the org a send would use (#2054).
       const facts = await planLabels({ claudeOrg: catalogs.orgs.claude || null, collected: collectedP, geminiAccount, geminiEmail });
       for (const p of COMPARE_PROVIDERS) {

@@ -24,6 +24,9 @@ function freshFields(snapshot, prev = {}, now, noUsage = false) {
   // That exact divergence between the two collectedOrgs writers is what hid this feature from
   // gated installs in the first place (Codex round 1). Latest observation wins, in both writers.
   const scoped = scopedLimitsForDisplay(snapshot);
+  // When THIS reading said Free (null = it said otherwise). Not `plan` + `updatedAt`: an update here keeps the
+  // stored plan while moving updatedAt, so an account upgraded since would look freshly Free (#4462 R1-B3).
+  const freeSeenAt = snapshot.plan === 'Free' ? now : null;
   // 🔴 A SUCCESSFUL EMPTY RESPONSE IS CURRENT INFORMATION, so it must REPLACE the stored usage
   // rather than fall through `?? prev` to yesterday's numbers.
   //
@@ -43,6 +46,7 @@ function freshFields(snapshot, prev = {}, now, noUsage = false) {
       h5: null, d7: null, resetsAt5h: null, resetsAt7d: null,
       extraUsage: snapshot.extra_usage ?? null,
       updatedAt: now,
+      freeSeenAt,
     };
   }
   // A weekly reading with no 5h one is not a partial response: the plan has no 5h window (Claude
@@ -57,6 +61,7 @@ function freshFields(snapshot, prev = {}, now, noUsage = false) {
     resetsAt7d: snapshot.seven_day?.resets_at ?? prev.resetsAt7d ?? null,
     extraUsage: snapshot.extra_usage ?? prev.extraUsage ?? null,
     updatedAt: now,
+    freeSeenAt,
   };
 }
 

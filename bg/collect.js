@@ -2061,6 +2061,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           resetPasses: orgUsageMap[o.uuid]?.resetPasses ?? null,
           createdAt: o.created_at ?? null,   // stays on this device: who the "usage counts half" offer covers
           updatedAt: Date.now(),
+          // See bg/org-merge.js: this read said Free, and the seat (a Team Standard org can look Free here) did not say otherwise.
+          freeSeenAt: detectPlan(o) === 'Free' && (orgUsageMap[o.uuid]?.plan ?? 'Free') === 'Free' ? Date.now() : null,
         });
       }
 
