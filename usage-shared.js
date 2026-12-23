@@ -926,6 +926,8 @@
       rp_ui_line_now: '지금 풀 수 있어요',
       rp_ui_chip_until: '~{d}',
       rp_ui_offer_on: '스마트 사용 켜기',
+      rp_ui_smart_on: '✓ 스마트 사용 중',
+      rp_ui_smart_on_tip: '스마트 한도 초기화가 켜져 있어요 — 초기화 패스를 최적의 타이밍에 자동으로 써 드려요. 누르면 설정이 열려요',
       rp_ui_offer_tip: '스마트 한도 초기화 — 초기화 패스를 최적의 타이밍에 자동으로 써 드려요. 누르면 설정이 열려요',
       rp_ui_chip_cg_scope: 'Codex·Work 한도만',
       rp_ui_tip_held: '사용 한도 초기화 패스 {n}장 보유',
@@ -964,6 +966,8 @@
       rp_ui_line_now: 'can clear it now',
       rp_ui_chip_until: '~{d}',
       rp_ui_offer_on: 'Smart use',
+      rp_ui_smart_on: '✓ Smart use on',
+      rp_ui_smart_on_tip: 'Smart Limit Reset is on — it uses your reset passes for you at the best time. Opens the settings',
       rp_ui_offer_tip: 'Smart Limit Reset — uses your reset passes for you at the best time. Opens the settings',
       rp_ui_chip_cg_scope: 'Codex & Work limits only',
       rp_ui_tip_held: 'Reset passes held: {n}',
@@ -1214,24 +1218,25 @@
         + escapeHtml(rpText(lang, 'rp_ui_line_now')) + ' ↗</b>' : '')
       + '</span></a>');
   }
-  /** Draw the offer? Not while a pass can clear the limit now: that line's own action needs the room. */
+  /** Draw the offer, or that it is on? Not while a pass can clear the limit now: that line's own action needs the room. */
   function resetPassOfferShown(d) {
-    return !!d && d.rpOffer === true && d.rpNow !== true;
+    return !!d && (d.rpOffer === true || d.rpOn === true) && d.rpNow !== true;
   }
   /**
    * 「Smart use」 at the right end of the sidebars' pass line (`rpRow`). Drawn only when the SW says so
    * (payload `rpOffer`, bg/reset-pass-offer.js); the press asks it to open the settings. Colours: the panels' CSS.
+   * `on` (payload `rpOn`): already switched on — the same button says so instead.
    */
-  function addResetPassOffer(rpRow, lang, provider) {
+  function addResetPassOffer(rpRow, lang, provider, on = false) {
     const b = document.createElement('button');
     b.type = 'button'; // the panel can land inside a host <form>
-    b.className = 'ct-rp-offer';
-    b.textContent = rpText(lang, 'rp_ui_offer_on');
-    b.title = rpText(lang, 'rp_ui_offer_tip');
+    b.className = on ? 'ct-rp-offer is-on' : 'ct-rp-offer';
+    b.textContent = rpText(lang, on ? 'rp_ui_smart_on' : 'rp_ui_offer_on');
+    b.title = rpText(lang, on ? 'rp_ui_smart_on_tip' : 'rp_ui_offer_tip');
     b.setAttribute('aria-label', b.textContent + ' · ' + b.title);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      try { chrome.runtime.sendMessage({ type: 'rp_offer', provider }, () => void chrome.runtime.lastError); } catch { /* context dead */ }
+      try { chrome.runtime.sendMessage({ type: 'rp_offer', provider, ...(on ? { spot: 'on' } : {}) }, () => void chrome.runtime.lastError); } catch { /* context dead */ }
     });
     rpRow.classList.add('ct-rp-row');
     rpRow.appendChild(b);

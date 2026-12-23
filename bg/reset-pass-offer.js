@@ -1,12 +1,14 @@
-// 「Smart use」 (turn on Smart Limit Reset) beside the reset-pass line of the claude.ai / chatgpt.com sidebars.
+// 「Smart use」 (turn on Smart Limit Reset) beside the reset passes: the claude.ai / chatgpt.com sidebars and the popup's detail view.
 //
 // Shown only to someone who can use it now: holds a pass of that service, the service's auto-use switch
 // is off, signed in with the server reachable (a spend needs a server lease). The switch itself stays in
 // the options page — a used pass cannot be undone, so it is turned on where the rules are written.
-// The SW decides; the sidebars only draw `rpOffer` (bg/sidebar-usage.js) and send the press here. One press
+// The SW decides for the sidebars, which only draw `rpOffer` / `rpOn` (bg/sidebar-usage.js); the popup reads readRpAuto itself
+// (ui/reset-pass-ui.js). Both send the press here. One press
 // rests the button for RP_OFFER_HIDE_MS whether or not the switch was turned on: the line has no room for ×.
 //
-// GA: bg/cg-promo.js's promo_click with card = rp_offer, surface = <service>_sidebar.
+// GA: bg/cg-promo.js's promo_click with card = rp_offer, surface = <service>_sidebar | <service>_popup (the button) |
+// <service>_popup_advice (the link under 「use it or lose it」). 「✓ Smart use on」 adds _on: not a turn-on press.
 import { RP_AUTO_ENABLED, RP_AUTO_PROVIDERS, RP_AUTO_DEFAULTS } from './constants.js';
 import { effectiveAutoPrefs, RP_AUTO_LOCAL_DEFAULTS, RP_AUTO_PREF_KEYS } from './reset-pass-auto-policy.js';
 import { holdsAny, liveResetPasses } from './reset-pass-model.js';
@@ -39,9 +41,13 @@ export function rpOfferEligible({ provider, resetPasses, sync, hidden, signedIn,
   return holdsAutoUsablePass(resetPasses, now);
 }
 
-/** rpOfferEligible over storage. Never throws: an unreadable state offers nothing. */
-export async function readRpOffer(provider, resetPasses) {
-  if (!offerable(provider) || !holdsAutoUsablePass(resetPasses, Date.now())) return false;
+const NOTHING = Object.freeze({ offer: false, on: false });
+/**
+ * For the passes of one org, over storage: `offer` = rpOfferEligible; `on` = auto-use is switched on for this service and
+ * can run here (same conditions, minus the hide). Never throws: an unreadable state is neither.
+ */
+export async function readRpAuto(provider, resetPasses) {
+  if (!offerable(provider) || !holdsAutoUsablePass(resetPasses, Date.now())) return NOTHING;
   try {
     const hideKey = rpOfferHideKey(provider);
     const [local, sync, stalled, email] = await Promise.all([
@@ -50,11 +56,13 @@ export async function readRpOffer(provider, resetPasses) {
       isServerSyncStalled(),
       loginProvenTokenEmail(), // what the server lease of a spend asks for (bg/reset-pass-auto.js)
     ]);
-    return rpOfferEligible({
-      provider, resetPasses, sync: effectiveAutoPrefs({ sync, local, email: email?.toLowerCase() }), hidden: local[hideKey],
-      signedIn: !!email && local.account_deleted !== true, stalled, now: Date.now(),
-    });
-  } catch { return false; }
+    const prefs = effectiveAutoPrefs({ sync, local, email: email?.toLowerCase() });
+    const signedIn = !!email && local.account_deleted !== true;
+    return {
+      offer: rpOfferEligible({ provider, resetPasses, sync: prefs, hidden: local[hideKey], signedIn, stalled, now: Date.now() }),
+      on: prefs[RP_AUTO_PREF_KEYS[provider]] === true && signedIn && !stalled,
+    };
+  } catch { return NOTHING; }
 }
 
 // Sync paused, login blocked, account deleted (bg/server-reach.js, bg/block-state.js); the switches set from the phone app.
@@ -68,14 +76,19 @@ export function rpOfferChanged(changes, area) {
       || (!!changes.extToken && !changes.extToken.newValue !== !changes.extToken.oldValue)));
 }
 
-/** The press ({ provider }, from a content script on one of our tabs): opens the settings, then rests the button. */
+/** The press ({ provider, spot? }, from a content script on one of our tabs or from our popup): opens the settings, then rests the button. */
 export function createRpOffer({ chrome, sendGAEvent, now = () => Date.now() }) {
   async function handle(message, sender) {
     const provider = message && message.provider;
-    if (!sender || sender.id !== chrome.runtime.id || !sender.tab || !offerable(provider)) return { ok: false };
+    if (!sender || sender.id !== chrome.runtime.id || !offerable(provider)) return { ok: false };
+    // The popup / side panel has no tab of its own (popup.html opened as a tab does).
+    const popup = typeof sender.url === 'string' && sender.url.split(/[?#]/)[0] === chrome.runtime.getURL('popup.html');
+    if (!popup && !sender.tab) return { ok: false };
+    const on = message.spot === 'on';
+    const where = `${popup ? 'popup' : 'sidebar'}${on ? '_on' : popup && message.spot === 'advice' ? '_advice' : ''}`;
     await chrome.tabs.create({ url: chrome.runtime.getURL(RP_AUTO_OPTIONS_URL) });
-    Promise.resolve(sendGAEvent('promo_click', { card: 'rp_offer', surface: `${provider}_sidebar` })).catch(() => {});
-    await chrome.storage.local.set({ [rpOfferHideKey(provider)]: now() + RP_OFFER_HIDE_MS });
+    Promise.resolve(sendGAEvent('promo_click', { card: 'rp_offer', surface: `${provider}_${where}` })).catch(() => {});
+    if (!on) await chrome.storage.local.set({ [rpOfferHideKey(provider)]: now() + RP_OFFER_HIDE_MS });
     return { ok: true };
   }
   return { handle: (m, s) => handle(m, s).catch(() => ({ ok: false })) };

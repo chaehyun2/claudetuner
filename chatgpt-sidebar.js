@@ -523,7 +523,7 @@
       const rpRow = document.createElement('div');
       rpRow.className = 'ct-cg-rp';
       rpRow.innerHTML = rpHtml;
-      if (CORE.resetPassOfferShown && CORE.resetPassOfferShown(_data)) CORE.addResetPassOffer(rpRow, _lang, 'chatgpt');
+      if (CORE.resetPassOfferShown && CORE.resetPassOfferShown(_data)) CORE.addResetPassOffer(rpRow, _lang, 'chatgpt', _data.rpOn === true);
       frag.appendChild(rpRow);
     }
 
@@ -978,7 +978,7 @@
             _data.r7 === res.r7 && _data.pred5h === res.pred5h && _data.pred7d === res.pred7d &&
             _data.w5s === res.w5s && _data.w7s === res.w7s &&
             _data.plan === res.plan && sameExtras && _data.noLimits === res.noLimits && _data.err === res.err &&
-            _data.rpOffer === res.rpOffer && _rpDrawn === resetPassChipHtml(res)) return;
+            _data.rpOffer === res.rpOffer && _data.rpOn === res.rpOn && _rpDrawn === resetPassChipHtml(res)) return;
         _data = res;
         // Note: _lang is driven by the user's extension language setting
         // (chrome.storage.sync `lang`, navigator fallback), not res.lang — the

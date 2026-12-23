@@ -10,7 +10,7 @@ import { getLastStatus, getUsageHistory } from './storage.js';
 import { getProviderState, liveProviderErrors } from './provider-state.js';
 import { resetPassSiteUrl, resetPassHelpUrl, clearNowCall, blockedSlotsOf, pastWeeklyBlocks, orgHistory, liveResetPasses } from './reset-pass-model.js';
 import { SITE_ORIGINS } from '../vendor-ai/sites.js';
-import { readRpOffer } from './reset-pass-offer.js';
+import { readRpAuto } from './reset-pass-offer.js';
 
 // === Sidebar Usage: build data for content script ===
 export async function buildSidebarUsageData(reqOrgId, provider, account) {
@@ -200,6 +200,7 @@ export async function buildSidebarUsageData(reqOrgId, provider, account) {
   // restate the plan rule. `noUsagePlan` is written with the observation; `plan` can be stale.
   const noUsageFree = noUsage && usageWithheldIsFreeCutover(orgData?.noUsagePlan);
 
+  const rpAuto = await readRpAuto(wantProvider, orgData?.resetPasses);
   return {
     plan, h5, d7, r5, r7, w5s, w7s, noUsage, noUsageFree, eu: euUsed, el: euLimit, euEnabled, pred5h, pred7d, hit5h, hit7d, wait5h, wait7d, lang, noLimits,
     createdAt: orgData?.createdAt ?? null,   // for the "usage counts half" line (usage-shared.js usageOfferActive)
@@ -209,8 +210,8 @@ export async function buildSidebarUsageData(reqOrgId, provider, account) {
     // Never from the snapshot fallback: the summary lives on the org entry only.
     // Expired passes taken out (liveResetPasses) — the same view the popup and the notifier use.
     rp: liveResetPasses(orgData?.resetPasses, Date.now()),
-    // true = draw 「Smart use」 beside the pass line (bg/reset-pass-offer.js).
-    rpOffer: await readRpOffer(wantProvider, orgData?.resetPasses),
+    // true = draw 「Smart use」 / 「✓ Smart use on」 beside the pass line (bg/reset-pass-offer.js).
+    rpOffer: rpAuto.offer, rpOn: rpAuto.on,
     // Its link, built here because the panels are classic scripts that cannot import the one
     // builder (bg/reset-pass-model.js resetPassSiteUrl). null for Gemini → no chip.
     rpUrl: resetPassSiteUrl(wantProvider, SITE_ORIGINS),

@@ -573,6 +573,11 @@
     .reset-pass-advice.is-neutral { color: var(--text-primary); }
     .reset-pass-advice .rp-note-link { color: inherit; text-decoration: none; cursor: pointer; }
     .reset-pass-advice .rp-note-link:hover { text-decoration: underline; }
+    .reset-pass-advice .rp-auto-cta { display: block; margin-top: 2px; padding: 0; border: none; background: none; color: var(--accent); font: inherit; font-weight: 600; text-align: left; text-decoration: underline; cursor: pointer; }
+    /* 「Smart use」 at the right end of the pass line (#3405): the sidebars' button in the popup's colours. */
+    .reset-pass-chip .ct-rp-offer { flex: none; margin-left: auto; padding: 1px 6px; border: 1px solid currentColor; border-radius: 5px; background: none; color: var(--accent); font: inherit; font-size: 10.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; cursor: pointer; }
+    .reset-pass-chip .ct-rp-offer:hover, .reset-pass-chip .ct-rp-offer:focus-visible { background: var(--accent-light); }
+    .reset-pass-chip .ct-rp-offer.is-on { padding-inline: 0; border-color: transparent; color: var(--text-secondary); }
     .ct-rp-chip:hover { text-decoration: underline; }
     .ct-rp-help:hover { opacity: 1 !important; }
     .ct-rp-ticket:hover, .ct-rp-ticket:focus-visible, .ct-rp-more:hover { filter: brightness(1.08); outline: 2px solid currentColor; outline-offset: 1px; }

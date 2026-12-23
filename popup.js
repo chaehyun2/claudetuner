@@ -38,6 +38,8 @@ import { renderLoginCta } from './ui/login-cta.js';
 import { initLoginNudge, renderLoginNudge, renderLoginNudgeSpark, relabelLoginNudge } from './ui/login-nudge.js';
 import { readHistory, HISTORY_UPDATED } from './bg/usage-history-db.js';
 import { readCompareEntryVariant, ENTRY_CROSSCHECK, ENTRY_DEBATE, ENTRY_PLACEMENT } from './ui/compare-entry.js';
+import { rpOfferChanged } from './bg/reset-pass-offer.js';
+import { refreshResetPassOffer } from './ui/reset-pass-ui.js';
 import { SILENT_OPT_OUT_KEY, SILENT_NOTICE_KEY, SILENT_OFFER_KEY } from './bg/silent-relogin.js';
 
 // How long the width has to hold still before the detail charts re-rasterise to it. Long enough
@@ -1027,6 +1029,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Re-render popup immediately when language is changed in options
   chrome.storage.onChanged.addListener((changes, area) => {
+    // Smart Limit Reset switched on, the offer pressed, or signed in/out: the button beside the reset passes follows.
+    if (rpOfferChanged(changes, area)) refreshResetPassOffer();
     // Overview card order changed on another device (chrome.storage.sync): adopt it
     // and re-render the cards if the overview is currently visible.
     if (area === 'sync' && changes.overviewOrder) {

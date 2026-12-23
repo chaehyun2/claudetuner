@@ -21,6 +21,7 @@ import {
 // (1.55.9 batch review).
 const orgPasses = (org) => (org ? liveResetPasses(org.resetPasses, Date.now()) : null);
 import { SITE_ORIGINS } from '../vendor-ai/sites.js';
+import { readRpAuto, RP_OFFER_MSG } from '../bg/reset-pass-offer.js';
 
 const core = () => globalThis.__ctUsageCore || {};
 
@@ -62,6 +63,42 @@ export function renderResetPassChip(org) {
   // draws the chip) and redrawn by renderLimitReachedHeadline, which usage-based Enterprise skips.
   const adv = document.getElementById('reset-pass-advice');
   if (adv) { adv.innerHTML = ''; adv.classList.add('hidden'); }
+  _shownOrg = org || null;
+  _adviceArgs = null;
+  if (org) { placeOffer(org); refreshResetPassOffer(); }
+}
+
+// ── 1b. 「Smart use」 beside the passes ─────────────────────────────────────────────────────────
+// The sidebars' button (bg/reset-pass-offer.js decides who sees it) at the right end of the chip's first line, plus one link
+// under the 「안 쓰면 사라져요」 line. Storage is async and the renders are not: they paint with the last answer for the service,
+// then a changed answer repaints.
+const _auto = {};        // provider → { offer, on }
+let _shownOrg = null;    // the org the chip was last drawn for
+let _adviceArgs = null;  // …and the arguments of its advice line, null until drawn
+const autoOf = (org) => _auto[providerOf(org)] || { offer: false, on: false };
+
+function placeOffer(org) {
+  const el = document.getElementById('reset-pass-chip');
+  const head = el && el.querySelector('.ct-rp-tickets > div'); // the one-line chip (pass kinds unknown) never gets an offer
+  if (!head) return;
+  const old = head.querySelector('.ct-rp-offer');
+  const { offer, on } = autoOf(org);
+  if (old && (offer || on) && old.classList.contains('is-on') === on) return;
+  if (old) old.remove();
+  if (offer || on) core().addResetPassOffer?.(head, getLang(), providerOf(org), on); // on: 「✓ 스마트 사용 중」
+}
+
+/** Re-reads who may see the offer and repaints when that changed (popup.js calls it on the storage edges). */
+export async function refreshResetPassOffer() {
+  const org = _shownOrg;
+  if (!org) return;
+  const next = await readRpAuto(providerOf(org), orgPasses(org));
+  if (org !== _shownOrg) return; // another org was drawn meanwhile; its own read follows
+  const prev = autoOf(org);
+  if (prev.offer === next.offer && prev.on === next.on) return;
+  _auto[providerOf(org)] = next;
+  placeOffer(org);
+  if (_adviceArgs) renderResetPassAdvice(..._adviceArgs);
 }
 
 // ── 2. Limit-reached headline suffix ─────────────────────────────────────────────────────────
@@ -164,8 +201,8 @@ export function resetPassAdviceFor(org, util5h, resets5h, util7d, resets7d, span
   });
 }
 
-/** The line's text and hover text for an advice object (t() keys rp_adv_*). */
-export function resetPassAdviceText(adv, past) {
+/** The line's text and hover text for an advice object (t() keys rp_adv_*). `autoOn` = auto-use will spend this pass before it lapses. */
+export function resetPassAdviceText(adv, past, autoOn = false) {
   if (!adv) return null;
   const dur = (h) => formatDuration(h * 3600000);
   const at = (ms) => formatResetAbsolute(ms, { absoluteDate: true });
@@ -185,7 +222,9 @@ export function resetPassAdviceText(adv, past) {
         : adv.reason === 'longer' ? t('rp_adv_use_longer', dur(adv.hours), usual)
         : t('rp_adv_use_no_weekly');
       break;
-    case 'use_or_lose': tone = 'use'; text = t('rp_adv_use_or_lose', at(adv.expiresAt)); break;
+    case 'use_or_lose':
+      if (autoOn) return { text: t('rp_adv_auto_on', at(adv.expiresAt)), tip: t('rp_adv_auto_on_tip'), tone: 'auto' };
+      tone = 'use'; text = t('rp_adv_use_or_lose', at(adv.expiresAt)); break;
     case 'similar': tone = 'neutral'; text = t('rp_adv_similar', dur(adv.hours), usual); break;
     case 'hold_for_wall':
       tone = 'hold';
@@ -235,7 +274,10 @@ export function renderResetPassAdvice(org, util5h, resets5h, util7d, resets7d, s
   const adv = shown ? resetPassAdviceFor(org, util5h, resets5h, util7d, resets7d, span5h, span7d) : null;
 
   const past = adv ? pastWeeklyBlocks(_filteredHistory(), Date.now()) : null;
-  const view = resetPassAdviceText(adv, past);
+  _adviceArgs = [org, util5h, resets5h, util7d, resets7d, span5h, span7d];
+  // Claude only: near expiry a ChatGPT pass is spent only when that pays (lastChancePays), so nothing is promised there.
+  const auto = autoOf(org), claude = providerOf(org) === 'claude';
+  const view = resetPassAdviceText(adv, past, claude && auto.on);
   el.innerHTML = '';
   el.classList.toggle('hidden', !view);
   if (!view) return;
@@ -243,7 +285,7 @@ export function renderResetPassAdvice(org, util5h, resets5h, util7d, resets7d, s
   el.classList.toggle('is-neutral', view.tone === 'neutral');
   const url = resetPassLink(providerOf(org));
   // A link only where the line invites spending (use, or 「비슷해요 — 필요할 때 쓰세요」).
-  const main = document.createElement(url && view.tone !== 'hold' ? 'a' : 'span');
+  const main = document.createElement(url && view.tone !== 'hold' && view.tone !== 'auto' ? 'a' : 'span');
   main.textContent = view.text;
   main.title = view.tip;
   if (main.tagName === 'A') {
@@ -253,4 +295,13 @@ export function renderResetPassAdvice(org, util5h, resets5h, util7d, resets7d, s
     main.className = 'rp-note-link';
   }
   el.appendChild(main);
+  if (!claude || adv.verdict !== 'use_or_lose' || !auto.offer) return;
+  const cta = document.createElement('button');
+  cta.type = 'button';
+  cta.className = 'rp-auto-cta';
+  cta.textContent = t('rp_adv_auto_cta');
+  cta.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ type: RP_OFFER_MSG, provider: providerOf(org), spot: 'advice' }, () => void chrome.runtime.lastError);
+  });
+  el.appendChild(cta);
 }

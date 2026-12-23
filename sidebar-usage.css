@@ -422,6 +422,8 @@ html.light .ct-sb-rp .ct-rp-hot, html[data-theme="light"] .ct-sb-rp .ct-rp-hot, 
 }
 html.dark .ct-sb-rp .ct-rp-offer, html[data-theme="dark"] .ct-sb-rp .ct-rp-offer, html[data-mode="dark"] .ct-sb-rp .ct-rp-offer { color: #a78bfa; }
 html.light .ct-sb-rp .ct-rp-offer, html[data-theme="light"] .ct-sb-rp .ct-rp-offer, html[data-mode="light"] .ct-sb-rp .ct-rp-offer { color: #7c3aed; }
+/* 「✓ Smart use on」: a quiet state in the page's own text colour (html: over the theme rules above). */
+html .ct-sb-rp.ct-rp-row .ct-rp-offer.is-on { padding-inline: 0; border-color: transparent; color: inherit; opacity: 0.75; }
 
 /* <sidebar-fold> Header fold toggle (CORE.renderSidebarFold). This block is identical in
    sidebar-usage.css, chatgpt-usage.css, gemini-usage.css and duet-usage.css — test/sidebar-fold-guard.mjs. */

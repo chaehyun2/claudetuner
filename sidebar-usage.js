@@ -917,7 +917,7 @@
       const rpRow = document.createElement('div');
       rpRow.className = 'ct-sb-rp';
       rpRow.innerHTML = rpHtml;
-      if (CORE.resetPassOfferShown && CORE.resetPassOfferShown(_data)) CORE.addResetPassOffer(rpRow, _lang, 'claude');
+      if (CORE.resetPassOfferShown && CORE.resetPassOfferShown(_data)) CORE.addResetPassOffer(rpRow, _lang, 'claude', _data.rpOn === true);
       frag.appendChild(rpRow);
     }
 
@@ -1102,7 +1102,7 @@
         if (chrome.runtime.lastError) return;
         if (!res) {
           // An org not collected yet keeps the last numbers on screen, but not the last org's offer.
-          if (_data && _data.rpOffer) { _data = { ..._data, rpOffer: false }; renderContent(); }
+          if (_data && (_data.rpOffer || _data.rpOn)) { _data = { ..._data, rpOffer: false, rpOn: false }; renderContent(); }
           if (_data && !_data.offerOff) { _data = { ..._data, offerOff: true }; renderContent(); }
           return;
         }
@@ -1118,7 +1118,7 @@
             _data.w5s === res.w5s && _data.w7s === res.w7s &&
             _data.noUsage === res.noUsage && _data.noUsageFree === res.noUsageFree &&
             _data.eu === res.eu && _data.plan === res.plan && _offerDrawn === offerLineHtml(res) &&
-            _data.rpOffer === res.rpOffer && _rpDrawn === resetPassChipHtml(res)) return;
+            _data.rpOffer === res.rpOffer && _data.rpOn === res.rpOn && _rpDrawn === resetPassChipHtml(res)) return;
         _data = res;
         renderContent();
       });
