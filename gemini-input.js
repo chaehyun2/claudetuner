@@ -165,6 +165,7 @@
     mountPromptButton(strip);
     mountCompareButton(strip);
     ensureStripFit(strip);
+    if (CORE.wirePhoneIcon) CORE.wirePhoneIcon(strip, PROVIDER, () => { if (isCurrent()) renderStrip(); });
   }
 
   function renderStripMarkup(strip) {
@@ -177,6 +178,7 @@
       strip.innerHTML = `<div class="ct-gm-strip-inner"><span class="ct-gm-strip-seg ct-gm-strip-muted">${CORE.escapeHtml(text)}</span></div>`;
       return;
     }
+    if (CORE.ensureStripGaugeStyle) CORE.ensureStripGaugeStyle(document); // the gauges and the phone icon (also on a no-limit plan)
     let logoUrl = '';
     try { logoUrl = chrome.runtime.getURL('icons/icon16.png'); } catch { /* context dead */ }
     const dot = '<span class="ct-gm-strip-dot">·</span>';
@@ -193,7 +195,6 @@
       // buildStripGaugesHtml); Gemini reports the 5h window, and a 7d one is drawn when present.
       // 🔴 Guarded (#1421): an older usage-shared.js can outlive a re-injection of this file; a throw
       // here would stop the whole strip. Without the builder: the bare percentages.
-      if (CORE.ensureStripGaugeStyle) CORE.ensureStripGaugeStyle(document);
       main += CORE.buildStripGaugesHtml
         ? CORE.buildStripGaugesHtml(_data, _lang)
         : `<span class="ct-gm-strip-seg">${[_data.h5, _data.d7].filter((v) => v != null).map((v) => Math.round(v) + '%').join(' · ')}</span>`;
@@ -206,6 +207,7 @@
         `<a class="ct-gm-strip-main" href="${SITE_URL}/dashboard/?utm_source=gemini_input" target="_blank" rel="noopener">${main}</a>` +
         `<button class="ct-gm-strip-gear" title="${CORE.escapeHtml(t('settings'))}" aria-label="${CORE.escapeHtml(t('settings'))}">${GEAR_SVG}</button>` +
         `<a class="ct-gm-strip-gear ct-gm-strip-contact" href="${contactUrl()}" target="_blank" rel="noopener" title="${CORE.escapeHtml(t('contact'))}" aria-label="${CORE.escapeHtml(t('contact'))}">${CONTACT_SVG}</a>` +
+        (CORE.buildPhoneIconHtml ? CORE.buildPhoneIconHtml(PROVIDER, _lang) : '') + // #4506
       `</div>`;
     const gear = strip.querySelector('.ct-gm-strip-gear');
     if (gear) gear.addEventListener('click', (e) => {

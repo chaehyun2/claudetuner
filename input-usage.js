@@ -690,7 +690,7 @@
     const strip = shadow && shadow.querySelector('.ct-strip');
     // ensurePromptLabelFit refits now AND keeps a resize observer on the strip — needed even with no
     // chip or button, because the gauge parts are fitted by the same pass.
-    if (strip) { mountPromptButton(strip); mountCompareButton(strip); ensurePromptLabelFit(strip); }
+    if (strip) { mountPromptButton(strip); mountCompareButton(strip); ensurePromptLabelFit(strip); if (CORE && CORE.wirePhoneIcon) CORE.wirePhoneIcon(strip, 'claude', renderStrip); }
     syncMessageButtons();
   }
 
@@ -765,6 +765,7 @@
       html += `<span class="ct-peak" title="${escapeHtml(peakTip)}">${t('peak')}</span>`;
     }
     html += `<button class="ct-settings" title="${escapeHtml(t('settings'))}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="${GEAR_ICON_PATH}"/></svg></button>`;
+    if (CORE && CORE.buildPhoneIconHtml) html += CORE.buildPhoneIconHtml('claude', _lang); // #4506
     html += `</div>`;
 
     strip.innerHTML = html;

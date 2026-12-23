@@ -494,6 +494,7 @@
     mountPromptButton(strip);
     mountCompareButton(strip);
     ensureStripFit(strip);
+    if (CORE.wirePhoneIcon) CORE.wirePhoneIcon(strip, PROVIDER, () => { if (isCurrent()) renderStrip(); });
   }
 
   function renderStripMarkup(strip) {
@@ -543,6 +544,7 @@
         `<a class="ct-cg-strip-main" href="${SITE_URL}/dashboard/?utm_source=chatgpt_input" target="_blank" rel="noopener">${main}</a>` +
         `<button class="ct-cg-strip-gear" title="${CORE.escapeHtml(t('settings'))}" aria-label="${CORE.escapeHtml(t('settings'))}">${GEAR_SVG}</button>` +
         `<a class="ct-cg-strip-gear ct-cg-strip-contact" href="${contactUrl()}" target="_blank" rel="noopener" title="${CORE.escapeHtml(t('contact'))}" aria-label="${CORE.escapeHtml(t('contact'))}">${CONTACT_SVG}</a>` +
+        (CORE.buildPhoneIconHtml ? CORE.buildPhoneIconHtml(PROVIDER, _lang) : '') + // #4506
       `</div>`;
     const gear = strip.querySelector('.ct-cg-strip-gear');
     if (gear) gear.addEventListener('click', (e) => {

@@ -1651,18 +1651,21 @@
     const s = (STRIP_GAUGE_TEXT[lang] || STRIP_GAUGE_TEXT.en)[key];
     return s.replace(/\{(\d)\}/g, (m, i) => (args[i] != null ? args[i] : m));
   }
-  const STRIP_FIT = { URGENT_RESET: 'urgent-reset', OTHER_BAR: 'other-bar', OTHER_PRED: 'other-pred', OTHER_RESET: 'other-reset' };
+  const STRIP_FIT = { URGENT_RESET: 'urgent-reset', OTHER_BAR: 'other-bar', OTHER_PRED: 'other-pred', OTHER_RESET: 'other-reset', PHONE: 'phone', PHONE_LABEL: 'phone-label' };
 
   /**
    * The optional strip parts, most important first (fitStripParts shows them back in this order):
-   * both windows' countdowns (urgent first), the other window's bar, then the strip's own `middle`
+   * both windows' countdowns (urgent first), the other window's bar, the phone icon, then the strip's own `middle`
    * parts (compare button, 「프롬프트」 label…), then the other window's estimate, then `tail`.
    * Both windows' current % and the urgent window's bar and estimate are never parts.
    */
   function stripFitParts(container, middle, tail) {
     if (!container) return [];
     const q = (key) => container.querySelector(`[data-fit="${key}"]`);
-    return [q(STRIP_FIT.URGENT_RESET), q(STRIP_FIT.OTHER_RESET), q(STRIP_FIT.OTHER_BAR), ...(middle || []),
+    const phone = q(STRIP_FIT.PHONE);
+    // Fitting hides and re-shows it, which restarts CSS animations: resume the unfold where it was.
+    if (phone && phoneIntroOn()) phone.style.setProperty('--ct-phone-at', `${_phone.introAt - Date.now()}ms`);
+    return [q(STRIP_FIT.URGENT_RESET), q(STRIP_FIT.OTHER_RESET), q(STRIP_FIT.OTHER_BAR), phone, q(STRIP_FIT.PHONE_LABEL), ...(middle || []),
       q(STRIP_FIT.OTHER_PRED), ...(tail || [])];
   }
 
@@ -1789,7 +1792,71 @@
 .ct-g-arrow { color: var(--ct-g-muted, #8a8a88); }
 .ct-g-reset { display: inline-flex; align-items: center; gap: 1px; color: var(--ct-g-muted, #8a8a88); }
 .ct-g-sep { display: inline-block; flex-shrink: 0; width: 1px; height: 10px; margin: 0 5px; background: var(--ct-g-sep, rgba(127, 127, 127, 0.3)); }
+.ct-phone { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; height: 18px; padding: 0 3px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 1; white-space: nowrap; text-decoration: none; color: var(--ct-g-muted, #8a8a88); }
+.ct-phone svg { width: 13px; height: 13px; flex-shrink: 0; }
+.ct-phone:hover { color: #7c3aed; }
+.ct-phone.ct-phone-intro > span { padding-right: 5px; }
+.ct-phone.ct-phone-intro { color: #fff; background: #7c3aed; animation: ct-phone-unfold 8s ease-out var(--ct-phone-at, 0ms) both, ct-phone-ring 1.4s ease-out calc(var(--ct-phone-at, 0ms) + 500ms) 3; }
+@keyframes ct-phone-unfold { 0% { clip-path: inset(0 calc(100% - 19px) 0 0 round 9px); } 6%, 95% { clip-path: inset(-12px -12px -12px -12px round 9px); } 100% { clip-path: inset(0 calc(100% - 19px) 0 0 round 9px); } }
+@keyframes ct-phone-ring { 0% { box-shadow: 0 0 0 0 rgba(124, 58, 237, 0.55); } 100% { box-shadow: 0 0 0 10px rgba(124, 58, 237, 0); } }
+@media (prefers-reduced-motion: reduce) { .ct-phone.ct-phone-intro { animation: none; } }
 `;
+
+  // ── Phone icon (#4506) ──
+  // A link to the phone app guide beside the strip's gear, on all three sites. The first time it is on
+  // screen (once per install, bg/phone-icon.js decides) it unfolds into its label for PHONE_INTRO_MS,
+  // then folds back to the icon. While unfolded it takes the room of the parts below it in the fit order
+  // (compare button and after), never a reset time; without room for the label, the icon alone pulses.
+  // 🔴 Animate clip-path / box-shadow only: the fit measures widths, so the label must have its full
+  // width from the first frame or it would wrap the strip as it grew. For the same reason the unfolded icon
+  // without its label is exactly as wide as the plain icon: where one fits, the other does.
+  const PHONE_ICON_MSG = 'phone_icon'; // = bg/phone-icon.js
+  const PHONE_GUIDE_URL = 'https://claudetuner.com/app/';
+  const PHONE_INTRO_MS = 8000;
+  const PHONE_RECHECK_MS = 5000;
+  const PHONE_SEEN_AFTER_MS = 1000; // on screen this long before it counts as shown
+  const PHONE_TEXT = {
+    ko: { label: '폰으로 한도 관리하기', tip: '폰으로 한도 관리하기 — 사용률 확인, 한도 알림, 초기화 패스 예약 (iPhone·Android 앱)' },
+    en: { label: 'Manage limits on your phone', tip: 'Manage limits on your phone: check usage, get limit alerts, schedule reset passes (iPhone and Android app)' },
+  };
+  const PHONE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg>';
+  const _phone = { asked: false, timer: null, introAt: 0 };
+  function phoneIntroOn() { return _phone.introAt > 0 && Date.now() - _phone.introAt < PHONE_INTRO_MS; }
+
+  /** The icon's markup; goes right after the gear. */
+  function buildPhoneIconHtml(provider, lang) {
+    const T = PHONE_TEXT[lang] || PHONE_TEXT.en;
+    const on = phoneIntroOn();
+    const url = `${PHONE_GUIDE_URL}?from=strip_${provider}&lang=${lang === 'ko' ? 'ko' : 'en'}`;
+    return `<a class="ct-phone${on ? ' ct-phone-intro' : ''}" data-fit="${STRIP_FIT.PHONE}" href="${escapeHtml(url)}" target="_blank" rel="noopener"`
+      + ` title="${escapeHtml(T.tip)}" aria-label="${escapeHtml(T.tip)}">${PHONE_SVG}${on ? `<span data-fit="${STRIP_FIT.PHONE_LABEL}">${escapeHtml(T.label)}</span>` : ''}</a>`;
+  }
+
+  /** After each render of a strip carrying the icon. `rerender` redraws the strip (unfold, fold back). */
+  function wirePhoneIcon(strip, provider, rerender) {
+    const icon = strip && strip.querySelector('.ct-phone');
+    if (!icon) return;
+    const send = (msg, cb) => {
+      try { chrome.runtime.sendMessage({ type: PHONE_ICON_MSG, provider, ...msg }, (res) => { void chrome.runtime.lastError; if (cb) cb(res); }); } catch { /* context dead */ }
+    };
+    icon.addEventListener('click', () => send({ op: 'click', intro: phoneIntroOn() }));
+    if (_phone.asked || _phone.timer) return;
+    const check = () => {
+      _phone.timer = null;
+      const now = strip.isConnected && strip.querySelector('.ct-phone'); // a render since may have replaced it
+      if (!now) return; // the strip is gone or shows no usage: its next render starts over
+      // A background tab, or no room for it: look again later. A strip can go minutes without a render.
+      if (document.visibilityState !== 'visible' || !now.getClientRects().length) { _phone.timer = setTimeout(check, PHONE_RECHECK_MS); return; }
+      _phone.asked = true;
+      send({ op: 'shown' }, (res) => {
+        if (!res || res.intro !== true) return;
+        _phone.introAt = Date.now();
+        rerender();
+        setTimeout(rerender, PHONE_INTRO_MS + 50);
+      });
+    };
+    _phone.timer = setTimeout(check, PHONE_SEEN_AFTER_MS);
+  }
   const STRIP_GAUGE_STYLE_ID = 'ct-strip-gauge-css';
   /** Put STRIP_GAUGE_CSS into a light-DOM page once (chatgpt.com / Gemini); a newer build replaces it. */
   function ensureStripGaugeStyle(doc) {
@@ -2112,6 +2179,8 @@
     buildStripGaugesHtml,
     tickStripCountdowns,
     ensureStripGaugeStyle,
+    buildPhoneIconHtml,
+    wirePhoneIcon,
     cgUsageNote,
     // ── Reset pass chip (#2092 P1-1) ──
     resetPassChip,

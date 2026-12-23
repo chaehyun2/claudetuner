@@ -24,6 +24,7 @@ import { isGrantable, GRANT_PAGE, providerWanted, PROVIDER_PREF_DEFAULTS } from 
 import { createPermNudge, PERM_NUDGE_MSG } from './bg/perm-nudge.js';
 import { createCgPromo, CG_PROMO_MSG } from './bg/cg-promo.js';
 import { createRpOffer, rpOfferChanged, RP_OFFER_MSG } from './bg/reset-pass-offer.js';
+import { createPhoneIcon, PHONE_ICON_MSG } from './bg/phone-icon.js';
 import { createSidebarLogin, SIDEBAR_LOGIN_MSG, SIDEBAR_LOGIN_SIGNED_KEY } from './bg/sidebar-login.js';
 import { updateBadgeForSelectedOrg, paintClaudeFailureBadge, resetIcon, updateBadgeError, refreshToolbarTip, setCseBadgeProgress, repaintCseBadge, isCseBadgeText } from './bg/badge.js';
 import { CLAUDE_NOTICE_DISMISS_KEY, isClaudeNoticeSnoozed } from './bg/claude-notice.js';
@@ -503,6 +504,8 @@ const permNudge = createPermNudge({ chrome, sendGAEvent, openGrantTab });
 const cgPromo = createCgPromo({ chrome, sendGAEvent });
 // 「Smart use」 (Smart Limit Reset's settings) in the claude.ai / chatgpt.com sidebars.
 const rpOffer = createRpOffer({ chrome, sendGAEvent });
+// #4506 the phone icon under the message box: its first-time unfold and GA.
+const phoneIcon = createPhoneIcon({ chrome, sendGAEvent });
 // #3751 the claude.ai sidebar's sign-in card for blocked installs. The hint is the address the
 // server blocked (loginIdentity('auth_blocked')); an alias link naming another address → no hint,
 // the plain chooser (the server's alias check then decides, as with the popup button).
@@ -1650,6 +1653,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   // #3751 the same sidebar's sign-in card for blocked installs (bg/sidebar-login.js checks the sender).
   if (message?.type === SIDEBAR_LOGIN_MSG) {
     sidebarLogin.handle(message, _sender).then(sendResponse);
+    return true;
+  }
+  if (message?.type === PHONE_ICON_MSG) {
+    phoneIcon.handle(message, _sender).then(sendResponse);
     return true;
   }
   if (message?.type === RP_OFFER_MSG) {
