@@ -71,13 +71,24 @@ export function billdayNotifParse(notifId) {
 }
 export const billdayPageUrl = (cycleId) => `${BILLDAY_PAGE_URL}?cycle=${encodeURIComponent(cycleId)}&from=ext_notif`;
 
+/** Pure: the paid mode of a cycle's direction from the state's `paid` (home plan → the server's BILLDAY_DIRECTIONS). A state without `paid` = null. */
+export function billdayPaidOf(paid, c) {
+  if (!paid) return null;
+  return paid[c?.home_plan === 'Max 20x' ? 'max_ultra' : c?.home_plan === 'Max 5x' ? 'pro_max' : ''] ?? 'off';
+}
+/** The mark of a cycle whose 「close to the limit」 the server took over (app push / mail) — beside the notification marks. */
+const serverMark = (email, cycleId) => `${email}|${cycleId}|server`;
+
 /**
  * Pure: the `low` cycles whose trigger crossed (`want(c)`) while nothing will raise them by itself — no automatic or
  * protected return may be leased and no confirmation is already waiting. The person decides on the confirm page.
  */
-export function billdayConfirmNeeded(cycles, want) {
+export function billdayConfirmNeeded(cycles, want, paid = null) {
   // A return already approved (any return_state) cannot be confirmed again — the page only shows its progress (R1-B4).
+  // Nor when the page would offer nothing (#4073): the direction is off (the server's `paid`), or the low period is over. Nor once
+  // the person turned it off.
   return (Array.isArray(cycles) ? cycles : []).filter((c) => c && c.state === 'low' && c.return_state == null
+    && c.consent_live !== false && c.low_period_open !== false && billdayPaidOf(paid, c) !== 'off'
     && !c.may_return_auto && !c.may_return_protect && !c.may_return_confirm && want(c));
 }
 
@@ -121,10 +132,12 @@ async function billdayNotify(email, cycle, kind, alive) {
  * Pure: whether a `low` cycle's usage is worth reading this run — it may return by itself, or a crossed trigger would
  * still be the person's to confirm and has not been announced yet (#4057: once announced, no read every collection).
  */
-export function billdayNeedsUsage(c, notified, email) {
+export function billdayNeedsUsage(c, notified, email, paid = null) {
   if (!c || c.state !== 'low') return false;
   if (c.may_return_auto || c.may_return_protect) return true;
-  return !c.may_return_confirm && c.return_state == null && !(notified || {})[`${email}|${c.id}|confirm`];
+  const mode = billdayPaidOf(paid, c), marks = notified || {};
+  if (c.may_return_confirm || c.return_state != null || mode === 'off' || c.consent_live === false || c.low_period_open === false) return false;
+  return !marks[`${email}|${c.id}|confirm`] || (mode === 'link' && !marks[serverMark(email, c.id)]);
 }
 
 /** Pure: the holds still worth keeping — another account's untouched (R1-B2: this state lists only `email`'s cycles);
@@ -397,16 +410,30 @@ async function runFor(email, watch) {
   const usage = {};
   for (const c of cycles) {
     const id = c.subscription_org_uuid;
-    if (c.state !== 'low' || id in usage || !billdayNeedsUsage(c, notified, email)) continue;
+    if (c.state !== 'low' || id in usage || !billdayNeedsUsage(c, notified, email, state.paid)) continue;
     usage[id] = billdayUsageReading(id, await fetchClaudeApi(claudeUsagePath(id, false), { quiet: true }).catch(() => null));
   }
   if (!(await stillOurs())) return;
   // Lapsed holds and this account's holds of closed cycles go now, not only when a new hold is written (#4057).
   const holds = await pruneHolds(email, cycles);
   const want = (c) => billdayWantReturn(c, usage[c.subscription_org_uuid], state.return_t, Date.now());
-  for (const c of billdayConfirmNeeded(cycles, want)) await billdayNotify(email, c, 'confirm', alive);
+  for (const c of billdayConfirmNeeded(cycles, want, state.paid)) {
+    await billdayNotify(email, c, 'confirm', alive);
+    // Paid mode `link` (#4096): only the person can raise it, and they may be away from this browser — the server sends an
+    // app push or a mail, once per cycle by its own claim. Marked only on its answer; otherwise asked again next time.
+    if (billdayPaidOf(state.paid, c) !== 'link' || notified[serverMark(email, c.id)]) continue;
+    const told = await post('near-limit', { cycle_id: c.id }).catch((e) => {
+      if (e && (e.message === 'account_changed' || e.message === 'account_deleted')) throw e;
+      return null;
+    });
+    if (told?.ok) {
+      const { [BILLDAY_NOTIFIED_KEY]: marks = {} } = await chrome.storage.local.get(BILLDAY_NOTIFIED_KEY);
+      await chrome.storage.local.set({ [BILLDAY_NOTIFIED_KEY]: { ...marks, [serverMark(email, c.id)]: Date.now() } });
+    }
+  }
   // While held, the near notice is retried until it is on screen (R1-B5 — once shown, the mark stops it).
-  for (const c of cycles) if (c.return_state == null && billdayHeld(holds, email, c) && holds[c.id].kind === 'near') await billdayNotify(email, c, 'near', () => alive() && Date.now() < holds[c.id].until);
+  // Not once the person confirmed on the page (#4074): the return is already on its way.
+  for (const c of cycles) if (c.return_state == null && !c.may_return_confirm && billdayHeld(holds, email, c) && holds[c.id].kind === 'near') await billdayNotify(email, c, 'near', () => alive() && Date.now() < holds[c.id].until);
   const p = billdayPick(cycles, (c) => !billdayHeld(holds, email, c) && want(c));
   if (!p) return;
   const orgUuid = p.cycle.subscription_org_uuid;

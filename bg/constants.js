@@ -287,7 +287,7 @@ export const BG_I18N = {
     vat_notice_notif_msg: '{0} 관리자가 보냈어요. 개인 구독에 사업자번호를 넣으면 부가세 10%가 빠져요. 눌러서 번호를 확인하세요.',
     // #3868 B3-c3 구독료 자동 절약(bg/billday.js) — 누르면 대시보드 확인 페이지. {0} = 원래 플랜.
     billday_confirm_title: '사용량이 많아요 — {0}(으)로 올릴까요?',
-    billday_confirm_msg: '구독료 자동 절약으로 낮춘 플랜의 한도에 가까워요. 눌러서 이번 청구액을 확인하고 {0}(으)로 올리세요.',
+    billday_confirm_msg: '구독료 자동 절약으로 낮춘 플랜의 한도에 가까워요. 눌러서 이번 청구액을 확인하고, 더 필요하면 {0}(으)로 직접 올려 주세요.',
     billday_near_title: '곧 결제일이라 자동으로 올리지 않았어요',
     billday_near_msg: '하루 안에 결제일이 돌아와요. 지금 {0}(으)로 올리려면 눌러서 청구액을 확인하세요.',
     seat_check_using: '쓰고 있어요',
@@ -453,7 +453,7 @@ export const BG_I18N = {
     vat_notice_notif_title: 'Company business number',
     vat_notice_notif_msg: 'From your {0} admin: add the business number to your personal subscription and the 10% VAT is dropped. Click to see it.',
     billday_confirm_title: 'Heavy usage: move back to {0}?',
-    billday_confirm_msg: 'You are close to the limit of the lower plan Auto Bill Saver moved you to. Click to see the charge and move back to {0}.',
+    billday_confirm_msg: 'You are close to the limit of the lower plan Auto Bill Saver moved you to. Click to see the charge, and move back to {0} yourself if you need more.',
     billday_near_title: 'Not moved back: your renewal is close',
     billday_near_msg: 'Your subscription renews within a day. To move back to {0} now, click to see the charge.',
     seat_check_using: 'I use it',
