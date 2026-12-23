@@ -9,7 +9,11 @@
 // 🔴 Not an ad (same rule as bg/perm-nudge.js): the SW decides it locally from the block state, it
 // is shown to Premium (ad-free) users too, and nothing about the state leaves the browser except GA.
 //
-// Frequency: every ad round while blocked; [Later]/× hides it for SIDEBAR_LOGIN_LATER_MS. Never for
+// Frequency (2026-12-23 user decision, 1.59.29): the card SHARES the ad slot — it takes a round with
+// probability SIDEBAR_LOGIN_CHANCE (1 in 3; the other rounds show the ads / the access card as usual), at
+// most SIDEBAR_LOGIN_DAILY_ROUNDS rounds a local day, and after SIDEBAR_LOGIN_QUIET_DAYS days shown with no
+// click it rests SIDEBAR_LOGIN_REST_MS. [Later]/× still hides it for SIDEBAR_LOGIN_LATER_MS. Until 1.59.28 it
+// took EVERY round until answered — never a second area, but it pushed the ads out. Never for
 // an install that declined sign-in (signed out on purpose, 「local only」, paused sync —
 // declinedReason, the same test the silent re-login and the offer notification honour).
 //
@@ -33,6 +37,13 @@ export const SIDEBAR_LOGIN_STATE_KEY = 'sidebarLogin';           // storage.loca
 // Read by authBlockRecoveryParams so `authblock_recovered` can say kind=sidebar.
 export const SIDEBAR_LOGIN_SIGNED_KEY = 'authSidebarSigninAt';
 export const SIDEBAR_LOGIN_LATER_MS = 24 * 60 * 60 * 1000;
+// Sharing the ad slot (see Frequency above). 1 in 3 rounds ≈ one card per ~9 minutes at the default 3-minute
+// rotation; 4 rounds ≈ 12 minutes on screen a day; 7 silent days then 14 days of rest (the access card's
+// own rest after ×, bg/perm-nudge.js) — a reminder, never a fixture.
+export const SIDEBAR_LOGIN_CHANCE = 1 / 3;
+export const SIDEBAR_LOGIN_DAILY_ROUNDS = 4;
+export const SIDEBAR_LOGIN_QUIET_DAYS = 7;
+export const SIDEBAR_LOGIN_REST_MS = 14 * 24 * 60 * 60 * 1000;
 export const SIDEBAR_LOGIN_GA_EVENT = 'authblock_sidebar';
 export const SIDEBAR_LOGIN_NEW_GA_EVENT = 'login_sidebar';
 export const SIDEBAR_KIND_BLOCKED = 'auth_blocked';
@@ -65,7 +76,21 @@ export function sidebarLoginEligible(st, withheld = null) {
 /** PURE. Is the card snoozed by [Later]? A stamp further ahead than one snooze (clock moved back) is ignored. */
 export function sidebarLoginSnoozed(state, now) {
   const until = Number(state && state.laterUntil);
-  return Number.isFinite(until) && now < until && until - now <= SIDEBAR_LOGIN_LATER_MS;
+  if (Number.isFinite(until) && now < until && until - now <= SIDEBAR_LOGIN_LATER_MS) return true;
+  // The rest after SIDEBAR_LOGIN_QUIET_DAYS silent days — same clock-moved-back bound.
+  const rest = Number(state && state.restUntil);
+  return Number.isFinite(rest) && now < rest && rest - now <= SIDEBAR_LOGIN_REST_MS;
+}
+/**
+ * PURE. Does THIS ad round go to the card? `state` = the stored { day, rounds, shownDays }, `roll` a fresh
+ * Math.random(). Returns the state to store when it does, null when the round stays the ads'.
+ */
+export function sidebarLoginRound(state, today, roll) {
+  const st = state && typeof state === 'object' ? state : {};
+  const sameDay = st.day === today;
+  const rounds = sameDay ? (Number(st.rounds) || 0) : 0;
+  if (rounds >= SIDEBAR_LOGIN_DAILY_ROUNDS || !(roll < SIDEBAR_LOGIN_CHANCE)) return null;
+  return { ...st, day: today, rounds: rounds + 1, shownDays: (Number(st.shownDays) || 0) + (sameDay ? 0 : 1) };
 }
 
 /**
@@ -73,7 +98,7 @@ export function sidebarLoginSnoozed(state, now) {
  * `hint(kind)` = the account this install should sign in as for that kind, or null (then the plain chooser).
  * `afterSignIn()` = start a collection so the dashboard fills again at once.
  */
-export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld = async () => null, afterSignIn = () => {}, now = () => Date.now() }) {
+export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld = async () => null, afterSignIn = () => {}, now = () => Date.now(), random = Math.random }) {
   // Several claude.ai tabs mount at once — serialize so one day's `shown` is counted once.
   let chain = Promise.resolve();
   const serial = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
@@ -102,10 +127,16 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld
       const { state, show, who } = await due();
       if (!show) return { ok: true, show: false };
       const today = localDay(new Date(now()));
-      if (state.day !== today) {
-        await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: { ...state, day: today } });
-        ga('shown', who);
+      // Shown on enough days with no click: rest, and let the ads have the slot (a new day only).
+      if (state.day !== today && (Number(state.shownDays) || 0) >= SIDEBAR_LOGIN_QUIET_DAYS) {
+        await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: { ...state, shownDays: 0, restUntil: now() + SIDEBAR_LOGIN_REST_MS } });
+        return { ok: true, show: false };
       }
+      // This round is the ads' unless the roll gives it to the card (Frequency above).
+      const next = sidebarLoginRound(state, today, random());
+      if (!next) return { ok: true, show: false };
+      await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: next });
+      if (state.day !== today) ga('shown', who);
       return { ok: true, show: true, kind: who, email: await hintEmail(who) };
     }),
     // A re-render of a card already on screen: still wanted? (signed in elsewhere, [Later] in another tab)
@@ -130,6 +161,8 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld
         if (!show) return { ok: true, show: false };
         ga('click', who);
         const res = await signIn(email, who);
+        // A click is an answer: the silent-days count that leads to the rest starts over.
+        await serial(async () => { const st = await readAll(); await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: { ...cardState(st), shownDays: 0 } }); }).catch(() => {});
         if (res && res.success) {
           // Stamp BEFORE the recovery edge reads it: the token write already happened inside signIn,
           // but storage.onChanged runs after this turn, so the stamp is in place when the edge reads.

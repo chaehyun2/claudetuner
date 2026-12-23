@@ -267,13 +267,20 @@
     // The sign-in card for a blocked install (#3751) comes first — ahead of the access card and the
     // Premium gate. Asked before the mount too: unlike the access card, a pick spends nothing but a
     // once-a-day GA count, and the mount draws what it decided (syncBanners).
-    const login = await askSidebarLogin('pick');
+    // Only a tab the person can see spends a card round (Codex rotate R1-B2): hidden tabs keep rotating, and
+    // their picks would use up the day's rounds and the silent-days count on cards nobody saw. No pick = no
+    // answer, so a card already up stays (below) and a hidden tab without one goes on to the ads.
+    const login = document.visibilityState === 'visible' ? await askSidebarLogin('pick') : null;
     if (!isCurrent()) return;
     // A "show" is taken even from an overtaken round (Codex R1-B5): the card outranks everything
     // a later round could put in the slot, and an earlier round's access-card answer bumping
     // _adRound must not throw it away. Re-asked at once: state that changed while this pick was in
     // flight (sync paused, signed in) fired no listener, as no card was up yet (R1-B4).
     if (login && login.ok === true && login.show) {
+      // A sign-in click is being answered on the card that is up: leave it alone — redrawing would drop its
+      // busy state mid-sign-in (Codex rotate R1-B1). That answer decides the card.
+      const busy = document.querySelector('#ct-sb-ad .ct-sb-login');
+      if (busy && busy.dataset.busy) return;
       _login = { email: typeof login.email === 'string' ? login.email : null, kind: login.kind || null };
       // _nudge is kept underneath (render prefers _login): the access card's one showing of the day is
       // already spent, so clearing it here would lose it for the day once this card goes (Codex R2-B1).
@@ -285,6 +292,13 @@
     if (round !== _adRound) return; // a later round owns the slot now
     // No answer keeps a card already up (a failed ask is not a "no"); a definite "no" frees the slot.
     if (_login && !(login && login.ok === true)) return;
+    // 1.59.29: a "no" is also how the card hands a round back to the ads (it shares the slot) — take it
+    // off now, so a failed ad fetch below cannot leave a card with no state behind it.
+    if (_login) {
+      const card = document.querySelector('#ct-sb-ad .ct-sb-login');
+      if (card && !card.dataset.busy) { card.remove(); const slot = document.getElementById('ct-sb-ad'); if (slot && !slot.firstChild) slot.style.display = 'none'; }
+      else if (card) return; // a sign-in click is being answered — that answer decides the card
+    }
     _login = null;
     // The ChatGPT/Gemini access card takes this round's slot when the SW says so (#3570) — asked
     // BEFORE the Premium gate: it is our own notice, not an ad, so ad-free users see it too. Not
