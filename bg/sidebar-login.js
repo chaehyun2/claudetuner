@@ -13,7 +13,13 @@
 // an install that declined sign-in (signed out on purpose, 「local only」, paused sync —
 // declinedReason, the same test the silent re-login and the offer notification honour).
 //
-// GA (`authblock_sidebar`, kind):
+// 2026-12-23 (#4474): also for installs that are NOT blocked but hold no token — a new install that never
+// signed in (`login_first`, ~3,300 a month still collecting claude.ai usage while every send is withheld;
+// only ~1 in 5 ever saw the popup's sign-in card) and one that lost its token (`token_lost`). Same card,
+// same rules; their copy says what signing in adds, and their GA is a separate event (`login_sidebar`,
+// `reason`) so the blocked-install measurement (#3754, #3761) stays as it was.
+//
+// GA (`authblock_sidebar` for blocked installs, `login_sidebar` + `reason` for the other two; kind):
 //   shown   — a round decided to show the card (≤ once a local day)
 //   click   — [Continue] pressed
 //   ok | cancelled | raced | failed — the sign-in's outcome
@@ -28,6 +34,10 @@ export const SIDEBAR_LOGIN_STATE_KEY = 'sidebarLogin';           // storage.loca
 export const SIDEBAR_LOGIN_SIGNED_KEY = 'authSidebarSigninAt';
 export const SIDEBAR_LOGIN_LATER_MS = 24 * 60 * 60 * 1000;
 export const SIDEBAR_LOGIN_GA_EVENT = 'authblock_sidebar';
+export const SIDEBAR_LOGIN_NEW_GA_EVENT = 'login_sidebar';
+export const SIDEBAR_KIND_BLOCKED = 'auth_blocked';
+export const SIDEBAR_KIND_LOGIN_FIRST = 'login_first';
+export const SIDEBAR_KIND_TOKEN_LOST = 'token_lost';
 
 // The storage a decision reads — one list so `eligible` and its callers never disagree.
 export const SIDEBAR_LOGIN_STATE_DEFAULTS = Object.freeze({
@@ -35,12 +45,21 @@ export const SIDEBAR_LOGIN_STATE_DEFAULTS = Object.freeze({
   [SILENT_OPT_OUT_KEY]: false, loginCtaCollapsed: false, serverSyncPaused: false,
 });
 
+/**
+ * PURE. Which sign-in the card is for, or null. Blocked first (the server refused it), then the two
+ * withheld states. 🔴 `withheld` is bg/storage.js serverSyncWithheldReason()'s answer — the ONE owner of
+ * that gate (test/login-first-guard.mjs); this never re-derives it from the storage keys.
+ */
+export function sidebarLoginKind(st, withheld = null) {
+  if (!st || st.extToken) return null;
+  if (st.account_deleted === true || declinedReason(st)) return null;
+  if (st.authBlocked === true) return SIDEBAR_KIND_BLOCKED;
+  if (withheld === SIDEBAR_KIND_LOGIN_FIRST || withheld === SIDEBAR_KIND_TOKEN_LOST) return withheld;
+  return null;
+}
 /** PURE. Is this install one the card is for? */
-export function sidebarLoginEligible(st) {
-  if (!st || st.authBlocked !== true) return false;
-  if (st.extToken) return false;
-  if (st.account_deleted === true) return false;
-  return !declinedReason(st);
+export function sidebarLoginEligible(st, withheld = null) {
+  return sidebarLoginKind(st, withheld) !== null;
 }
 
 /** PURE. Is the card snoozed by [Later]? A stamp further ahead than one snooze (clock moved back) is ignored. */
@@ -50,43 +69,49 @@ export function sidebarLoginSnoozed(state, now) {
 }
 
 /**
- * The SW side. `signIn(hint)` = googleSignIn(hint, 'sidebar') — resolves {success, email?, error?}.
- * `hint()` = the account this blocked install collects for, or null (then the plain chooser).
+ * The SW side. `signIn(hint, kind)` = googleSignIn(hint, …) — resolves {success, email?, error?}.
+ * `hint(kind)` = the account this install should sign in as for that kind, or null (then the plain chooser).
  * `afterSignIn()` = start a collection so the dashboard fills again at once.
  */
-export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, afterSignIn = () => {}, now = () => Date.now() }) {
+export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld = async () => null, afterSignIn = () => {}, now = () => Date.now() }) {
   // Several claude.ai tabs mount at once — serialize so one day's `shown` is counted once.
   let chain = Promise.resolve();
   const serial = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
   // One sign-in at a time: a second tab's click while a window is already up would open another.
   let signing = null;
 
-  const ga = (kind) => { Promise.resolve(sendGAEvent(SIDEBAR_LOGIN_GA_EVENT, { kind })).catch(() => {}); };
+  const ga = (kind, who) => {
+    const [name, params] = who === SIDEBAR_KIND_BLOCKED ? [SIDEBAR_LOGIN_GA_EVENT, { kind }] : [SIDEBAR_LOGIN_NEW_GA_EVENT, { kind, reason: who }];
+    Promise.resolve(sendGAEvent(name, params)).catch(() => {});
+  };
   const readAll = () => chrome.storage.local.get({ ...SIDEBAR_LOGIN_STATE_DEFAULTS, [SIDEBAR_LOGIN_STATE_KEY]: null });
   const cardState = (st) => (st[SIDEBAR_LOGIN_STATE_KEY] && typeof st[SIDEBAR_LOGIN_STATE_KEY] === 'object' ? st[SIDEBAR_LOGIN_STATE_KEY] : {});
   async function due() {
     const st = await readAll();
     const state = cardState(st);
-    return { st, state, show: sidebarLoginEligible(st) && !sidebarLoginSnoozed(state, now()) };
+    let w = null;
+    try { w = await withheld(); } catch { /* unknown → only the blocked card, as before */ }
+    const who = sidebarLoginKind(st, w);
+    return { st, state, who, show: who !== null && !sidebarLoginSnoozed(state, now()) };
   }
   // The address the button names. Not trusted from the card: re-resolved here on every op.
-  const hintEmail = async () => { try { const h = await hint(); return typeof h === 'string' && h.includes('@') ? h : null; } catch { return null; } };
+  const hintEmail = async (who) => { try { const h = await hint(who); return typeof h === 'string' && h.includes('@') ? h : null; } catch { return null; } };
 
   const ops = {
     pick: () => serial(async () => {
-      const { state, show } = await due();
+      const { state, show, who } = await due();
       if (!show) return { ok: true, show: false };
       const today = localDay(new Date(now()));
       if (state.day !== today) {
         await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: { ...state, day: today } });
-        ga('shown');
+        ga('shown', who);
       }
-      return { ok: true, show: true, email: await hintEmail() };
+      return { ok: true, show: true, kind: who, email: await hintEmail(who) };
     }),
     // A re-render of a card already on screen: still wanted? (signed in elsewhere, [Later] in another tab)
     still: async () => {
-      const { show } = await due();
-      return { ok: true, show, email: show ? await hintEmail() : null };
+      const { show, who } = await due();
+      return { ok: true, show, kind: show ? who : null, email: show ? await hintEmail(who) : null };
     },
     // `message.email` = the address the clicked card NAMED (null = the plain 「Sign in with Google」).
     // 🔴 Sign in only as that address (Codex R1-B1): if the hint changed since the card was drawn
@@ -95,25 +120,27 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, afterSig
     signin: async (message) => {
       // Compared BEFORE joining a sign-in in flight: a second tab naming another address gets the
       // current one back, not the first tab's result (Codex R2 follow-up).
-      const email = await hintEmail();
+      const { who: whoNow } = await due();
+      const email = await hintEmail(whoNow);
       const named = message && typeof message.email === 'string' ? message.email : null;
-      if ((named || '').toLowerCase() !== (email || '').toLowerCase()) return { ok: true, show: true, email, success: false, error: 'changed' };
+      if ((named || '').toLowerCase() !== (email || '').toLowerCase()) return { ok: true, show: true, kind: whoNow, email, success: false, error: 'changed' };
       if (signing) return signing;
       signing = (async () => {
-        const { show } = await due();
+        const { show, who } = await due();
         if (!show) return { ok: true, show: false };
-        ga('click');
-        const res = await signIn(email);
+        ga('click', who);
+        const res = await signIn(email, who);
         if (res && res.success) {
           // Stamp BEFORE the recovery edge reads it: the token write already happened inside signIn,
           // but storage.onChanged runs after this turn, so the stamp is in place when the edge reads.
-          await chrome.storage.local.set({ [SIDEBAR_LOGIN_SIGNED_KEY]: now() });
-          ga('ok');
+          // Blocked installs only — the stamp names the recovery `kind=sidebar` (#3754 measurement).
+          if (who === SIDEBAR_KIND_BLOCKED) await chrome.storage.local.set({ [SIDEBAR_LOGIN_SIGNED_KEY]: now() });
+          ga('ok', who);
           Promise.resolve().then(afterSignIn).catch(() => {});
           return { ok: true, show: false, success: true };
         }
         const err = res && res.error;
-        ga(err === 'cancelled' || err === 'raced' ? err : 'failed');
+        ga(err === 'cancelled' || err === 'raced' ? err : 'failed', who);
         return { ok: true, show: err !== 'raced', success: false, error: err || 'failed' };
       })().finally(() => { signing = null; });
       return signing;
@@ -121,7 +148,9 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, afterSig
     later: () => serial(async () => {
       const st = await readAll();
       await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: { ...cardState(st), laterUntil: now() + SIDEBAR_LOGIN_LATER_MS } });
-      ga('later');
+      let w = null;
+      try { w = await withheld(); } catch { /* unknown */ }
+      ga('later', sidebarLoginKind(st, w));
       return { ok: true, show: false };
     }),
   };

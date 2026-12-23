@@ -106,6 +106,7 @@
       nudge_close: '닫기',
       nudge_and: '·',
       login_text: '사용 기록이 서버에 저장되지 않고 있어요. 한 번만 로그인하면 대시보드에 다시 쌓여요.',
+      login_text_new: '지금 사용량은 이 브라우저에서만 보여요. 로그인하면 그때부터 기록이 대시보드에 쌓이고 다른 기기에서도 볼 수 있어요.',
       login_as: '{0}(으)로 계속하기',
       login_google: 'Google로 로그인',
       login_later: '나중에',
@@ -139,6 +140,7 @@
       nudge_close: 'Close',
       nudge_and: ' and ',
       login_text: "Your usage isn't being saved to your account. Sign in once and your dashboard fills up again.",
+      login_text_new: 'Right now your usage shows only in this browser. Sign in and, from then on, its history builds up on your dashboard and you can see it on your other devices.',
       login_as: 'Continue as {0}',
       login_google: 'Sign in with Google',
       login_later: 'Later',
@@ -272,7 +274,7 @@
     // _adRound must not throw it away. Re-asked at once: state that changed while this pick was in
     // flight (sync paused, signed in) fired no listener, as no card was up yet (R1-B4).
     if (login && login.ok === true && login.show) {
-      _login = { email: typeof login.email === 'string' ? login.email : null };
+      _login = { email: typeof login.email === 'string' ? login.email : null, kind: login.kind || null };
       // _nudge is kept underneath (render prefers _login): the access card's one showing of the day is
       // already spent, so clearing it here would lose it for the day once this card goes (Codex R2-B1).
       _ads = [];
@@ -332,7 +334,7 @@
   // address, GA — and runs the Google sign-in itself. This only draws the card and relays the buttons.
   const SIDEBAR_LOGIN_MSG = 'sidebar_login';
   // Storage keys whose change may end the card (signed in, local-only chosen, [Later] in another tab).
-  const SIDEBAR_LOGIN_KEYS = ['extToken', 'authBlocked', 'account_deleted', 'loginCtaCollapsed', 'serverSyncPaused', 'authSilentOptOut', 'sidebarLogin'];
+  const SIDEBAR_LOGIN_KEYS = ['extToken', 'authBlocked', 'account_deleted', 'loginCtaCollapsed', 'serverSyncPaused', 'authSilentOptOut', 'sidebarLogin', 'serverSyncGrandfathered', 'everHadProvenToken']; // the last two feed the SW's withheld reason (#4474)
   function askSidebarLogin(op, email) {
     return new Promise((resolve) => {
       try {
@@ -372,9 +374,10 @@
       // A definite answer's address wins even when it is null (hint withdrawn — Codex R1-B6); only no
       // answer keeps the one drawn.
       const email = resp && resp.ok === true ? (typeof resp.email === 'string' ? resp.email : null) : _login.email;
+      const kind = resp && resp.ok === true ? (resp.kind || null) : _login.kind;
       // Same card as drawn: keep the element, so a focused button keeps focus.
-      if (drawn && email === _login.email) return;
-      _login = { email };
+      if (drawn && email === _login.email && kind === _login.kind) return;
+      _login = { email, kind };
       renderLoginCard(document.getElementById('ct-sb-ad'));
     });
   }
@@ -418,7 +421,8 @@
       + 'cursor:pointer;font-size:14px;line-height:24px;padding:0;color:inherit;';
     const text = document.createElement('div');
     text.className = 'text-text-300';
-    text.textContent = t('login_text');
+    // A never-signed-in install (#4474) is told what signing in ADDS; the others that something stopped.
+    text.textContent = t(_login.kind === 'login_first' ? 'login_text_new' : 'login_text');
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap;';
     const go = document.createElement('button');
