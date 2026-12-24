@@ -16,6 +16,7 @@ import { readBlockState, resolveBlockState, noteSurface, surfacesShown } from '.
 import { isUpgradeBlocked } from './bg/upgrade-gate.js';
 import { createCapDropBanner, CAP_DROP_KEY, CAP_DROP_ACK_KEY } from './ui/capdrop-banner.js';
 import { PROVIDER_LABELS, PLAN_HIERARCHY, PLAN_MONTHLY_COST_USD, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING, ERR_BILLDAY_MANAGED } from './bg/constants.js';
+import { isDirectRaise, raisesByLink, RAISE_VIA_KEY } from './bg/raise-link.js';
 import { planDisplayName, dashboardUrl, refreshDashboardLinks, _isDark, applyGaugeWindowLabels, dismissPrivacyRow } from './ui/util.js';
 import { relabelElapsedMarkers } from './ui/gauge-elapsed.js';
 import { loadFitnessMatrix, fmView, checkReviewNudge, showRecFeedback } from './ui/recommend.js';
@@ -1120,6 +1121,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Auto-refresh on background collection success (while side panel/popup is open)
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
+    // #4096: the upgrade made on claude.ai was seen (or the order ended) while this view is open — its buttons go.
+    if (changes.pendingPlanOrder && _shownRaiseOrder != null && changes.pendingPlanOrder.newValue?.order_id !== _shownRaiseOrder) {
+      _shownRaiseOrder = null;
+      document.getElementById('plan-order-banner').classList.add('hidden');
+    }
 
     // Sync theme when changed from options page
     if (changes['ct-theme']) {
@@ -1433,8 +1439,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   // dispatches to it, so adding a third caller means calling openPlanConfirmModal(), never wiring
   // a new confirm handler.
   let _planConfirmAction = null;
+  let _shownRaiseOrder = null; // order id of the claude.ai upgrade order the banner shows (#4096)
 
-  function openPlanConfirmModal({ fromPlan, toPlan, isUpgrade, fromCost, toCost, costDiff, onConfirm }) {
+  function openPlanConfirmModal({ fromPlan, toPlan, isUpgrade, fromCost, toCost, costDiff, byLink = false, account = null, onConfirm }) {
     document.getElementById('src-modal-title').textContent = t(isUpgrade ? 'confirm_upgrade_title' : 'confirm_downgrade_title');
     document.getElementById('src-modal-plan').textContent = t('confirm_plan_change', planDisplayName(fromPlan), planDisplayName(toPlan));
 
@@ -1447,7 +1454,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       costEl.textContent = '';
     }
 
-    document.getElementById('src-modal-timing').textContent = t(isUpgrade ? 'confirm_timing_immediate' : 'confirm_timing_renewal');
+    // #4096: byLink = the person pays on claude.ai themselves — this button only opens that screen, so it says neither
+    // 「지금 결제됩니다」 nor an amount beyond the list price; the exact charge is on claude.ai.
+    document.getElementById('src-modal-timing').textContent = byLink
+      ? t('raise_link_timing', planDisplayName(toPlan)) + ' ' + (account ? t('raise_link_account', account) : t('raise_link_account_check'))
+      : t(isUpgrade ? 'confirm_timing_immediate' : 'confirm_timing_renewal');
     // Direction-specific, because only ONE of these two moves money. The shared line said the
     // plan would change but never that a card would be charged, which is what inquiry #182 hit:
     // an upgrade bills on the spot and is hard to unwind, a downgrade waits for the renewal and
@@ -1456,11 +1467,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Dark mode takes the lighter red (#dc2626 on the dark card is ~4:1 — the one line that must
     // not be skimmed should not be the hardest to read), matching how popup.html pairs its reds.
     const warnEl = document.getElementById('src-modal-warning');
-    warnEl.textContent = t(isUpgrade ? 'confirm_warning_upgrade' : 'confirm_warning');
-    warnEl.style.color = isUpgrade ? (_isDark() ? '#fca5a5' : '#dc2626') : '#d97706';
+    warnEl.textContent = t(byLink ? 'raise_link_warning' : isUpgrade ? 'confirm_warning_upgrade' : 'confirm_warning');
+    warnEl.style.color = isUpgrade && !byLink ? (_isDark() ? '#fca5a5' : '#dc2626') : '#d97706';
 
     const confirmBtn = document.getElementById('src-modal-confirm');
-    confirmBtn.textContent = t(isUpgrade ? 'confirm_upgrade_btn' : 'confirm_downgrade_btn');
+    confirmBtn.textContent = byLink ? t('raise_link_btn', planDisplayName(toPlan)) : t(isUpgrade ? 'confirm_upgrade_btn' : 'confirm_downgrade_btn');
     confirmBtn.style.background = isUpgrade ? '#059669' : '#d97706';
     confirmBtn.disabled = false;
     confirmBtn.classList.remove('loading');
@@ -1485,9 +1496,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // claude.ai plan change triggered by a ChatGPT recommendation.
     if ((state.recProvider || 'claude') !== 'claude') return;
     const shownOrgId = state.selectedOrgId;
-    chrome.storage.local.get({ lastStatus: {} }, (result) => {
+    chrome.storage.local.get({ lastStatus: {}, [RAISE_VIA_KEY]: null }, (result) => {
       const recommendation = result.lastStatus?.recommendation;
       if (!recommendation?.type) return;
+      const byLink = recommendation.type === 'upgrade' && !isDirectRaise(result[RAISE_VIA_KEY]);
       // The user switched org while this read was in flight: the card they clicked is gone.
       if (state.selectedOrgId !== shownOrgId) return;
 
@@ -1500,7 +1512,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         costDiff: recommendation.cost_diff,
         // The org on screen when the modal opened; _executeRecommendedPlanChange also refuses if
         // the screen has moved on since (#2064, Codex 3R·4R).
-        onConfirm: () => _executeRecommendedPlanChange(shownOrgId),
+        byLink, account: byLink ? result.lastStatus?.snapshot?.claude_org_name : null,
+        onConfirm: () => (byLink ? _openRaiseLink(null) : _executeRecommendedPlanChange(shownOrgId)),
       });
     });
   });
@@ -1516,6 +1529,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     confirmBtn.textContent = t('changing');
     action();
   });
+
+  // #4096: open claude.ai's upgrade screen (background.js). An order keeps its banner until the new plan is seen.
+  function _openRaiseLink(po) {
+    chrome.runtime.sendMessage({ type: 'OPEN_RAISE_LINK', order_id: po ? po.order_id : null }, (res) => {
+      const failed = chrome.runtime.lastError || !res?.success;
+      closePlanConfirmModal();
+      document.getElementById('src-modal-confirm').classList.remove('loading');
+      if (po && res?.error === ERR_PLAN_ORDER_INACTIVE) {
+        document.getElementById('plan-order-banner').classList.add('hidden');
+        showError(t('plan_order_inactive'));
+      } else if (failed) showError(res?.error || t('collect_fail'));
+      else if (po) _showRaiseWaiting();
+    });
+  }
+
+  /** The order banner after claude.ai was opened: nothing is done until the new plan is seen there. */
+  function _showRaiseWaiting() {
+    const reasonEl = document.getElementById('plan-order-reason');
+    reasonEl.classList.remove('hidden');
+    reasonEl.textContent = t('raise_link_waiting');
+    document.getElementById('plan-order-accept').textContent = t('raise_link_again');
+  }
 
   function _executeRecommendedPlanChange(shownOrgId) {
     const confirmBtn = document.getElementById('src-modal-confirm');
@@ -1615,6 +1650,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderVatNoticeCards(t);   // #3418: the company business number an admin asked to add in billing settings
   chrome.storage.local.get({ pendingPlanOrder: null, completedPlanOrder: null }, (store) => {
     const po = store.pendingPlanOrder;
+    _shownRaiseOrder = raisesByLink(po) ? po.order_id : null;
     const completed = store.completedPlanOrder;
     if (po) {
       const banner = document.getElementById('plan-order-banner');
@@ -1622,7 +1658,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       banner.dataset.po = JSON.stringify(po);
       // An upgrade the org's auto optimization ASKS about (source auto_ask): no human requester to name.
       document.getElementById('plan-order-body').innerHTML = po.source === 'auto_ask'
-        ? `<strong>${po.org_name}</strong> · <strong>${planDisplayName(po.from_plan)} → ${planDisplayName(po.to_plan)}</strong><br>${t('plan_order_auto_ask')}`
+        ? `<strong>${po.org_name}</strong> · <strong>${planDisplayName(po.from_plan)} → ${planDisplayName(po.to_plan)}</strong><br>${t(raisesByLink(po) ? 'plan_order_auto_ask_link' : 'plan_order_auto_ask')}`
         : `<strong>${po.org_name}</strong> ${t('plan_order_admin')}(${po.requested_by_name})<br>` +
           `<strong>${planDisplayName(po.from_plan)} → ${planDisplayName(po.to_plan)}</strong> ${t('plan_order_request')}`;
       if (po.reason) {
@@ -1635,6 +1671,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       const diff = toCost - fromCost;
       const diffStr = diff > 0 ? `+$${diff}` : `-$${Math.abs(diff)}`;
       document.getElementById('plan-order-cost').textContent = `$${fromCost}/${t('month_short')} → $${toCost}/${t('month_short')} (${diffStr})`;
+      if (raisesByLink(po)) {
+        document.getElementById('plan-order-accept').textContent = t('raise_link_btn', planDisplayName(po.to_plan));
+        if (po.link_opened_at) _showRaiseWaiting();
+      }
     } else if (completed && Date.now() - completed.completedAt < 3600000) {
       // Order completed within the last hour — success notice
       const isUp = PLAN_HIERARCHY.indexOf(completed.to_plan) > PLAN_HIERARCHY.indexOf(completed.from_plan);
@@ -1671,7 +1711,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       fromCost, toCost,
       // The i18n templates already carry the sign ('+${2}' / 'save ${2}'), so pass the magnitude.
       costDiff: (fromCost != null && toCost != null) ? Math.abs(toCost - fromCost) : null,
-      onConfirm: () => _acceptPlanOrder(_po),
+      byLink: raisesByLink(_po), account: _po.raise_org_name || null,
+      onConfirm: raisesByLink(_po) ? () => _openRaiseLink(_po) : () => _acceptPlanOrder(_po),
     });
   });
 

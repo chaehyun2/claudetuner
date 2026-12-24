@@ -20,8 +20,9 @@ import { checkPromoPush } from './notif-promo-push.js';
 import { checkLeftoverNotifications, claudeLeftoverObservation } from './leftover.js';
 import {
   detectPlan, refineTeamPlan, planFromSeatTier, hasConsumerOrg, fetchSubscriptionInfo,
-  acceptPlanOrder, reportPlanOrderResult, flushPlanOrderResultOutbox, setPlanOrderSlot,
+  acceptPlanOrder, settleRaisedOrder, reportPlanOrderResult, flushPlanOrderResultOutbox, updatePlanOrderSlot,
 } from './plan.js';
+import { isDirectRaise, raisesByLink, raiseSlotOrder, RAISE_LINK_CAPABILITY, RAISE_VIA_KEY } from './raise-link.js';
 import { handleAutoPlanOrder, flushAutoReports, noteSubscriptionObservation, AUTO_PATH_CAPABILITY, planAutoOrgs, claudeReservedOrgs, consentUiFor } from './plan-auto.js';
 import { claudeOrgPlan, pickClaudeOrg } from '../vendor-ai/models.js';
 import { CLAUDE_ACTIVE_ORG_COOKIE, CLAUDE_SESSION_COOKIE, CLAUDE_ORGS_PATH, SITE_ORIGINS } from '../vendor-ai/sites.js';
@@ -1013,6 +1014,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       // primary Claude POST — the one whose response handles plan_order below. Without it the server
       // never delivers a source='auto' order to this browser.
       plan_auto_exec: AUTO_PATH_CAPABILITY,
+      // #4096: this extension opens claude.ai for an upgrade order instead of sending the upgrade (bg/raise-link.js).
+      raise_link: RAISE_LINK_CAPABILITY,
       // #3955 C-2: the orgs this browser can run an auto order on — the server delivers only to a browser listing the target.
       plan_auto_orgs: planAutoOrgs(orgList),
       // deploy-1.59.17 R1-B1: which of those orgs this browser holds a reservation record of (a cancel order goes there first).
@@ -1234,6 +1237,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // Primary reuses lastPollAt as "last sent" — updateOrgPollState below runs only
     // in this send branch, so lastValues/lastPollAt already track the last POST.
     const primaryCadence = await getCadence(Date.now(), { uuid: bestOrg?.uuid, provider: 'claude' });
+    // #4096: before the send gate — an upgrade paid on claude.ai changes no usage, so this cycle may post nothing.
+    if (userEmail !== 'unknown') await settleRaisedOrder(config, userEmail, orgList).catch((e) => console.warn('[Claude Tuner] raise settle failed:', e?.message));
     const { send: primaryDue, changed: primaryChanged, reason: primaryGateReason } = shouldSendSnapshot(
       primaryState.lastValues, primaryState.lastPollAt, primaryCurrentValues,
       { force, sendFloorMs: primaryCadence.sendFloorMs, heartbeatFloorMs: primaryCadence.heartbeatFloorMs },
@@ -1448,6 +1453,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       }
       // Result reports of manual / ask orders the server did not record (deploy-1.59.11 R1-B4). Not awaited, as above.
       void flushPlanOrderResultOutbox(config, userEmail).catch(() => {});
+      // #4096: how a Claude upgrade is made, for the recommendation card.
+      await chrome.storage.local.set({ [RAISE_VIA_KEY]: isDirectRaise(result.raise_via) ? 'direct' : 'link' });
       // Handle plan change order (skip if already completed)
       if (result.plan_order && result.plan_order.source !== 'auto') {
         const po = result.plan_order;
@@ -1461,7 +1468,10 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         // too keeps a worker without the field (rollback) on the confirm path. Unknown = confirm.
         const autoApprove = po.auto_approve === true && po.direction === 'down';
         console.log(`[Claude Tuner] Plan order received: #${po.order_id} ${po.from_plan} → ${po.to_plan} (auto_approve=${po.auto_approve}, direction=${po.direction}, auto=${autoApprove})`);
-        await setPlanOrderSlot(po);
+        const slotOrder = await updatePlanOrderSlot((cur) => raiseSlotOrder(po, cur, orgList, userEmail));
+        // Raised before the order ever landed here: done, nothing to ask.
+        // (Not when a newer order was kept: this answer's org list may predate it.)
+        const raisedAlready = !!slotOrder && await settleRaisedOrder(config, userEmail, orgList).catch(() => false);
         // 🔴 A pending order no longer takes the badge or the icon (#994) — see bg/badge.js for
         // why. The sticky notification below is what replaces it, so WHO GETS IT matters more
         // than it used to. It used to be "manual orders only"; an auto order that FAILED fell
@@ -1471,6 +1481,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         // order is precisely the case that needs a person: the change did not happen and only
         // they can retry or reject it.
         let needsUserDecision = !autoApprove;
+        // #4096: done, or claude.ai was already opened for it — the popup banner stays, the notification does not repeat.
+        if (raisedAlready || !slotOrder || slotOrder.link_opened_at) needsUserDecision = false;
         let autoAttemptFailed = false;
         if (autoApprove) {
           console.log('[Claude Tuner] Auto-approving plan order');
@@ -1509,7 +1521,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
             // dictionaries plus a drift guard, which is #994 unit 3's work, not this one's.)
             title: await bt(autoAttemptFailed ? 'opt_fail_title' : 'po_title'),
             // An upgrade the org's auto optimization ASKS about (source auto_ask) has no human requester.
-            message: await bt(po.source === 'auto_ask' ? 'po_msg_ask' : 'po_msg', po.org_name, planDisplayName(po.from_plan), planDisplayName(po.to_plan)),
+            message: await bt(po.source !== 'auto_ask' ? 'po_msg' : raisesByLink(po) ? 'po_msg_ask_link' : 'po_msg_ask', po.org_name, planDisplayName(po.from_plan), planDisplayName(po.to_plan)),
             buttons: [
               { title: await bt('po_accept') },
               { title: await bt('po_reject') },

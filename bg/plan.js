@@ -1,4 +1,5 @@
-import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING, ERR_BILLDAY_MANAGED } from './constants.js';
+import { PLAN_HIERARCHY, PLAN_API_MAP, NOTIF_ID_OPTIMIZE, ANTHROPIC_HEADERS, ERR_PLAN_CHANGED_EXTERNALLY, ERR_PLAN_ORDER_INACTIVE, ERR_PLAN_ORDER_RUNNING, ERR_BILLDAY_MANAGED, ERR_RAISE_BY_LINK } from './constants.js';
+import { isDirectRaise, raiseOutcome, raisesByLink } from './raise-link.js';
 import { isBilldayManagedOrg } from './billday-managed.js';
 import { bt } from './i18n.js';
 import { fetchClaudeApi } from './api.js';
@@ -152,6 +153,39 @@ export async function refineTeamPlan(plan, orgUuid) {
 // === Report plan change order result ===
 // Returns { ok, status } (status 0 = no answer). Callers that clear the local order must check it: a rejection
 // the server never recorded would come back with the next collection (Codex up-ask R1-B5).
+/** #4096: claude.ai's upgrade screen is about to open from this order — recorded once by the server, moves no status.
+ *  Answers whether the order is still open: one that is gone leaves the slot, and the screen is not opened for it. */
+export async function reportRaiseLinkOpened(config, po, userEmail) {
+  const sent = await reportPlanOrderResult(config, po.order_id, userEmail, 'link_opened');
+  if (planOrderGone(sent)) { await clearPlanOrderSlot(po.order_id); return false; }
+  return true;
+}
+
+/** …and it did open: the banner says we are waiting, and the notification is not repeated. */
+export function markRaiseLinkOpened(orderId) {
+  return updatePlanOrderSlot((cur) => (cur?.order_id === orderId ? { ...cur, link_opened_at: Date.now() } : null));
+}
+
+/** #4096: every Claude collection (also one with nothing to send) — the order in the slot is over once its org shows the
+ *  plan it asked for, or another one, whether or not our button was used. Returns true when it ended here. One at a time:
+ *  overlapping collections would report twice. */
+export function settleRaisedOrder(config, userEmail, orgList) {
+  const run = () => settleRaisedOrderOnce(config, userEmail, orgList);
+  return globalThis.navigator?.locks?.request
+    ? navigator.locks.request('ct-raise-settle', { ifAvailable: true }, (lock) => (lock ? run() : false)) : run();
+}
+async function settleRaisedOrderOnce(config, userEmail, orgList) {
+  const { pendingPlanOrder: po } = await chrome.storage.local.get('pendingPlanOrder');
+  const outcome = raiseOutcome(po, orgList, userEmail);
+  if (!outcome) return false;
+  const done = outcome === 'done';
+  const kept = await reportResultOrQueue(config, po.order_id, userEmail, done ? 'completed' : 'failed', done ? undefined : ERR_PLAN_CHANGED_EXTERNALLY, done ? po.raise_org : null);
+  // Refused = the order had already ended on the server (withdrawn, long expired, or settled there): nothing to announce.
+  await clearPlanOrderSlot(po.order_id, done && kept ? { completedPlanOrder: { ...po, completedAt: Date.now() } } : {});
+  chrome.notifications.clear(`plan-order-${po.order_id}`);   // it stays until answered, and its buttons answer nothing now
+  return true;
+}
+
 export async function reportPlanOrderResult(config, orderId, userEmail, action, result, failureReason, changedOrgUuid = null, rejectReason = null, installId = null) {
   // No collected account yet (a failed collection drops lastStatus.snapshot): the server would answer 400 "missing
   // fields", which reads as "order gone" — it is no answer at all (deploy-1.59.11 R1-B1).
@@ -188,7 +222,7 @@ export function planOrderGone(report) {
  *  order can land in the slot while a network call is awaited (bg/collect.js), and an unconditional clear would drop
  *  an order nobody answered (deploy-1.59.11 R1-B2). `extra` is stored either way. */
 export async function clearPlanOrderSlot(orderId, extra = {}) {
-  // Read and write under one lock with the slot's only other writer (setPlanOrderSlot): an order landing between this
+  // Read and write under one lock with the slot's only other writer (updatePlanOrderSlot): an order landing between this
   // read and this write would otherwise be cleared (deploy-1.59.11 R2, R1-B2).
   await withPlanOrderSlotLock(async () => {
     const { pendingPlanOrder: cur } = await chrome.storage.local.get('pendingPlanOrder');
@@ -201,9 +235,15 @@ export async function clearPlanOrderSlot(orderId, extra = {}) {
   });
 }
 
-/** The delivered order into the slot (bg/collect.js) — under the same lock as clearPlanOrderSlot. */
-export function setPlanOrderSlot(po) {
-  return withPlanOrderSlotLock(() => chrome.storage.local.set({ pendingPlanOrder: po }));
+/** Read-modify-write of the slot under the same lock as clearPlanOrderSlot: `next(current)` is stored and returned;
+ *  null leaves the slot as it is. The delivered order goes in through here too (bg/collect.js). */
+export function updatePlanOrderSlot(next) {
+  return withPlanOrderSlotLock(async () => {
+    const { pendingPlanOrder: cur } = await chrome.storage.local.get('pendingPlanOrder');
+    const po = next(cur || null);
+    if (po) await chrome.storage.local.set({ pendingPlanOrder: po });
+    return po;
+  });
 }
 
 const PLAN_ORDER_SLOT_LOCK = 'ct-plan-order-slot';
@@ -218,15 +258,18 @@ function withPlanOrderSlotLock(fn) {
 const RESULT_OUTBOX_KEY = 'planOrderResultOutbox';
 const RESULT_OUTBOX_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000;
 
+/** Resolves false when the server refused the report for good (the order is gone), true when recorded or queued. */
 export async function reportResultOrQueue(config, orderId, userEmail, result, failureReason, changedOrgUuid) {
   const sent = await reportPlanOrderResult(config, orderId, userEmail, 'accepted', result, failureReason, changedOrgUuid);
-  if (sent.ok || planOrderGone(sent)) return;
+  if (sent.ok) return true;
+  if (planOrderGone(sent)) return false;
   const { [RESULT_OUTBOX_KEY]: box } = await chrome.storage.local.get(RESULT_OUTBOX_KEY);
   await chrome.storage.local.set({ [RESULT_OUTBOX_KEY]: {
     ...(box && typeof box === 'object' ? box : {}),
     // The account it belongs to: a flush under another account would be refused (403) and lose it (deploy-1.59.11 R2-B3).
     [orderId]: { order_id: orderId, user_email: userEmail, result, failure_reason: failureReason ?? null, changed_org_uuid: changedOrgUuid ?? null, at: Date.now() },
   } });
+  return true;
 }
 
 /** Re-send queued result reports; an entry leaves on a recorded answer, a "gone" answer, or after two days. */
@@ -266,6 +309,8 @@ async function acceptPlanOrderOnce(config, po, userEmail, { auto = false } = {})
   // that slot while this accept is still awaiting network calls — and the unconditional clear
   // would retire an order nobody resolved. That was survivable when the slot only drove a banner;
   // it is not now that the same key decides whether the user is notified at all.
+  // #4096: an upgrade the person makes on claude.ai is never claimed or sent from here.
+  if (raisesByLink(po)) return { success: false, error: ERR_RAISE_BY_LINK };
   const clearIfStillOurs = (extra = {}) => clearPlanOrderSlot(po.order_id, extra);
   // 🔴 Claim the order on the server BEFORE anything is changed (pending/delivered → accepted). The local slot
   // can hold an order the admin or the system withdrew, or one past its expiry (the server only re-sends open
@@ -281,7 +326,7 @@ async function acceptPlanOrderOnce(config, po, userEmail, { auto = false } = {})
   const changeResult = await executePlanChange({
     type: PLAN_HIERARCHY.indexOf(po.to_plan) > PLAN_HIERARCHY.indexOf(po.from_plan) ? 'upgrade' : 'downgrade',
     to_plan: po.to_plan, from_plan: po.from_plan,
-  }, { orgUuid: po.target_org_uuid || null });
+  }, { orgUuid: po.target_org_uuid || null, raiseVia: po.raise_via });
   await reportResultOrQueue(config, po.order_id, userEmail,
     changeResult?.success ? 'completed' : 'failed',
     changeResult?.success ? undefined : (changeResult?.error || 'Plan change failed'),
@@ -349,9 +394,11 @@ export async function dismissRecommendationServer({ permanent = false } = {}) {
 export const muteRecommendationServer = () => dismissRecommendationServer({ permanent: true });
 
 // === Execute plan change (based on server recommendation) ===
-export async function executePlanChange(recommendation, { orgUuid = null, fromRecommendation = false } = {}) {
+export async function executePlanChange(recommendation, { orgUuid = null, fromRecommendation = false, raiseVia = null } = {}) {
   const fromPlan = recommendation.from_plan || recommendation.fromPlan;
   const toPlan = recommendation.to_plan || recommendation.toPlan;
+  // #4096: only the server's explicit 'direct' lets an upgrade be sent from here — claude.ai refuses it otherwise.
+  if (recommendation.type === 'upgrade' && !isDirectRaise(raiseVia)) return { success: false, error: ERR_RAISE_BY_LINK };
 
   try {
     // Re-verify current plan before executing

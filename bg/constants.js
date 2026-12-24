@@ -109,6 +109,8 @@ export const NOTIF_ID_OPTIMIZE = 'claude-plan-optimize';
 export const ERR_PLAN_CHANGED_EXTERNALLY = 'Plan already changed externally';
 /** #3868 B2-d: Auto Bill Saver manages this subscription — a recommendation press does not change it (bg/billday-managed.js). */
 export const ERR_BILLDAY_MANAGED = 'Managed by Auto Bill Saver';
+/** #4096: the person makes this upgrade on claude.ai (bg/raise-link.js) — the extension never sends it. */
+export const ERR_RAISE_BY_LINK = 'Upgrade is made on claude.ai';
 /** The server no longer holds this plan order open (withdrawn, expired, answered) — or the popup's order is not
  *  the one in the slot any more. Nothing was changed on claude.ai. */
 export const ERR_PLAN_ORDER_INACTIVE = 'Plan order is no longer active';
@@ -333,6 +335,7 @@ export const BG_I18N = {
     po_title: '플랜 변경 요청',
     po_msg: '{0} 관리자가 {1} → {2} 변경을 요청했습니다.',
     po_msg_ask: '{0} 자동 플랜 최적화가 {1} → {2} 업그레이드를 제안합니다. 승인해야 바뀝니다.',
+    po_msg_ask_link: '{0} 자동 플랜 최적화가 {1} → {2} 업그레이드를 제안합니다. claude.ai에서 결제해야 바뀝니다.',
     po_accept: '변경하기',
     po_reject: '거절',
     weekly_title: '주간 사용 리포트',
@@ -500,6 +503,7 @@ export const BG_I18N = {
     po_title: 'Plan change request',
     po_msg: 'The {0} admin requested a change from {1} to {2}.',
     po_msg_ask: '{0} automatic plan optimization suggests upgrading from {1} to {2}. Nothing changes unless you accept.',
+    po_msg_ask_link: '{0} automatic plan optimization suggests upgrading from {1} to {2}. Nothing changes until you pay on claude.ai.',
     po_accept: 'Apply',
     po_reject: 'Decline',
     weekly_title: 'Weekly Usage Report',

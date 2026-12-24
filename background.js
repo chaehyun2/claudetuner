@@ -38,9 +38,10 @@ import { runResetPassAuto } from './bg/reset-pass-auto.js';
 import { checkPromoPush } from './bg/notif-promo-push.js';
 import {
   detectPlan, refineTeamPlan, executePlanChange, cancelDowngrade, downgradeTo,
-  acceptPlanOrder, reportPlanOrderResult, reportResultOrQueue, clearPlanOrderSlot, planOrderGone, dismissRecommendationServer, muteRecommendationServer,
+  acceptPlanOrder, reportRaiseLinkOpened, markRaiseLinkOpened, reportPlanOrderResult, reportResultOrQueue, clearPlanOrderSlot, planOrderGone, dismissRecommendationServer, muteRecommendationServer,
   setCollectAndSendRef,
 } from './bg/plan.js';
+import { CLAUDE_UPGRADE_URL, isUpgradeMove, RAISE_VIA_KEY } from './bg/raise-link.js';
 import { PLAN_AUTO_NOTIF_PREFIX, findPlanAutoCard, planChangeUrl, cardOrgId, cancelAutoDowngrade, reportAutoRevert, sendAutoRefusal, patchPlanAutoCard } from './bg/plan-auto.js';
 import { cancelAutoDowngradeChatgpt } from './bg/plan-auto-chatgpt.js';
 import { collectAndSend as _collectAndSend, getLastActiveOrgId, reportSyncPauseState } from './bg/collect.js';
@@ -1823,7 +1824,9 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === 'EXECUTE_PLAN_CHANGE') {
-    executePlanChange(message.recommendation, { orgUuid: message.orgUuid || null, fromRecommendation: true }).then((result) => sendResponse(result));
+    chrome.storage.local.get({ [RAISE_VIA_KEY]: null })
+      .then((r) => executePlanChange(message.recommendation, { orgUuid: message.orgUuid || null, fromRecommendation: true, raiseVia: r[RAISE_VIA_KEY] }))
+      .then((result) => sendResponse(result), (e) => sendResponse({ success: false, error: e?.message || String(e) }));
     return true;
   }
   if (message.type === 'DISMISS_RECOMMENDATION') {
@@ -1836,6 +1839,26 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     muteRecommendationServer()
       .then((r) => sendResponse({ success: true, dismiss: r }))
       .catch((e) => sendResponse({ success: false, error: e?.message || String(e) }));
+    return true;
+  }
+  // #4096: the person confirmed in the popup — open claude.ai's upgrade screen. For an order (order_id) only while it is
+  // still open on the server; for the recommendation card there is no order. Nothing is changed or paid from here.
+  if (message.type === 'OPEN_RAISE_LINK') {
+    (async () => {
+      if (message.order_id != null) {
+        const { pendingPlanOrder: po } = await chrome.storage.local.get('pendingPlanOrder');
+        if (!po || po.order_id !== message.order_id) { sendResponse({ success: false, error: ERR_PLAN_ORDER_INACTIVE }); return; }
+        const open = await reportRaiseLinkOpened(await getConfig(), po, (await getLastStatus())?.snapshot?.user_email);
+        if (!open) { sendResponse({ success: false, error: ERR_PLAN_ORDER_INACTIVE }); return; }
+      }
+      await chrome.tabs.create({ url: CLAUDE_UPGRADE_URL });
+      if (message.order_id != null) {
+        await markRaiseLinkOpened(message.order_id);
+        chrome.notifications.clear('plan-order-' + message.order_id);
+      }
+      sendGAEvent('raise_link_click', { source: message.order_id != null ? 'order' : 'recommendation' });
+      sendResponse({ success: true });
+    })().catch((e) => sendResponse({ success: false, error: e?.message || String(e) }));
     return true;
   }
   if (message.type === 'RESPOND_PLAN_ORDER') {
@@ -1882,7 +1905,8 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (result?.success) {
         // Report revert if completedPlanOrder exists
         const { completedPlanOrder: cpo } = await chrome.storage.local.get('completedPlanOrder');
-        if (cpo?.order_id) {
+        // An upgrade order is not undone by cancelling a later downgrade reservation (#4096).
+        if (cpo?.order_id && !isUpgradeMove(cpo.from_plan, cpo.to_plan)) {
           const config = await getConfig();
           const status = await getLastStatus();
           const email = status?.snapshot?.user_email;

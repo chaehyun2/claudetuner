@@ -22,6 +22,7 @@
 // There is no manual [accept] for an auto order and no dismissRecommendationServer() call: the member
 // did not dismiss anything, and a dismiss would raise their recommendation cooldown.
 import { PLAN_HIERARCHY, PLAN_API_MAP, ANTHROPIC_HEADERS, SITE_URL, CLAUDE_API_BASE, SITE_TAB_PATTERNS } from './constants.js';
+import { isDirectRaise } from './raise-link.js';
 import { bt } from './i18n.js';
 import { fetchClaudeApi, fetchViaTab, fetchWithCookies, isRegularClaudeTab, ERR_NOT_SENT } from './api.js';
 import { authedFetch, getOrCreateInstallId } from './storage.js';
@@ -272,6 +273,8 @@ export function planAutoPrecheck(po, org, sub, ours = null) {
   }
   const isUp = rank(po.to_plan) > rank(po.from_plan);
   if (isUp) {
+    // #4096: unasked only under the server's explicit 'direct' (which is also the only mode that delivers one).
+    if (!isDirectRaise(po.raise_via)) return { final: { result: 'failed', outcome: AUTO_OUTCOME.changedExternally, diag_keys: ['raise_by_link'] } };
     if (rank(current) >= rank(po.to_plan)) return { final: { result: 'completed', outcome: AUTO_OUTCOME.alreadySatisfied } };
     // U6-2: an upgrade never touches a reservation — the member's, or one that appeared after the decision.
     if (reserved) return { final: { result: 'failed', outcome: AUTO_OUTCOME.reservationPresent } };
