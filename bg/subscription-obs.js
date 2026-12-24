@@ -37,17 +37,24 @@ const PLAN_TYPE_RE = /^[a-z][a-z0-9_]{0,39}$/;
 export const SUB_PLAN_LABELS = ['Free', 'Pro', 'Max 5x', 'Max 20x'];
 
 const oneOf = (v, list) => (v === null || v === undefined ? null : typeof v === 'string' && list.includes(v) ? v : 'other');
-const isoOrNull = (v) => {
+// The server refuses the WHOLE observation when a date is more than 400 days from its clock (worker
+// services/claude-subscription-obs.ts DATE_RANGE_MS) — such a date is sent as null instead, with a margin
+// for this browser's clock (#3957).
+const OBS_DATE_RANGE_MS = 395 * DAY_MS;
+const isoOrNull = (v, nowMs) => {
   if (typeof v !== 'string') return null;
   const t = Date.parse(v);
-  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+  if (!Number.isFinite(t)) return null;
+  if (Number.isFinite(nowMs) && Math.abs(t - nowMs) > OBS_DATE_RANGE_MS) return null;
+  return new Date(t).toISOString();
 };
 // A field that, when present at all, means "not an ordinary subscription" — only whether it is set leaves.
 const present = (v) => v !== null && v !== undefined && v !== false && !(typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0);
 
 /**
  * subscription_details body → the observation sent to the server, or null when there is nothing to read.
- * `planLabel` = detectPlan() of that org. Pure.
+ * `planLabel` = detectPlan() of that org. `nowMs` (the send path passes it): a date beyond the server's range
+ * from it becomes null. Pure.
  */
 /** 🔴 Whether a subscription_details answer is a real subscription. A real one always carries a status string; an
  *  error body Claude answers with HTTP 200 ({type:'error', …}), a wrapped non-JSON page ({_raw}) or an array has none —
@@ -57,7 +64,7 @@ export function isSubscriptionBody(sub) {
   return !!sub && typeof sub === 'object' && !Array.isArray(sub)
     && typeof sub.status === 'string' && sub.type !== 'error' && !('_raw' in sub);
 }
-export function subscriptionObs(sub, planLabel) {
+export function subscriptionObs(sub, planLabel, nowMs) {
   if (!isSubscriptionBody(sub)) return null;
   const sd = sub.scheduled_downgrade && typeof sub.scheduled_downgrade === 'object' ? sub.scheduled_downgrade : null;
   return {
@@ -65,7 +72,7 @@ export function subscriptionObs(sub, planLabel) {
     status: oneOf(sub.status, SUB_STATUSES),
     billing_interval: oneOf(sub.billing_interval, SUB_INTERVALS),
     currency: typeof sub.currency === 'string' && CURRENCY_RE.test(sub.currency.toUpperCase()) ? sub.currency.toUpperCase() : null,
-    next_charge_at: isoOrNull(sub.next_charge_at) || isoOrNull(sub.next_charge_date),
+    next_charge_at: isoOrNull(sub.next_charge_at, nowMs) || isoOrNull(sub.next_charge_date, nowMs),
     app_store: present(sub.app_store_app),
     collection_method: oneOf(sub.subscription_collection_method, SUB_COLLECTION_METHODS),
     has_discounts: sub.has_discounts === true,
@@ -78,7 +85,7 @@ export function subscriptionObs(sub, planLabel) {
     paused: present(sub.payment_paused_until) || present(sub.manual_pause_scheduled_at),
     ending: present(sub.plan_ending_before) || present(sub.plan_ending_at),
     scheduled_plan: sd ? (typeof sd.plan_type === 'string' && PLAN_TYPE_RE.test(sd.plan_type) ? sd.plan_type : 'other') : null,
-    scheduled_at: sd ? isoOrNull(sd.date) : null,
+    scheduled_at: sd ? isoOrNull(sd.date, nowMs) : null,
     scheduled_interval: sd ? oneOf(sd.billing_interval, SUB_INTERVALS) : null,
     renewal_quote: sd ? present(sd.renewal_quote) : false,
   };
@@ -131,7 +138,7 @@ export async function readSubscriptionForObs(orgUuid, planLabel, read, tokenNow 
   const after = await safe();
   const readUnder = before && before === after ? after : null;
   let obs = null;
-  try { obs = subscriptionObs(out.sub, planLabel); } catch { obs = null; }
+  try { obs = subscriptionObs(out.sub, planLabel, Date.now()); } catch { obs = null; }
   return { info, pending: { orgId: orgUuid, obs, readUnder } };
 }
 

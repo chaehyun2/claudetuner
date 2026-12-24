@@ -61,9 +61,13 @@ export function installPermFunnel(ctx) {
   const v2 = () => state.onboardArm === 'on';
   const base = () => ({ visit_id: ctx.visitId, arm: state.onboardArm || 'pending', kind: v2() ? PERM_UI_V2 : PERM_UI_BASE });
 
-  /** A site-access gate is on screen (column-gate.js renderColumnGate) — counted once per visit. */
+  /**
+   * A site-access gate is on screen (column-gate.js renderColumnGate) — counted once per visit. Never on a
+   * Slack `?cse=` page: it sends by itself, and its automatic send would read as a person's (#4446).
+   * Without a seen gate the visit reports no perm_send / perm_leave either.
+   */
   function notePermSeen() {
-    if (seen) return;
+    if (seen || state.cseMode) return;
     seen = true;
     const n = ctx.permissionPendingProviders ? ctx.permissionPendingProviders().length : 0;
     track('perm_seen', { ...base(), providers_n: Math.max(n, 1) });

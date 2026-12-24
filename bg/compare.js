@@ -1846,11 +1846,11 @@ export function errorExtras(e) {
   if (detail) out.detail = detail;
   // `rate_limited` carries its number too (#4193): the page words a 1095 the account kept getting
   // (「Google이 … 계속 거절」) apart from a stated usage limit (1037). Still only the package's own
-  // anchored message shapes, so no user text can become a number.
-  if (e?.code === IN_BAND_ERROR_CODE || e?.code === ERROR_CODES.RATE_LIMITED) {
-    const ib = inBandCodeOf(e);
-    if (ib !== null) out.inBandCode = ib;
-  }
+  // anchored message shapes, so no user text can become a number. Every code that has one
+  // (model_unavailable 1050·1052, previous_turn_pending 1097, …) carries it to the feedback report's
+  // `Errors:` line (#4328); the page's copy reads it only for in_band_error and rate_limited.
+  const ib = inBandCodeOf(e);
+  if (ib !== null) out.inBandCode = ib;
   if (typeof e?.diag === 'string' && e.diag) out.diag = e.diag.slice(0, ERROR_DIAG_MAX);
   // Which file the provider did not take (#1951: `attachment_failed` read 「알 수 없는 오류」). The
   // user's own file name, for the user's own screen — the page shows it; it is never part of an
@@ -2981,6 +2981,8 @@ export function createCompareController({
         if (facts[p] && facts[p].org) providers[p].org = facts[p].org;
         if (facts[p] && facts[p].orgUuid) { providers[p].orgUuid = facts[p].orgUuid; providers[p].orgs = facts[p].orgs; }
       }
+      // The tab's /u/<n>, so the page's 「Gemini 탭에서 확인」 opens that account (#4208).
+      if (geminiAccount !== null) providers.gemini.authuser = geminiAccount;
     }
     const { models, modelsSource, modelsPending } = catalogs;
     const selectedModels = await readSelectedModels();

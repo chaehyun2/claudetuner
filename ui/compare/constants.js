@@ -67,6 +67,12 @@ export const PROVIDER_META = {
   gemini: providerMeta('gemini', 'Gemini'),
   chatgpt: providerMeta('chatgpt', 'ChatGPT'),
 };
+// The provider's front page for a column. Gemini on a second Google account lives under /u/<n>/:
+// the bare front page would open the DEFAULT account (another account's limit, #4208).
+export function providerSiteFor(provider, account) {
+  return provider === 'gemini' && Number.isInteger(account) && account > 0 && account < 10
+    ? `${SITE_ORIGINS.gemini}/u/${account}/app` : PROVIDER_META[provider].site;
+}
 export const SITE_URL = 'https://claudetuner.com';
 // The welcome page carries the extension sign-in flow (Google + email code) — the same entry the
 // popup's login CTA leads to. ui/login-cta.js itself is not reusable here: it imports the popup's

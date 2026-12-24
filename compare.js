@@ -744,6 +744,7 @@ export function mountComparePage(deps) {
   }
   /** The account the popup / the composer strips cached — at mount and on every change. Absent = no prefill, not an error. */
   let accountReadSeq = 0;
+  let feedbackIdent = null;   // { claude, tuner } of the last read — both identities, see readFeedbackAccount
   function readFeedbackAccount() {
     if (!accountStorage || typeof accountStorage.get !== 'function') return;
     // Only the LATEST read may apply (Codex 2R blocker): the mount's read of account A can land
@@ -756,6 +757,14 @@ export function mountComparePage(deps) {
       const pick = (key) => (typeof a[key] === 'string' && a[key] ? a[key] : (typeof ia[key] === 'string' ? ia[key] : ''));
       state.feedbackName = pick('name');
       state.feedbackEmail = pick('email');
+      // Another account (or a sign-out) on an open page: the previous account's failures are not this one's report
+      // (#4342). Either identity counts — the Claude cache can stay while the Tuner account switches, and the address
+      // shown above prefers the cache, so comparing that alone misses the switch (Codex R1-B1). An identity that only
+      // APPEARS (first read, the cache filled later) is the same person: nothing is dropped.
+      const ident = { claude: typeof a.email === 'string' ? a.email : '', tuner: typeof ia.email === 'string' ? ia.email : '' };
+      const was = feedbackIdent;
+      feedbackIdent = ident;
+      if (was && ((was.claude && was.claude !== ident.claude) || (was.tuner && was.tuner !== ident.tuner))) state.feedbackErrors = [];
       state.mePhoto = profilePhotoFor(r && r[PROFILE_PHOTO_KEY], state.feedbackEmail, ia.email);
       syncFeedbackLink();
       if (typeof ctx.debateMeChanged === 'function') ctx.debateMeChanged();
@@ -2329,7 +2338,13 @@ export function mountComparePage(deps) {
       && clock.now() - col.waitingSince >= SLOW_MODEL_HINT_MS && isSlowModel(col.provider, col.model)
       && !!turn && turn.role === 'assistant' && !turn.kind && !!turn.root;
     if (on === !!col.slowModelHint) return;
-    if (on) { col.slowModelHint = el('p', 'cmp-slow-model-hint', t('slow_model_hint')); turn.node.after(col.slowModelHint); }
+    if (on) {
+      col.slowModelHint = el('p', 'cmp-slow-model-hint', t('slow_model_hint'));
+      turn.node.after(col.slowModelHint);
+      // A column already full of earlier answers would leave the hint below the fold (#4350): follow it,
+      // unless the reader scrolled up or the column is anchored.
+      if (!col.followAnchored && !col.userScrolledUp) scrollColumnToEnd(col);
+    }
     else { col.slowModelHint.remove(); col.slowModelHint = null; }
   }
   function paintBadge(col) {

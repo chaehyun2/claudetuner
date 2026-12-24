@@ -70,6 +70,7 @@
   let _offerDrawn = '';    // what was drawn, so the refresh after the offer ends redraws even with equal numbers
   let _offerRead = false;  // storage answered: before that the line is not drawn, so a closed one never flashes
   let _nudge = null;      // providers named by the ChatGPT/Gemini access card holding the ad slot (#3570)
+  let _nudgePickPending = false; // a pre-mount round skipped the card's pick: the mount asks it once (#3601)
   let _login = null;      // { email } of the sign-in card for a blocked install holding the ad slot (#3751)
 
   // ── i18n (minimal, sidebar only) ──
@@ -310,6 +311,7 @@
     // A card already decided (e.g. answered while the panel was off) waits for the mount, which
     // re-asks and draws it (syncBanners → resyncPermNudge) — a pre-mount round must not drop it (R2-B1).
     if (!mounted && _nudge) return;
+    _nudgePickPending = !mounted; // the mount asks the card once in this round's place (#3601)
     // A "show" is drawn even from an overtaken round: the SW has already counted it as today's one
     // showing, so dropping it would spend the day with no card. It then owns the slot over any
     // later round still in flight.
@@ -818,7 +820,27 @@
     if (_notices.length > 0) renderInlineNotice();
     if (_login) resyncLogin();
     else if (_nudge) resyncPermNudge();
-    else if (_ads.length > 0) renderInlineAd();
+    else {
+      if (_ads.length > 0) renderInlineAd();
+      if (_nudgePickPending) pickNudgeOnMount();
+    }
+  }
+
+  // #3601: the first round runs ahead of the mount and skips the access-card pick, so without this a
+  // visit shorter than one rotation never gets the card. The mount asks it once in that round's place —
+  // the access card only: no sign-in pick (its rounds are counted) and no ad round (rotation unchanged).
+  async function pickNudgeOnMount() {
+    // The mark is spent only once the slot is in the document: mount() renders BEFORE it inserts the panel,
+    // so the first call finds no slot and must leave the mark for the call right after the insert (Codex R1-B1).
+    if (!isCurrent() || _enabled !== true || !document.getElementById('ct-sb-ad')) return;
+    _nudgePickPending = false;
+    const nudge = await askPermNudge('pick');
+    if (!isCurrent() || _nudge) return;
+    if (!(nudge && nudge.show && Array.isArray(nudge.providers) && nudge.providers.length)) return;
+    _adRound++; // the SW counted this showing: it owns the slot over a round still in flight, like a round's own "show"
+    _nudge = nudge.providers;
+    _ads = [];
+    renderInlineAd();
   }
 
   // Capability-guarded like every core lookup: a stale core without the builder draws no chip.
@@ -1064,6 +1086,8 @@
     }
 
     _mounted = true;
+    // renderContent() above ran with the panel still detached: ask the skipped access-card pick now (#3601).
+    if (_nudgePickPending && !_login && !_nudge) pickNudgeOnMount();
   }
 
   function unmount() {

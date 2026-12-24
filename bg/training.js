@@ -26,6 +26,10 @@ const TRAINING_TTL_MS = 30 * 60 * 1000;
 const TRAINING_FAIL_RETRY_MS = 30 * 60 * 1000;
 const TRAINING_RESEND_MS = 7 * 24 * 60 * 60 * 1000;
 const TRAINING_REJECTED_RETRY_MS = 6 * 60 * 60 * 1000;
+// While reads keep failing, the last reading is shown only as long as the server still trusts it: past
+// TRAINING_CONFIRMED_DAYS (worker/src/utils/grove-violator.ts, #3725) since the last successful read the
+// server no longer counts an ON, so the popup stops showing one too (#3727).
+const TRAINING_DISPLAY_MAX_MS = 8 * 24 * 60 * 60 * 1000;
 const CHATGPT_ACCOUNTS_PATH = '/backend-api/accounts/check/v4-2023-04-27';
 const CHATGPT_USER_SETTINGS_PATH = '/backend-api/settings/user';
 const CLEAR = Object.freeze({ training_allowed: null });
@@ -55,10 +59,15 @@ export async function readChatGPTTrainingFields(activeUsageAccountId, activeUsag
     let next = entry;
     if (!entry || age >= (entry.ok ? TRAINING_TTL_MS : TRAINING_FAIL_RETRY_MS)) {
       try {
-        next = { result: await readOnce(activeUsageAccountId, activeUsagePlanType), ok: true, ts: Date.now() };
+        const result = await readOnce(activeUsageAccountId, activeUsagePlanType);
+        const now = Date.now();
+        next = { result, ok: true, ts: now, okTs: now };
       } catch (e) {
         console.warn('[Claude Tuner] training setting read failed (non-critical):', errCode(e));
-        next = { result: entry?.result, ok: false, ts: Date.now() };
+        const now = Date.now();
+        // An entry written before okTs existed: a good one was read at its ts; a failed one's age is unknown.
+        const okTs = Number.isFinite(entry?.okTs) ? entry.okTs : (entry?.ok && Number.isFinite(entry.ts) ? entry.ts : now);
+        next = { result: now - okTs < TRAINING_DISPLAY_MAX_MS ? entry?.result : undefined, ok: false, ts: now, okTs };
       }
       // Only this account's entry is kept — older accounts' entries have nothing left to say.
       await chrome.storage.local.set({ [KEYS.cache]: { [cacheKey]: next } });

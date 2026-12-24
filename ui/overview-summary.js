@@ -31,12 +31,17 @@ export function overviewVerdict(accounts, nowMs) {
   const list = Array.isArray(accounts) ? accounts : [];
   if (!list.length) return null;
   const valid = (ms) => typeof ms === 'number' && Number.isFinite(ms);
+  // A capped window whose reset already passed is a stale reading (collection lagged): the account
+  // may be usable again. It is neither "at its limit" nor known, so it cannot hide another account's
+  // projected hit, nor count as "usable" (#3633).
+  const stale = (w) => w.cur >= 100 && valid(w.resetMs) && w.resetMs <= nowMs;
+  const known = (a) => a.known && !(a.windows || []).some(stale);
 
   // 1. Blocked accounts. An account is usable again when EVERY capped window has reset, so its
   // return time is the latest of their resets (unknown if any capped window has none).
   const blocked = [];
   for (const a of list) {
-    const capped = (a.windows || []).filter((w) => w.cur >= 100);
+    const capped = (a.windows || []).filter((w) => w.cur >= 100 && !stale(w));
     if (!capped.length) continue;
     const allKnown = capped.every((w) => valid(w.resetMs) && w.resetMs > nowMs);
     const last = capped.reduce((m, w) => (valid(w.resetMs) && (!m || w.resetMs > m.resetMs) ? w : m), null) || capped[0];
@@ -50,7 +55,7 @@ export function overviewVerdict(accounts, nowMs) {
     const { acct, ...head } = blocked[0];
     const others = list.filter((a) => a !== acct);
     const othersFree = others.length > 0
-      && others.every((a) => a.known && !(a.windows || []).some((w) => w.cur >= 100));
+      && others.every((a) => known(a) && !(a.windows || []).some((w) => w.cur >= 100));
     return { kind: 'blocked', ...head, othersFree };
   }
 
@@ -77,7 +82,7 @@ export function overviewVerdict(accounts, nowMs) {
   if (tight) return { kind: 'tight', ...tight };
 
   // 4. All clear — but only when every account's state is actually known.
-  if (!list.every((a) => a.known)) return null;
+  if (!list.every(known)) return null;
   let next = null;
   for (const a of list) {
     for (const w of a.windows || []) {

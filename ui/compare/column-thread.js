@@ -5,7 +5,7 @@
 // pair and the error copy. Bodies are exactly as they were in compare.js
 // (test/mutants/compare-page.json anchors on them). The ctx contract is written up in history.js.
 
-import { HISTORY_ATTACH_NAME_MAX, ATTACH_MAX_FILES, PROVIDER_META, COPY_KIND_TURN, COPY_KIND_THREAD, MODEL_AUTO_VALUE, FOLLOW_AT_BOTTOM_PX, FOLLOW_ANCHOR_TOP_PX, CODE_RATE_LIMITED, CODE_ABORTED, CODE_TIMEOUT, DEFAULT_SEND_BUDGET_MS, MS_PER_MINUTE, PROVIDER_RATE_LIMIT_KEY, PROVIDER_REFUSED_IN_BAND_CODE, PROVIDER_REFUSED_KEY, CODE_NO_TAB, CODE_AUTH_REQUIRED, CODE_PERMISSION_REFUSED, CODE_MODEL_UNAVAILABLE, CODE_IN_BAND_ERROR, CODE_ATTACHMENT_FAILED, GATE_CODES, PROVIDER_BUSY_CODES, SEND_VIA_COLUMN, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, ERROR_TITLE_MAX } from './constants.js';
+import { HISTORY_ATTACH_NAME_MAX, ATTACH_MAX_FILES, PROVIDER_META, COPY_KIND_TURN, COPY_KIND_THREAD, MODEL_AUTO_VALUE, FOLLOW_AT_BOTTOM_PX, FOLLOW_ANCHOR_TOP_PX, CODE_RATE_LIMITED, CODE_ABORTED, CODE_TIMEOUT, DEFAULT_SEND_BUDGET_MS, MS_PER_MINUTE, PROVIDER_RATE_LIMIT_KEY, PROVIDER_REFUSED_IN_BAND_CODE, PROVIDER_REFUSED_KEY, providerSiteFor, CODE_NO_TAB, CODE_AUTH_REQUIRED, CODE_PERMISSION_REFUSED, CODE_MODEL_UNAVAILABLE, CODE_IN_BAND_ERROR, CODE_ATTACHMENT_FAILED, GATE_CODES, PROVIDER_BUSY_CODES, SEND_VIA_COLUMN, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, ERROR_TITLE_MAX } from './constants.js';
 import { autoGrow } from './helpers.js';
 import { SAVE_PROVIDERS } from './save-mode.js';
 import { retryNeedsAttachment } from './attachments.js';
@@ -16,6 +16,8 @@ import { COMPARE_I18N } from '../compare-i18n.js';
 /** Installs the column-thread slice onto `ctx` (see ui/compare/history.js for the ctx contract). */
 export function installColumnThread(ctx) {
   const { doc, state, t, raf, el, clear, link, track } = ctx;
+  /** The column's site link on its own Google account (#4208): the continuation's /u/<n>, else the tab's from the status. */
+  const columnSite = (col) => providerSiteFor(col.provider, col.continuation?.authuser ?? state.status?.providers?.[col.provider]?.authuser);
   /** Re-render the assistant turn from the accumulated text (throttled to one paint per frame). */
   function scheduleRender(col) {
     if (col.renderScheduled) return;
@@ -118,7 +120,7 @@ export function installColumnThread(ctx) {
       if (turn.openTabLink) {
         const meta = PROVIDER_META[col.provider];
         const wrap = el('p', 'cmp-col-error-link');
-        wrap.appendChild(link(meta.site, t('open_provider_tab', meta.label), 'cmp-open-tab-inline'));
+        wrap.appendChild(link(columnSite(col), t('open_provider_tab', meta.label), 'cmp-open-tab-inline'));
         turn.node.appendChild(wrap);
       }
     }
@@ -357,6 +359,7 @@ export function installColumnThread(ctx) {
     const inlineTabLink = code === CODE_NO_TAB && !!last && last.role === 'assistant' && last.openTabLink === true;
     col.openTab.hidden = !(errored && ((code === CODE_NO_TAB && !inlineTabLink) || busy));
     col.openTab.textContent = t(busy ? 'open_provider_check' : 'open_provider_tab', meta.label);
+    col.openTab.setAttribute('href', columnSite(col));
     // Only when the built picker HAS an Auto option (Codex batch-1 #1): ChatGPT's catalog has no
     // `id:null` entry, so "switch to Auto" would select nothing there and a later MODELS refresh
     // would put the rejected model back — for such a provider the plain retry is the offer.

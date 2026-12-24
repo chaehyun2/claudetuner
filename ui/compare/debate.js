@@ -817,8 +817,13 @@ export function installDebate(ctx) {
     modPicks.hidden = mod.moderator !== MOD_AI || need3;
     if (modPicks.hidden) return;
     modPicks.appendChild(el('span', 'cmp-debate-modpicks-label', t('debate_mod_pick_label')));
+    // Each chip is named with the cast it would make, so two chips can come out with the same name (English
+    // aliases over the length cap fall back to a number, #4354): those carry their model to tell them apart.
+    const infos = new Map(targets.map((id) => [id, castNames(castOrder(targets, id).cast, (x) => state.aliases[x]).names.get(id)]));
+    const named = [...infos.values()].map((x) => x.name);
     for (const id of targets) {
-      const info = castNames(castOrder(targets, id).cast, (x) => state.aliases[x]).names.get(id);
+      const info = infos.get(id);
+      const model = named.filter((n) => n === info.name).length > 1 ? ctx.modelDisplayOf(colOf(id).provider, colOf(id).model) : '';
       const on = mod.modCol === id;
       const b = el('button', 'cmp-debate-modpick' + (on ? ' is-checked' : ''));
       b.type = 'button';
@@ -827,7 +832,7 @@ export function installDebate(ctx) {
       b.title = ctx.colLabel(colOf(id));
       b.disabled = state.sending;
       b.appendChild(avatar(colOf(id).provider, info, 'cmp-debate-ava')); // no service badge: the chip is too small for it (the title names the service)
-      b.appendChild(el('span', null, info.name));
+      b.appendChild(el('span', null, model ? `${info.name} (${model})` : info.name));
       b.addEventListener('click', () => setModCol(id));
       modPicks.appendChild(b);
     }
@@ -2021,7 +2026,7 @@ export function installDebate(ctx) {
         } else if (cur.conclude) {
           // A conclusion that failed is asked for again on ▶ 계속 — the debate does not slip back into turns.
           // A concluder on its limit is not the one asked again (benchIfLimited: out, or d.limited → concluderOf).
-          benchIfLimited(cur.col, col);
+          benchIfLimited(cur.col, col, true);
           if (col && col.status !== 'error') dropIfDead(cur.col, col);
           d.wrapNow = true;
           d.phase = PHASE_PAUSED;
@@ -2101,8 +2106,10 @@ export function installDebate(ctx) {
    * after the reset goes on with both. True = handled (left, or paused) — the caller skips dropIfDead.
    * The same for a model its service refused (model_unavailable — a paid model on a Free plan): asking
    * again cannot succeed, and one debate sent 53 refused Claude turns in 6 minutes (2026-12-22).
+   * `pausing`: the failed turn was the conclusion, which always pauses (recordRound) — the line says so
+   * even when the debater left, never 「나머지 AI로 이어가요」 (#4316).
    */
-  function benchIfLimited(id, col) {
+  function benchIfLimited(id, col, pausing = false) {
     const d = state.debate;
     if (!col || col.status !== 'error' || !d.eligible.has(id)) return false;
     const modelRefused = col.errorCode === CODE_MODEL_UNAVAILABLE;
@@ -2124,13 +2131,14 @@ export function installDebate(ctx) {
     // A Gemini 1095 the account kept getting is a refusal the server never called a usage limit: say what
     // happened and only suspect the limit, as the column line does (err_rate_limited_refused, #4198).
     const refused = col.errorInBandCode === PROVIDER_REFUSED_IN_BAND_CODE;
-    const key = modelRefused ? (out ? 'debate_model_out' : 'debate_model_pause') : refused ? (out ? 'debate_refused_out' : 'debate_refused_pause') : (out ? 'debate_limited_out' : 'debate_limited_pause');
+    const goesOn = out && !pausing;
+    const key = modelRefused ? (goesOn ? 'debate_model_out' : 'debate_model_pause') : refused ? (goesOn ? 'debate_refused_out' : 'debate_refused_pause') : (goesOn ? 'debate_limited_out' : 'debate_limited_pause');
     const line = t(key, name, subjectParticle(name));
     // On the failed turn itself (kept by the history like a skip line): a page notice alone is wiped by
     // the next turn's send in the same task when the run goes on.
     const turn = ctx.lastAssistantTurn(col);
     if (turn) { turn.errorText = line; ctx.paintAssistant(col); }
-    if (!out) ctx.showNotice('warn', [line]);
+    if (!goesOn) ctx.showNotice('warn', [line]);
     track('debate_limited', { provider: col.provider, out, reason: modelRefused ? 'model' : 'limit' });
     return true;
   }

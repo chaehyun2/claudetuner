@@ -513,7 +513,8 @@ const sidebarLogin = createSidebarLogin({
   chrome, sendGAEvent,
   // #4474: also never-signed-in (login_first) and token-lost installs — their own `via`, and the hint
   // for THAT state (loginIdentity: the account signed in before, else the collected Claude profile).
-  signIn: (hint, kind) => googleSignIn(hint, kind === 'auth_blocked' ? 'sidebar' : 'sidebar_new'),
+  // `hooks.beforeExchange` (#4558): where the card stores its recovery stamp — before `authBlocked` clears.
+  signIn: (hint, kind, hooks) => googleSignIn(hint, kind === 'auth_blocked' ? 'sidebar' : 'sidebar_new', hooks),
   // 🔴 #4474 R1-B2 (R2·R3): the card is drawn INSIDE claude.ai, so whatever address it names is on that page.
   // Only the blocked card names one (the server-blocked address IS the claude.ai profile). The login_first /
   // token_lost cards name none — their candidates (an earlier Tuner account, a cache from before a claude.ai

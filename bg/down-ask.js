@@ -26,8 +26,9 @@ import { DOWN_ASK_KEY, sameAccount, downAskRecord, sanitizeDownAsk, downAskDaysL
 
 /** { `${ask_id}|${stage}`: ms shown } */
 export const DOWN_ASK_NOTIFIED_KEY = '_downAskNotified';
-// The existing telemetry bucket: the worker drops a category it does not list (ae/lifecycle.ts).
-export const DOWN_ASK_CATEGORY = 'plan-auto';
+// Its own telemetry bucket (#4162). The worker drops a category it does not list (ae/lifecycle.ts NOTIF_CATEGORIES),
+// so the worker that lists 'down-ask' must be live before an extension sends it.
+export const DOWN_ASK_CATEGORY = 'down-ask';
 export const DOWN_ASK_CACHE_MS = PAP_NUDGE_CACHE_MS;
 /** A question is announced, or drawn in a popup being opened, only from an answer this recent: it may have been answered
  *  by mail or in the app since. */

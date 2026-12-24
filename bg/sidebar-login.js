@@ -28,7 +28,8 @@
 //   click   — [Continue] pressed
 //   ok | cancelled | raced | failed — the sign-in's outcome
 //   later   — [Later] / ×
-// plus `authblock_recovered` kind=sidebar on the recovery edge (bg/notif-auth-blocked.js).
+// plus `authblock_recovered` kind=sidebar on the recovery edge (bg/notif-auth-blocked.js) — the stamp
+// it reads is stored right before the token exchange (#4558).
 import { declinedReason, SILENT_OPT_OUT_KEY } from './silent-relogin.js';
 import { localDay } from './grantable.js';
 
@@ -104,6 +105,7 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld
   const serial = (fn) => { const p = chain.then(fn, fn); chain = p.catch(() => {}); return p; };
   // One sign-in at a time: a second tab's click while a window is already up would open another.
   let signing = null;
+  let signingEmail = null;   // the address that sign-in is for (null = the plain chooser)
 
   const ga = (kind, who) => {
     const [name, params] = who === SIDEBAR_KIND_BLOCKED ? [SIDEBAR_LOGIN_GA_EVENT, { kind }] : [SIDEBAR_LOGIN_NEW_GA_EVENT, { kind, reason: who }];
@@ -155,19 +157,33 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld
       const email = await hintEmail(whoNow);
       const named = message && typeof message.email === 'string' ? message.email : null;
       if ((named || '').toLowerCase() !== (email || '').toLowerCase()) return { ok: true, show: true, kind: whoNow, email, success: false, error: 'changed' };
-      if (signing) return signing;
+      // A sign-in in flight is joined only by a card naming the SAME address (#3752): the hint can change while A's
+      // window is up, and a second tab's card naming B must not be handed A's result as its own.
+      if (signing) {
+        if ((signingEmail || '').toLowerCase() !== (named || '').toLowerCase()) return { ok: true, show: true, kind: whoNow, email, success: false, error: 'changed' };
+        return signing;
+      }
+      signingEmail = email;
       signing = (async () => {
         const { show, who } = await due();
         if (!show) return { ok: true, show: false };
         ga('click', who);
-        const res = await signIn(email, who);
+        // 🔴 #4558: the stamp goes in BEFORE the token exchange, through signIn's `beforeExchange`.
+        // The exchange clears `authBlocked` inside signIn, and the recovery edge reads the stamp in
+        // that tick — a stamp written after signIn returned was always too late (28 sidebar sign-ins,
+        // 0 `kind=sidebar` recoveries, 2026-12-17~23). Withdrawn below if the sign-in did not happen,
+        // so a later sign-in elsewhere is not credited to the card.
+        // Blocked installs only — the stamp names the recovery `kind=sidebar` (#3754 measurement).
+        let stamped = false;
+        const beforeExchange = who === SIDEBAR_KIND_BLOCKED
+          ? async () => { await chrome.storage.local.set({ [SIDEBAR_LOGIN_SIGNED_KEY]: now() }); stamped = true; }
+          : null;
+        const res = await signIn(email, who, { beforeExchange });
+        const success = !!(res && res.success);
+        if (stamped && !success) await chrome.storage.local.remove(SIDEBAR_LOGIN_SIGNED_KEY).catch(() => {});
         // A click is an answer: the silent-days count that leads to the rest starts over.
         await serial(async () => { const st = await readAll(); await chrome.storage.local.set({ [SIDEBAR_LOGIN_STATE_KEY]: { ...cardState(st), shownDays: 0 } }); }).catch(() => {});
-        if (res && res.success) {
-          // Stamp BEFORE the recovery edge reads it: the token write already happened inside signIn,
-          // but storage.onChanged runs after this turn, so the stamp is in place when the edge reads.
-          // Blocked installs only — the stamp names the recovery `kind=sidebar` (#3754 measurement).
-          if (who === SIDEBAR_KIND_BLOCKED) await chrome.storage.local.set({ [SIDEBAR_LOGIN_SIGNED_KEY]: now() });
+        if (success) {
           ga('ok', who);
           Promise.resolve().then(afterSignIn).catch(() => {});
           return { ok: true, show: false, success: true };
@@ -175,7 +191,7 @@ export function createSidebarLogin({ chrome, sendGAEvent, signIn, hint, withheld
         const err = res && res.error;
         ga(err === 'cancelled' || err === 'raced' ? err : 'failed', who);
         return { ok: true, show: err !== 'raced', success: false, error: err || 'failed' };
-      })().finally(() => { signing = null; });
+      })().finally(() => { signing = null; signingEmail = null; });
       return signing;
     },
     later: () => serial(async () => {

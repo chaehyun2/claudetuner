@@ -248,6 +248,25 @@ function fmCgCacheWrite(key, data) {
   return fmCgWriteQueue;
 }
 
+const fmCgInflight = new Map(); // cache key → Promise<table | null>
+
+/** One server GET for (account, org, plan) → the ChatGPT table (cached here, once), or null. */
+async function fetchChatgptFitness(email, orgId, plan, key) {
+  const cfg = await new Promise((r) => chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r));
+  if (!cfg.serverUrl) return null;
+  const qs = 'user_email=' + encodeURIComponent(email) + '&provider=chatgpt&org=' + encodeURIComponent(orgId)
+    + '&plan=' + encodeURIComponent(plan || '');
+  const res = await _authedFetch(cfg, cfg.serverUrl + '/api/snapshots/fitness?' + qs);
+  if (!res.ok) return null;
+  const data = await res.json();
+  // Only a ChatGPT answer: an older worker ignores provider=chatgpt and returns the CLAUDE table,
+  // which must be neither drawn nor cached for 8h under this org (deploy-1.59.2 B1).
+  if (!data || data.provider !== 'chatgpt' || !Array.isArray(data.plans)) return null;
+  // Keyed by what was ASKED (account, org, plan), so a late answer can only fill its own slot.
+  fmCgCacheWrite(key, data);
+  return data;
+}
+
 export async function loadChatgptFitnessMatrix(orgId, plan) {
   const section = document.getElementById('fitness-section');
   if (!section || !orgId) return;
@@ -276,18 +295,15 @@ export async function loadChatgptFitnessMatrix(orgId, plan) {
   else section.classList.add('hidden');
   if (hit && hit.fetched_at && Date.now() - hit.fetched_at < FM_CACHE_TTL) return;
   try {
-    const cfg = await new Promise((r) => chrome.storage.sync.get({ serverUrl: CT_CONFIG.DEFAULT_SERVER_URL }, r));
-    if (!cfg.serverUrl) return;
-    const qs = 'user_email=' + encodeURIComponent(email) + '&provider=chatgpt&org=' + encodeURIComponent(orgId)
-      + '&plan=' + encodeURIComponent(plan || '');
-    const res = await _authedFetch(cfg, cfg.serverUrl + '/api/snapshots/fitness?' + qs);
-    if (!res.ok) return;
-    const data = await res.json();
-    // Only a ChatGPT answer: an older worker ignores provider=chatgpt and returns the CLAUDE table,
-    // which must be neither drawn nor cached for 8h under this org (deploy-1.59.2 B1).
-    if (!data || data.provider !== 'chatgpt' || !Array.isArray(data.plans)) return;
-    // Keyed by what was ASKED (account, org, plan), so a late answer can only fill its own slot.
-    fmCgCacheWrite(key, data);
+    // Loads of the same (account, org, plan) share the request in flight: restoring a multi-org
+    // ChatGPT view asked the same GET and wrote the cache once per caller (#3587).
+    let answer = fmCgInflight.get(key);
+    if (!answer) {
+      answer = fetchChatgptFitness(email, orgId, plan, key).finally(() => fmCgInflight.delete(key));
+      fmCgInflight.set(key, answer);
+    }
+    const data = await answer;
+    if (!data) return;
     if (live() && await sameToken() && live()) draw(data); // an empty `plans` hides the section
   } catch (e) {
     // Silently fail — this org's cached table (if any) is already shown

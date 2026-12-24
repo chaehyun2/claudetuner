@@ -21,9 +21,10 @@ export const GOOGLE_CLIENT_ID = '1073913781930-7r6v6nim1unn7so8s6jueap2a28eprla.
  * Google sign-in → ext_token('full'). ONE implementation for the popup button (GOOGLE_SIGNIN) and the
  * 「Continue as B」 notification (acceptLoginOffer, #3070 step 2). `hint` = the offered account;
  * `via` = where the click came from, for GA (`login_first` = the popup card, as 1.56.34 reported).
+ * `beforeExchange` = awaited once Google has answered, right before the token exchange (see below).
  * @returns {Promise<{success: true, email: string, name: string} | {success: false, error: string}>}
  */
-export async function googleSignIn(hint = null, via = 'login_first') {
+export async function googleSignIn(hint = null, via = 'login_first', { beforeExchange = null } = {}) {
   try {
     const redirectUri = chrome.identity.getRedirectURL();
     // `nonce` is required for response_type=id_token, and it only guards anything if somebody
@@ -76,6 +77,11 @@ export async function googleSignIn(hint = null, via = 'login_first') {
 
     // Both the notification and the sidebar card (#3751) answer after a delay in which the person may have
     // chosen 「local only」 or signed in another way — store only if they still want this sign-in.
+    // 🔴 #4558: the exchange clears `authBlocked`, and the recovery edge (background.js) reads the
+    // episode keys in that same tick — so a caller's marker for that edge has to be stored BEFORE the
+    // exchange, never after this function returns (same order as the click-free re-login's marker).
+    // A marker that fails to store must not fail the sign-in.
+    if (beforeExchange) { try { await beforeExchange(); } catch { /* measurement only */ } }
     const res = await exchangeGoogleIdToken(idToken, { conditional: via === 'notification' || via === 'sidebar' });
     if (!res.ok) return { success: false, error: res.error };
     // #3070: did the offer turn into a sign-in, and as the offered account?
@@ -83,9 +89,11 @@ export async function googleSignIn(hint = null, via = 'login_first') {
     return { success: true, email: res.email, name: res.name };
   } catch (e) {
     // launchWebAuthFlow rejects when the user closes the window — not an error worth surfacing
-    // as a failure message beyond "cancelled".
+    // as a failure message beyond "cancelled". Chrome's text for a closed window is
+    // "The user did not approve access." (identity_constants.h kUserRejected); until #4558 only
+    // closed/cancel(l)ed matched, so every closed window was reported as a failure.
     const msg = String(e?.message || e);
-    return { success: false, error: /closed|canceled|cancelled/i.test(msg) ? 'cancelled' : msg };
+    return { success: false, error: /closed|canceled|cancelled|did not approve/i.test(msg) ? 'cancelled' : msg };
   }
 }
 

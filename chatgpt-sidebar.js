@@ -47,6 +47,7 @@
   let _lastSeenId = null; // last seen notice id (persisted)
   let _ads = [];          // selected in-house ad banners for this placement
   let _promo = null;      // { id, to?, saving? } of the promo card holding the ad slot this round (#3861)
+  let _promoShown = false; // this round's card has been reported to the SW as drawn (#3869)
 
   // ── i18n (minimal) ──
   // The "what this percentage excludes" note is NOT declared here. It lives on CORE
@@ -705,11 +706,10 @@
       if (stale() || _enabled !== true) return;
       if (card) {
         _promo = card;
+        _promoShown = false; // reported by renderPromoCard when it is actually drawn
         _promoNext++;
         _ads = []; // this round has no ads; never re-draw the last round's
         renderInlineAd();
-        // GA counts a card actually drawn (the slot exists), not a decision made before the mount.
-        if (document.getElementById('ct-cg-ad')) askPromo('shown', card.id);
         return;
       }
       _slotWant = 'ad'; // no card after all (used up, switched on, x, no answer): an ad round now
@@ -865,6 +865,8 @@
     el.appendChild(text);
     el.appendChild(go);
     slot.appendChild(el);
+    // GA counts a card actually drawn, once a round — also when the slot mounts after the decision (#3869).
+    if (!_promoShown) { _promoShown = true; askPromo('shown', card.id); }
   }
   // What the SW reads for a decision (bg/cg-promo.js CG_PROMO_LOCAL_DEFAULTS + the auto-use pref).
   // (collectedOrgs is left out: it changes on every collection, so it re-asks only while a card is in
