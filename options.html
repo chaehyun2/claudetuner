@@ -569,6 +569,15 @@
           <span id="compare-history-server-clear-msg" role="status"></span>
         </div>
       </div>
+      <!-- MCP relay (bg/relay-runs.js) — chrome.storage.local `mcpRelayEnabled`, default OFF, this browser only.
+           Hidden until flags.json.compare_mcp (options.js FLAG_ROWS). -->
+      <div class="form-group" id="compare-mcp-row" style="display:none">
+        <label class="check-label">
+          <input type="checkbox" id="compare-mcp-enabled">
+          <span data-i18n="compare_mcp_desc"></span>
+        </label>
+        <div class="form-hint" data-i18n="compare_mcp_hint"></div>
+      </div>
     </div>
   </section>
 

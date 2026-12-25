@@ -336,6 +336,8 @@ export const RETRACTION_MAX = RETRACTION_MAX_CHARS;
 // KEEPALIVE_MAX_IDLE_MS without user activity so an abandoned tab does not pin the SW forever.
 // Do not remove without another mechanism that resets the SW idle timer.
 export const PORT_MSG_PING = 'PING';
+/** bg/compare.js PORT_MSG.RUN_DEBATE — an MCP debate's turns so far, and its end. */
+export const PORT_MSG_RUN_DEBATE = 'RUN_DEBATE';
 export const KEEPALIVE_MS = 20_000;
 export const KEEPALIVE_MAX_IDLE_MS = 30 * 60_000;
 // Page-local pseudo code: the send could not be handed to the SW (connect/postMessage threw, or the

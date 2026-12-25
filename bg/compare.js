@@ -583,6 +583,15 @@ export const COMPARE_HISTORY_SYNC_FLAG_FIELD = 'compare_history_sync';
 // #3275 U2: the Slack cross-check runner (bg/cse-jobs.js) — same contract (needs `compare`, missing / non-boolean
 // = false). Off = the extension never claims a job, whatever the server says; it is the release-side kill switch.
 export const COMPARE_SLACK_FLAG_FIELD = 'compare_slack';
+// MCP relay (bg/relay-runs.js) — same contract. Off = this browser never connects, whatever the person's switch says.
+export const COMPARE_MCP_FLAG_FIELD = 'compare_mcp';
+/**
+ * An MCP relay send watches the clock this often until its answer starts; a jump longer than the gap means the computer
+ * slept. The provider clients wait and ask again by themselves (an overload, a turn still pending), and the server's
+ * permit was for then, not for when the computer wakes (#4635).
+ */
+export const RELAY_CLOCK_TICK_MS = 1000;
+export const RELAY_SLEEP_GAP_MS = 30_000;
 // The ops of runtime message COMPARE_HISTORY (see historyRequest).
 export const HISTORY_SYNC_OPS = Object.freeze(['list', 'get', 'put', 'delete', 'clear']);
 // The user's own switch for them (options page 「AI 크로스체크」 card, chrome.storage.sync — options.js saves it with the
@@ -1130,6 +1139,7 @@ export const PORT_MSG = Object.freeze({
   CONSUME_OK: 'CONSUME_OK', CONSUME_FAIL: 'CONSUME_FAIL',
   // SW → page, Slack cross-check only (#3275 U2): the question of the job this page was opened for.
   CSE_JOB: 'CSE_JOB',
+  RUN_DEBATE: 'RUN_DEBATE', // page → SW: an MCP debate's turns so far; `ended` once it is over
   MODEL: 'MODEL', CHUNK: 'CHUNK', DONE: 'DONE', ERROR: 'ERROR', ALL_DONE: 'ALL_DONE', DIAG: 'DIAG', MODELS: 'MODELS', ACTIVITY: 'ACTIVITY', IMAGE: 'IMAGE',
 });
 // Activity (package v0.5.0, 2026-09-18): the provider's PROCESS while it works — thinking text,
@@ -2509,20 +2519,20 @@ export function createCompareController({
       // {on:true, at:<+1y>} row hid the strip button and 「요약·비교」 for good).
       // `cta` / `summary` are read as conjunctions with `on` (Codex batch-1 #5): a row written as
       // {on:false, summary:true} must not answer a gate the page itself does not have.
-      if (cached && typeof cached.on === 'boolean' && typeof cached.cta === 'boolean' && typeof cached.summary === 'boolean' && typeof cached.debate === 'boolean' && typeof cached.share === 'boolean' && typeof cached.footer === 'boolean' && typeof cached.factChip === 'boolean' && typeof cached.suggest === 'boolean' && typeof cached.historySync === 'boolean' && typeof cached.slack === 'boolean' && typeof cached.at === 'number') {
+      if (cached && typeof cached.on === 'boolean' && typeof cached.cta === 'boolean' && typeof cached.summary === 'boolean' && typeof cached.debate === 'boolean' && typeof cached.share === 'boolean' && typeof cached.footer === 'boolean' && typeof cached.factChip === 'boolean' && typeof cached.suggest === 'boolean' && typeof cached.historySync === 'boolean' && typeof cached.slack === 'boolean' && typeof cached.mcp === 'boolean' && typeof cached.at === 'number') {
         const age = now() - cached.at;
-        if (age < COMPARE_FLAG_TTL_MS && age > -COMPARE_FLAG_FUTURE_SKEW_MS) return { on: cached.on, cta: cached.on && cached.cta === true, summary: cached.on && cached.summary === true, debate: cached.on && cached.debate === true, share: cached.on && cached.share === true, footer: cached.on && cached.footer === true, factChip: cached.on && cached.factChip === true, suggest: cached.on && cached.suggest === true, historySync: cached.on && cached.historySync === true, slack: cached.on && cached.slack === true };
+        if (age < COMPARE_FLAG_TTL_MS && age > -COMPARE_FLAG_FUTURE_SKEW_MS) return { on: cached.on, cta: cached.on && cached.cta === true, summary: cached.on && cached.summary === true, debate: cached.on && cached.debate === true, share: cached.on && cached.share === true, footer: cached.on && cached.footer === true, factChip: cached.on && cached.factChip === true, suggest: cached.on && cached.suggest === true, historySync: cached.on && cached.historySync === true, slack: cached.on && cached.slack === true, mcp: cached.on && cached.mcp === true };
       }
     } catch { /* unreadable cache = miss */ }
     return null;
   }
   async function writeFlagCache(flags) {
-    try { await storage.set({ [COMPARE_FLAG_CACHE_KEY]: { on: flags.on === true, cta: flags.cta === true, summary: flags.summary === true, debate: flags.debate === true, share: flags.share === true, footer: flags.footer === true, factChip: flags.factChip === true, suggest: flags.suggest === true, historySync: flags.historySync === true, slack: flags.slack === true, at: now() } }); } catch { /* best effort */ }
+    try { await storage.set({ [COMPARE_FLAG_CACHE_KEY]: { on: flags.on === true, cta: flags.cta === true, summary: flags.summary === true, debate: flags.debate === true, share: flags.share === true, footer: flags.footer === true, factChip: flags.factChip === true, suggest: flags.suggest === true, historySync: flags.historySync === true, slack: flags.slack === true, mcp: flags.mcp === true, at: now() } }); } catch { /* best effort */ }
   }
   // FAIL-SAFE like fetchFolderAvailable: any fetch/parse error, non-2xx or a missing/invalid
   // `compare` field reads as dark. A network error does not poison the cache. Neither `cta` nor
   // `summary` can be true while `on` is false (both are buttons that need the page).
-  const DARK = Object.freeze({ on: false, cta: false, summary: false, debate: false, share: false, footer: false, factChip: false, suggest: false, historySync: false, slack: false });
+  const DARK = Object.freeze({ on: false, cta: false, summary: false, debate: false, share: false, footer: false, factChip: false, suggest: false, historySync: false, slack: false, mcp: false });
   async function fetchCompareFlags() {
     const cached = await readFlagCache();
     if (cached !== null) return cached;
@@ -2545,6 +2555,7 @@ export function createCompareController({
             suggest: on && !!(json && json[COMPARE_SUGGEST_FLAG_FIELD] === true),
             historySync: on && !!(json && json[COMPARE_HISTORY_SYNC_FLAG_FIELD] === true),
             slack: on && !!(json && json[COMPARE_SLACK_FLAG_FIELD] === true),
+            mcp: on && !!(json && json[COMPARE_MCP_FLAG_FIELD] === true),
           };
           await writeFlagCache(flags);
           return flags;
@@ -2564,6 +2575,15 @@ export function createCompareController({
   /** The Slack cross-check runner's gate (`compare` && `compare_slack`). */
   async function fetchCompareSlackFlag() {
     return (await fetchCompareFlags()).slack === true;
+  }
+  /** The MCP relay runner's gate (`compare` && `compare_mcp`). */
+  async function fetchCompareMcpFlag() {
+    return (await fetchCompareFlags()).mcp === true;
+  }
+  /** What this browser can run now for the relay's probe: the services signed in and permitted, and whether debates are on. */
+  async function relayReadiness() {
+    const [flags, ...statuses] = await Promise.all([fetchCompareFlags(), ...COMPARE_PROVIDERS.map(providerStatus)]);
+    return { services: COMPARE_PROVIDERS.filter((_, i) => statuses[i].permitted && statuses[i].loggedIn === true), debate: flags.debate === true };
   }
 
   // ── Example prompts (same CDN, same cache discipline as the flags) ──────────────────────
@@ -3768,7 +3788,14 @@ export function createCompareController({
     // 🔴 The SW, not the page, holds the job's rules: one SEND and nothing after it, history off for every
     // provider whatever the page says, the consume fence, and the result is what the SW itself posted
     // (DONE/ERROR per column) — the page only renders and keeps the SW awake.
+    // An MCP relay job (`origin: 'relay'`, bg/relay-runs.js) differs in four ways: no Slack consume fence but a server
+    // permit before every message, at least two services or nothing is sent, the question goes out as asked, and a
+    // debate may send again — up to `maxSends`, its end told by the page (RUN_DEBATE), not by the first ALL_DONE.
+    const relayJob = cseJob?.origin === 'relay' ? cseJob : null;
+    const relayDebate = relayJob?.mode === 'debate';
     let cseSent = false;
+    let cseSends = 0;
+    let cseOpened = false;         // the first send was accepted (a debate then ends only when its page says so)
     let cseSettled = false;
     const cseColumns = new Map();   // colId → {provider, model, text, error_code?}
     let cseAsked = 0;               // columns the one SEND asked — the badge's denominator
@@ -3849,12 +3876,19 @@ export function createCompareController({
       } else if (msg.type === PORT_MSG.ERROR && typeof msg.col === 'string') {
         cseColumns.set(msg.col, { provider: msg.provider, model: null, text: '', error_code: cseErrorCode(msg.code) });
       }
+      if (relayDebate) {
+        // Only an opening that was refused ends here (the page drops the debate then); the rest is RUN_DEBATE's.
+        if (msg.type === PORT_MSG.CONSUME_OK) cseOpened = true;
+        if (msg.type === PORT_MSG.CONSUME_FAIL && !cseOpened) cseSettle({ kind: 'failed', status: msg.status, code: msg.code });
+        return;
+      }
       if (msg.type === PORT_MSG.DONE || msg.type === PORT_MSG.ERROR) {
         cseProgress();
       } else if (msg.type === PORT_MSG.ALL_DONE) {
         const cols = [...cseColumns.entries()].map(([col, v]) => ({ col, ...v }));
-        cseSettle({ kind: 'result', columns: [...cseColumns.values()] }, true);
-        cseRunSummary(cols);
+        // The tool that asked over MCP compares the answers itself: no summary, so the providers are let go at once.
+        cseSettle({ kind: 'result', columns: [...cseColumns.values()] }, !relayJob);
+        if (!relayJob) cseRunSummary(cols);
       } else if (msg.type === PORT_MSG.CONSUME_FAIL) {
         cseSettle({ kind: 'failed', status: msg.status, code: msg.code });
       }
@@ -3994,7 +4028,7 @@ export function createCompareController({
       let resp;
       // #3336: the summary's debit has its own fence (`cse_sum` — a delivered, uncancelled job; bills the job's
       // account like `cse`). The job's `cse` fence passes once, for the answers.
-      const useFence = !!cseJob;
+      const useFence = !!cseJob && !relayJob;
       const fenceParam = fenceKind === 'summary' ? 'cse_sum' : 'cse';
       try {
         const config = await getConfig();
@@ -4112,6 +4146,13 @@ export function createCompareController({
       };
       // Re-arm only once text has started: an event before the first chunk is the thinking/readiness
       // phase, which has no stall clock.
+      let clockSeen = now();
+      const abortIfSlept = () => {
+        const at = now();
+        if (lastInbound === null && at - clockSeen > RELAY_SLEEP_GAP_MS) ac.abort();
+        clockSeen = at;
+      };
+      const clockTimer = relayJob ? setInterval(abortIfSlept, RELAY_CLOCK_TICK_MS) : null;
       const touchIfStreaming = () => { if (lastInbound !== null) touch(); };
       let client = null; // in scope for the stall branch of the catch
       // The answer came from a late Stop (answeredFromAbort) — the outcome's `ls`.
@@ -4142,6 +4183,7 @@ export function createCompareController({
             // provider reports it). The page swaps its "waiting" badge for the name.
             onEvent: (ev) => {
               if (settled) return;
+              if (relayJob) abortIfSlept(); // a retry announces its steps, maybe before the tick above
               // Before the re-arm below, so the watchdog it arms already knows (see touch). 🔴 It ARMS
               // the watchdog even before any text (Codex host batch R1): an answer that is only a
               // picture announces it before its first chunk, and a picture that never comes would
@@ -4238,6 +4280,7 @@ export function createCompareController({
         settled = true;
         clearTimeout(timer);
         clearTimeout(stallTimer);
+        if (clockTimer !== null) clearInterval(clockTimer);
         sendSignal.removeEventListener('abort', onSendAbort);
         inflight.delete(ac);
       }
@@ -4267,11 +4310,11 @@ export function createCompareController({
 
     async function runSend(message, followup) {
       // 🔴 A cross-check session asks its ONE question once: no follow-up, no second send.
-      if (cseJob && (followup || cseSent)) {
+      if (cseJob && (relayDebate ? cseSettled || cseSends >= relayJob.maxSends || followup !== cseSent : followup || cseSent)) {
         post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.BUSY });
         return;
       }
-      if (cseJob) cseSent = true;
+      if (cseJob) { cseSent = true; cseSends += 1; }
       if (running) {
         post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.BUSY });
         return;
@@ -4504,6 +4547,12 @@ export function createCompareController({
           return;
         }
         const readyProviders = [...new Set(ready.map((c) => c.provider))];
+        // The relay's probe reads cookies and tabs; only prepare() above really knew. One service left is no
+        // cross-check — nothing is sent and nothing debited.
+        if (relayJob && !followup && readyProviders.length < 2) {
+          post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.NO_TARGETS });
+          return;
+        }
         // (b) consume — the only server write, and the gate for (c). The body says what the debit
         // is for (kind / the ready columns and their models / round / src / ext version).
         const c = await consume(buildConsumeBody({
@@ -4516,6 +4565,11 @@ export function createCompareController({
         emitEvent('consume', { ok: c.ok, status: c.ok ? CONSUME_OK_STATUS : c.fail.status, targets_n: ready.length });
         if (!c.ok) {
           post({ type: PORT_MSG.CONSUME_FAIL, ...c.fail });
+          return;
+        }
+        // 🔴 The last thing before the send: anything awaited above may have slept through the run's end.
+        if (relayJob && !await relayJob.permit()) {
+          post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: 'relay_refused' });
           return;
         }
         // The round's usage record exists from here — and only with the server's event_id.
@@ -4539,7 +4593,7 @@ export function createCompareController({
           for (const col of ready) postError(col, SW_CODES.ABORTED, 'stopped before send', null);
         } else {
           // A Slack cross-check asks for Slack-friendly formatting (cseAnswerPrompt); the page still shows the question as asked.
-          await Promise.all(ready.map((col) => sendOne(col, cseJob ? cseAnswerPrompt(textFor(col)) : textFor(col), mayOpenTab, send.signal, attachments, thinkingLevelFor(col.provider, message.kind))));
+          await Promise.all(ready.map((col) => sendOne(col, cseJob && !relayJob ? cseAnswerPrompt(textFor(col)) : textFor(col), mayOpenTab, send.signal, attachments, thinkingLevelFor(col.provider, message.kind))));
         }
         post({ type: PORT_MSG.ALL_DONE });
         // Still pending after the CONSUME_OK refresh (it ran while the tab was still loading, say):
@@ -4680,7 +4734,11 @@ export function createCompareController({
       if (message.type === PORT_MSG.SEND) { runSend(message, false); return; }
       if (message.type === PORT_MSG.FOLLOWUP) { runSend(message, true); return; }
       if (message.type === PORT_MSG.READ_LINK) { runReadLink(message); return; }
-      if (message.type === PORT_MSG.ABORT) { abortAll(); }
+      if (message.type === PORT_MSG.ABORT) { abortAll(); return; }
+      if (message.type === PORT_MSG.RUN_DEBATE && relayDebate) {
+        relayJob.onDebate(message);
+        if (typeof message.ended === 'string' && message.ended) cseSettle({ kind: 'debate', ended: message.ended });
+      }
     }
 
     const session = { port, teardown, get clientCount() { return clients.size; } };
@@ -4688,7 +4746,7 @@ export function createCompareController({
     port.onDisconnect.addListener(teardown);
     sessions.add(session);
     // The question reaches the page only here, over the admitted port — never in the URL (§9).
-    if (cseJob) post({ type: PORT_MSG.CSE_JOB, question: cseJob.question });
+    if (cseJob) post({ type: PORT_MSG.CSE_JOB, question: cseJob.question, ...(relayJob ? { origin: 'relay', mode: relayJob.mode, pace: relayJob.pace, maxSends: relayJob.maxSends } : {}) });
     return session;
   }
 
@@ -4724,6 +4782,8 @@ export function createCompareController({
     onConnect,
     fetchCompareFlag,
     fetchCompareSlackFlag,
+    fetchCompareMcpFlag,
+    relayReadiness,
     /** Number of live streaming sessions (diagnostics / tests). */
     sessionCount: () => sessions.size,
   };

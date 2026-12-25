@@ -18,7 +18,7 @@
 //   wins; Stop aborts the stream and pauses, the queue survives. ⏸ 멈춤 (#1816) never aborts: it
 //   lets the turn in flight finish and stops before the next one (`pauseAfter`).
 
-import { TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
+import { PORT_MSG_RUN_DEBATE, TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
 import { BRAND_MARK_VIEWBOX, BRAND_MARK_PATHS, BRAND_WORDMARK } from './brand-marks.js';
 import { answeredTurn, exampleSentCode, sendMessage, storageGet } from './helpers.js';
 import { usageFloorHit, USAGE_FLOOR_PCT, USAGE_MAX_AGE_MS } from './usage-floor.js';
@@ -1804,6 +1804,43 @@ export function installDebate(ctx) {
       capBase: 0, usageGoOn: [], hardStop: null, notified: new Set(), slept: false,
     };
   }
+  // ── a debate nobody watches (the MCP relay, bg/relay-runs.js) ──
+  /** `{unattended, sendBudget}` for the run being started by run(); null for a person's. */
+  let runLimits = null;
+  /**
+   * Start the debate an AI tool asked for. The ⚙ choices that need a person are set aside for this page only (nothing
+   * is stored): no 「내가 진행」, no pause while away, no notification, no alias that could clash. From here every stop
+   * is the end — nobody is there to press ▶ — and reportRun tells the SW, a start that was refused included.
+   */
+  function run(topic, { pace, maxSends }) {
+    const p = state.debatePrefs;
+    state.aliases = {};
+    state.debatePrefs = {
+      ...p, on: true, moderator: MOD_AUTO, modCol: null, modChosen: false, pace: PACES.includes(pace) ? pace : PACE_QUICK,
+      tone: p.tone === TONE_CUSTOM ? TONE_FRIENDS : p.tone, awayPause: false, budgetMode: DEBATE_BUDGET_ASK, notify: false,
+    };
+    runLimits = { unattended: true, sendBudget: maxSends };
+    const started = debateOn() && start(topic);
+    runLimits = null;
+    if (!started) postRun([], 'not_started');
+  }
+  function postRun(entries, ended) {
+    const d = state.debate;
+    try { state.port.postMessage({ type: PORT_MSG_RUN_DEBATE, entries, sends: d ? d.sendsUsed : 0, ...(ended ? { ended } : {}) }); } catch { /* the port is gone: the SW settles the run itself */ }
+  }
+  /** After every settled round: the turns so far; `ended` once the loop stands still. */
+  function reportRun() {
+    const d = state.debate;
+    if (!d || !d.unattended || d.runEnded) return;
+    d.runEnded = !d.current && !state.sending && STOPPED.includes(d.phase);
+    const entries = d.transcript.filter((e) => e.text && e.speaker !== SPEAKER_USER).map((e) => {
+      const c = colOf(e.speaker);
+      return { service: c ? c.provider : 'unknown', model: c ? ctx.modelLabelOf(c.provider, c.model) || c.model : null, name: e.name, role: e.role === ROLE_MODERATOR ? 'moderator' : 'debater', text: e.text, ...(e.conclusion ? { conclusion: true } : {}) };
+    });
+    if (d.runEnded) state.runDebate = false; // the SW sends nothing after the end, so the page offers nothing
+    postRun(entries, d.runEnded ? (d.phase === PHASE_DONE ? 'conclusion' : d.phase) : null);
+  }
+
   /**
    * The first send of a debate session (sendInitial routes here when the toggle is on). Returns
    * false when it cannot start — the send button already says why (startProblem).
@@ -1833,6 +1870,7 @@ export function installDebate(ctx) {
       queue: [], forced: null, pendingNext: null, current: null, pauseAfter: false,
       openingGroup, topicBubble: null,
       tone: normalizeTone(state.debatePrefs.tone, state.debatePrefs.toneCustom),
+      ...(runLimits || {}),
       typing: new Set(), // turns still showing the typing bubble (reveal() empties it)
     };
     const d = state.debate;
@@ -1907,10 +1945,11 @@ export function installDebate(ctx) {
    */
   function onRoundSettled() {
     const d = state.debate;
-    if (!d || !d.current) return;
+    if (!d || !d.current) { reportRun(); return; } // a refused round already gave back its place (onRoundRefused)
     const go = recordRound();
     ctx.persistSession();
     if (go) advance();
+    reportRun();
   }
   /** What the settled round produced, into the transcript and the cursors; true = the loop takes the next step. */
   function recordRound() {
@@ -2188,6 +2227,8 @@ export function installDebate(ctx) {
     // Once per spent budget (Codex U2 2R #2): a conclusion that FAILED at that extra send stops at the limit
     // and asks, instead of granting itself send after send.
     // 「계속 진행」 (#1971 §3.3 ②): no question at the budget — the floors above are the stop.
+    // Nobody to ask at the end of an unattended run's budget: its last send is the conclusion, inside the budget.
+    if (d.unattended && d.sendsUsed === d.sendBudget - 1) { d.wrapNow = true; d.wrapGranted = true; }
     if (d.budgetMode !== DEBATE_BUDGET_CONTINUE) {
       if (d.wrapNow && !d.wrapGranted && budgetStep({ used: d.sendsUsed, budget: d.sendBudget }) === 'stop') { d.sendBudget = d.sendsUsed + 1; d.wrapGranted = true; }
       if (budgetStep({ used: d.sendsUsed, budget: d.sendBudget }) === 'stop') { d.phase = PHASE_BUDGET; track('debate_budget', { sends: d.sendsUsed }); reportFinish('budget'); notify(NOTIFY_BUDGET); renderBar(); return; }
@@ -2295,7 +2336,7 @@ export function installDebate(ctx) {
    * A free debate without a contrarian: for/against assigned them, and a contrarian already argues against.
    */
   const freeSides = (stance) => { const { base, roles } = splitStance(stance); return base === STANCE_NONE && !roles.includes(STANCE_DEVIL); };
-  const mayAsk = (d, cur) => !(cur && cur.wrapUp) && d.asks < DEBATE_MAX_ASKS && !d.queue.length;
+  const mayAsk = (d, cur) => !d.unattended && !(cur && cur.wrapUp) && d.asks < DEBATE_MAX_ASKS && !d.queue.length;
   function moderate(wrapUp = false) {
     const d = state.debate;
     const id = d.modCol;
@@ -2772,7 +2813,7 @@ export function installDebate(ctx) {
   Object.assign(ctx, {
     debateReveal: reveal, debateFirstText: firstText,
     debateOn, debateActive, debateEnded, debateAsked, debateChosen, debateNameOf, debateEmojiOf, readDebatePrefs: readPrefs, renderDebateSetup: renderSetup, debateStartProblem: startProblem, debateOpeningTargets: openingTargets,
-    debateStart: start, debateRoundRefused: onRoundRefused, debateRoundSettled: onRoundSettled, debateUserMessage: userMessage,
+    debateStart: start, debateRun: run, debateRoundRefused: onRoundRefused, debateRoundSettled: onRoundSettled, debateUserMessage: userMessage,
     debatePause: pause, debateResume: resume, debatePick: pick, renderDebateBar: renderBar, debateReset: reset,
     debateSnapshot: snapshot, debateMarkdown: markdown, debateRestoreBegin: restoreBegin, debateRestoreFinish: restoreFinish,
     turnHost, decorateDebateTurn: decorateTurn, debateDisplayText: displayText, debateFollow: follow,

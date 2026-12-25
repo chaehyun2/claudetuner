@@ -159,6 +159,9 @@ export function mountComparePage(deps) {
   // #3275 U2b: opened by the Slack cross-check runner (bg/cse-jobs.js). The parameter is a one-time nonce the SW
   // checks on connect; the page itself trusts nothing in it — the question comes over the admitted port.
   const cseMode = params.has('cse');
+  // Opened by the MCP relay runner (bg/relay-runs.js): its URL also names the mode. A run no one watches uses the
+  // default columns of that mode, never the stored layout — a saved single-service page would ask one AI only.
+  const relayMode = cseMode && params.has('mode');
 
   const state = {
     status: null,
@@ -170,6 +173,8 @@ export function mountComparePage(deps) {
     saveTouched: cseMode, // the user changed it on this page (a status re-read no longer overrides ANY provider); a Slack run is always off
     // #3275 U2b: a Slack cross-check page — one SEND the SW asks for (CSE_JOB), nothing kept, no share.
     cseMode,
+    relayMode,
+    runDebate: false, // an MCP debate is on: its own follow-ups may go out (canFollowUp)
     cseJobSeen: false,
     // The map the first SEND of the current session carried, frozen — every provider's value for
     // this session (null before). 🔴 Read through keptFor(state.sessionSaveBy, provider) /
@@ -2495,7 +2500,7 @@ export function mountComparePage(deps) {
    * not name are simply absent — the user removed them), else the default trio.
    */
   function layoutIds(mode = layoutMode()) {
-    const stored = state.storedLayouts[mode];
+    const stored = state.relayMode ? null : state.storedLayouts[mode];
     if (mode === MODE_DEBATE) {
       // A stored debate layout keeps its stored seat (never re-picked — §18.9 ①); none stored =
       // the default four, the seat picked from the plans now (a catalog without the model → three, §18.9 ⑥).
@@ -2804,6 +2809,7 @@ export function mountComparePage(deps) {
    * touched column), and the pre-session page always shows the tab's own layout (applyLayout).
    */
   function saveLayout() {
+    if (state.relayMode) return; // an MCP run's columns are the defaults, not a choice
     if (state.sessionStarted) return; // a session's columns are the session's, never a tab's layout
     const mode = layoutMode();
     state.storedLayouts[mode] = state.columnIds.slice();
@@ -3002,7 +3008,7 @@ export function mountComparePage(deps) {
   // #3275 U2b (R2-B1): a Slack cross-check page takes ONE send — no follow-up of any kind (the composers, a column's
   // retry, 요약·비교) is offered; the SW would refuse it (`busy`) with an error over the finished run. In the shared
   // half, so both readings below (#2012) agree.
-  const followableIfLoggedIn = () => !state.cseMode && state.sessionStarted && !state.disabled && ((!state.sessionEnded && !!state.port) || canResume());
+  const followableIfLoggedIn = () => (!state.cseMode || state.runDebate) && state.sessionStarted && !state.disabled && ((!state.sessionEnded && !!state.port) || canResume());
   const loggedIn = () => !!(state.status && state.status.loggedIn);
   const canFollowUp = () => loggedIn() && followableIfLoggedIn();
   ctx.canFollowUp = canFollowUp;
@@ -3951,9 +3957,15 @@ export function mountComparePage(deps) {
     state.saveBy = uniformSaveBy(false);
     state.sessionSaveBy = state.saveBy;
     syncSaveHistory();
+    if (state.relayMode && msg.mode === MODE_DEBATE) {
+      state.runDebate = true;
+      ctx.debateRun(text, msg);
+      if (state.sending) showNotice('info', [t('relay_running')]);
+      return;
+    }
     beginSend(text, currentTargets(), 'SEND');
     // After beginSend (it clears the notice line): what this page is, until something more important replaces it.
-    if (state.sending) showNotice('info', [t('cse_running')]);
+    if (state.sending) showNotice('info', [t(state.relayMode ? 'relay_running' : 'cse_running')]);
   }
   ctx.onCseJob = cseSend;
   ctx.sendNow = sendNow; // 「그래도 보내기」 (#2418 U4) sends past the single-provider hold, at the same boundary

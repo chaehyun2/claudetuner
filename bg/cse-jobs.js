@@ -11,6 +11,8 @@
 //   - closing the compare tab it opened.
 // The question is never logged and never put in a URL.
 
+import { COMPARE_PAGE, RUN_ADMIT_WINDOW_MS, admitsRunPort, closeRunTab, newRunNonce, openRunTab } from './run-page.js';
+
 export const CSE_POLL_ALARM = 'cse-poll';
 /** The dashboard's wake (#3275 U2c): the opt-in was just turned on — poll now. Carries nothing. */
 export const CSE_WAKE_MSG = 'CSE_WAKE';
@@ -27,7 +29,7 @@ export const CSE_POLL_BACKOFF_MIN = 15;
 /** A worker without the route (404) or a signed-out extension: the slowest cadence. */
 export const CSE_POLL_SLOW_MIN = 6 * 60;
 /** The opened page must connect within this, or the job is given back. */
-export const CSE_ADMIT_WINDOW_MS = 60_000;
+export const CSE_ADMIT_WINDOW_MS = RUN_ADMIT_WINDOW_MS;
 /** `/result` asked to come back (delivering, retry:true) without saying when. */
 export const CSE_RESULT_RETRY_DEFAULT_S = 30;
 /** How many times a result is sent at most (the server bounds its own attempts; this bounds ours). */
@@ -73,9 +75,7 @@ function localHintStore() {
   };
 }
 /** worker/src/durable/cse-wake.ts CSE_WAKE_REPLACED_CODE — the socket cap dropped this one. */
-const CSE_WAKE_REPLACED_CODE = 4000;
-const NONCE_BYTES = 32;
-const COMPARE_PAGE = 'compare.html';
+export const CSE_WAKE_REPLACED_CODE = 4000;
 
 /** What a CONSUME_FAIL / lost port becomes on `/failed` (server allow-list: cse-core CSE_CLIENT_FAIL_CODES). */
 export function cseFailCode(outcome) {
@@ -124,12 +124,12 @@ export function cseResultColumns(columns) {
 
 const WAKE_BLOCK_KEY = 'cseWakeBlockedUntil';
 /** chrome.storage.session when there is one (cleared with the browser, kept across SW restarts); otherwise memory only. */
-function sessionWakeBlockStore() {
+export function sessionWakeBlockStore(key) {
   const area = globalThis.chrome?.storage?.session;
   if (!area) return { get: async () => 0, set: async () => {} };
   return {
-    get: async () => { const v = (await area.get(WAKE_BLOCK_KEY))?.[WAKE_BLOCK_KEY]; return Number.isFinite(v) ? v : 0; },
-    set: async (until) => { await area.set({ [WAKE_BLOCK_KEY]: until }); },
+    get: async () => { const v = (await area.get(key))?.[key]; return Number.isFinite(v) ? v : 0; },
+    set: async (until) => { await area.set({ [key]: until }); },
   };
 }
 
@@ -147,7 +147,9 @@ export function createCseJobs({
   clearInterval: clearIntervalImpl = (id) => globalThis.clearInterval(id),
   clearTimeout: clearTimeoutImpl = (id) => globalThis.clearTimeout(id),
   /** Where the wake back-off survives a service-worker restart (R1-B1 of round 2): chrome.storage.session. */
-  wakeBlockStore = sessionWakeBlockStore(),
+  wakeBlockStore = sessionWakeBlockStore(WAKE_BLOCK_KEY),
+  /** Is the other background runner (the MCP relay) on? Its run and ours would share the provider tabs. */
+  otherBusy = () => false,
   summaryHintStore = localHintStore(),
 }) {
   let lastPollAt = 0;
@@ -264,7 +266,7 @@ export function createCseJobs({
     if (polling) return polling;
     // 🔴 The alarm is single-shot: an early return must leave one pending, or an SW restart while a job runs
     // (in-memory `active` gone, alarm consumed) stops polling for good (R1-B1).
-    if (active) { await schedule(1); return null; }   // one job at a time (the server allows one active per account)
+    if (active || otherBusy()) { await schedule(1); return null; }   // one job at a time (the server allows one active per account)
     if (now() - lastPollAt < minGap) { await ensureScheduled(); return null; }
     lastPollAt = now();
     polling = (async () => {
@@ -325,29 +327,13 @@ export function createCseJobs({
     return null;
   }
 
-  function newNonce() {
-    return Array.from(randomBytes(NONCE_BYTES), (b) => b.toString(16).padStart(2, '0')).join('');
-  }
-
-  async function openTab(url) {
-    try {
-      return await tabs.create({ url, active: false, pinned: true });
-    } catch {
-      // No normal window to put a tab in: open one, unfocused.
-      if (!windows) throw new Error('no window');
-      const w = await windows.create({ url, focused: false, state: 'minimized' });
-      return w?.tabs?.[0] || null;
-    }
-  }
-
   async function start(job, email) {
-    const nonce = newNonce();
+    const nonce = newRunNonce(randomBytes);
     const url = runtime.getURL(`${COMPARE_PAGE}?cse=${nonce}`);
     const a = { job, email, nonce, url, tabId: null, admitBy: now() + CSE_ADMIT_WINDOW_MS, admitted: false, settled: false };
     active = a;
     busy({ done: 0, total: 0 });
-    let tab = null;
-    try { tab = await openTab(url); } catch { tab = null; }
+    const tab = await openRunTab({ tabs, windows }, url);
     if (!tab || !Number.isInteger(tab.id)) {
       await settle(a, { kind: 'failed', status: 0, code: 'tab_failed' });
       return;
@@ -365,10 +351,7 @@ export function createCseJobs({
    */
   function admit(port) {
     const a = active;
-    const s = port?.sender;
-    if (!a || a.admitted || a.settled || a.tabId === null) return null;
-    if (now() > a.admitBy) return null;
-    if (s?.tab?.id !== a.tabId || s?.frameId !== 0 || s?.url !== a.url) return null;
+    if (!admitsRunPort(a, port, now())) return null;
     a.admitted = true;
     // #3336: the SW reports the summary exactly once ({kind:'summary'|'hint'|'none'}); settle waits for it (bounded).
     a.summary = new Promise((resolve) => { a.summaryResolve = resolve; });
@@ -512,13 +495,7 @@ export function createCseJobs({
       } else if (!cseServerSettled(outcome)) await reportFailed(a, cseFailCode(outcome));
     } finally {
       a.readyResolve?.(false);   // every other ending (a failure, a throw): the SW never waits on a summary that cannot come
-      // Close the page we opened — unless the person brought it to the front to watch (§9: 사용자가 건드렸으면 남긴다).
-      if (a.tabId !== null) {
-        try {
-          const t = await tabs.get(a.tabId);
-          if (t && !t.active) await tabs.remove(a.tabId);
-        } catch { /* the user closed it */ }
-      }
+      await closeRunTab(tabs, a.tabId);
       if (active === a) { active = null; busy(null); }
       // The next question may already be waiting: look as soon as the floor allows (#3335), the alarm behind it.
       await schedule(1);
@@ -532,5 +509,5 @@ export function createCseJobs({
     return true;
   }
 
-  return { poll, wake, admit, onAlarm, ensureScheduled, closeWake, get wakeSocket() { return wakeSock ? { email: wakeSock.email, open: wakeSock.keepalive !== null } : null; }, get active() { return active ? { id: active.job.id, tabId: active.tabId, admitted: active.admitted } : null; } };
+  return { poll, wake, admit, onAlarm, ensureScheduled, closeWake, get wakeSocket() { return wakeSock ? { email: wakeSock.email, open: wakeSock.keepalive !== null } : null; }, /** The poll in flight (it may come back with a job), or null. */ get polling() { return polling; }, get active() { return active ? { id: active.job.id, tabId: active.tabId, admitted: active.admitted } : null; } };
 }

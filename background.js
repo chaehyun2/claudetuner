@@ -16,6 +16,7 @@ import { getActivityState, setActivityState, ACTIVITY_STATES } from './bg/activi
 import { bt } from './bg/i18n.js';
 import { extTokenEmail, extTokenEmailRaw, extTokenSrc, mayReplaceStoredToken, decodeJwtPayload } from './bg/ext-token-claims.js';
 import { createCseJobs, CSE_WAKE_MSG } from './bg/cse-jobs.js';
+import { createRelayRuns, RELAY_ENABLED_KEY } from './bg/relay-runs.js';
 import { maybeSilentRelogin, declinedReason, SILENT_RECOVERED_KEY, SILENT_OPT_OUT_KEY } from './bg/silent-relogin.js';
 import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, setStatus, getUsageHistory, authedFetch, getExtToken, setExtToken, setExtTokenNoDowngrade, markProvenIfStored, getOrCreateInstallId, isServerSyncPaused, TOKEN_RETRY_ALARM } from './bg/storage.js';
 import { fetchClaudeApi } from './bg/api.js';
@@ -1383,6 +1384,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (relayRuns.onAlarm(alarm)) return;
   if (cseJobs.onAlarm(alarm)) return;   // #3275 U2 Slack cross-check poll
   // Wake-from-sleep retries (30s / 60s alarms)
   if (alarm.name.startsWith(WAKE_RETRY_ALARM)) {
@@ -1588,7 +1590,7 @@ const compareController = createCompareController({
   // Usage analytics (ux3 item 8): the page's COMPARE_EVENTs and the SW's own `consume`, as cmp_*.
   sendGAEvent,
   // #3275 U2: a `?cse=` compare page is admitted only by the Slack cross-check runner (nonce + tab + frame + URL).
-  cse: { admit: (port) => cseJobs.admit(port) },
+  cse: { admit: (port) => cseJobs.admit(port) || relayRuns.admit(port) },
 });
 // #3275 U2: Slack cross-check runner — polls for questions asked in Slack and runs them in a background compare tab.
 // Gated by flags.json `compare_slack` (with `compare`) on this side and by the server's own switch.
@@ -1597,6 +1599,22 @@ const cseJobs = createCseJobs({
   isEnabled: () => compareController.fetchCompareSlackFlag(),
   tabs: chrome.tabs, windows: chrome.windows, runtime: chrome.runtime, alarms: chrome.alarms,
   onBusy: (p) => { setCseBadgeProgress(p); repaintCseBadge().catch(() => {}); },
+  otherBusy: () => relayRuns.busy,
+});
+// MCP relay (docs/plans/mcp-crosscheck.md): cross-checks and debates asked by the AI tools this person connected.
+// Needs their switch in the options (this browser only, off by default) and flags.json `compare_mcp`.
+const relayRuns = createRelayRuns({
+  authedFetch, getConfig, getExtToken, extTokenEmailRaw,
+  isAllowed: async () => (await chrome.storage.local.get(RELAY_ENABLED_KEY))[RELAY_ENABLED_KEY] === true && compareController.fetchCompareMcpFlag(),
+  readiness: () => compareController.relayReadiness(),
+  otherBusy: () => cseJobs.active !== null || cseJobs.polling !== null,
+  otherSettled: () => cseJobs.polling,
+  tabs: chrome.tabs, windows: chrome.windows, runtime: chrome.runtime, alarms: chrome.alarms,
+  onBusy: (p) => { setCseBadgeProgress(p); repaintCseBadge().catch(() => {}); },
+});
+relayRuns.ensure();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[RELAY_ENABLED_KEY]) relayRuns.ensure();
 });
 // Every SW start, not only install/startup: an SW that died mid-job may have consumed the single-shot alarm (R1-B1).
 cseJobs.ensureScheduled();

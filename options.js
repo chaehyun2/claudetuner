@@ -25,6 +25,7 @@ const FOLDER_FLAG_ROWS = [
   // composer scripts via COMPARE_FLAG.cta — 2026-09-18 launch order: page first, button later):
   // a toggle for a button that cannot show would be a dead control (pre-deploy Codex #2).
   { flag: 'compare', alsoFlag: 'compare_cta', rowId: 'compare-enabled-row', cacheKey: 'compareAvailable' },
+  { flag: 'compare', alsoFlag: 'compare_mcp', rowId: 'compare-mcp-row', cacheKey: 'compareMcpAvailable' },
 ];
 // The in-page usage table's folders column (header + cells) shows only while a folders row is
 // revealed, so a dark-launched feature does not leave an empty column behind.
@@ -595,6 +596,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('compare-history-sync').addEventListener('change', (e) => {
     chrome.storage.local.set({ compareHistorySync: !!e.target.checked });
   });
+  // MCP relay: this browser's own permission (key = bg/relay-runs.js RELAY_ENABLED_KEY), written at once like the one above.
+  const mcpBox = document.getElementById('compare-mcp-enabled');
+  chrome.storage.local.get({ mcpRelayEnabled: false }, (v) => { mcpBox.checked = !!v && v.mcpRelayEnabled === true; });
+  mcpBox.addEventListener('change', () => { chrome.storage.local.set({ mcpRelayEnabled: mcpBox.checked }); });
   // …and it follows a change made elsewhere (the 「최근」 panel, the first-screen banner) while this page is open.
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.compareHistorySync) return;
