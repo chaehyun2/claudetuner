@@ -39,6 +39,27 @@ const RELAY_REPORT_RETRY_MS = 15_000;
 export const RELAY_DEBATE_SENDS = 24;
 const BLOCK_KEY = 'relayBlockedUntil';
 
+/** The connect page's 「켜고 계속」 (site/connect-mcp): `{type, op: 'get' | 'enable', email}`. */
+export const RELAY_SWITCH_MSG = 'MCP_RELAY_SWITCH';
+const CONNECT_PATH = '/connect-mcp/';
+/**
+ * The person's switch, from the page where they just allowed a tool: read it, or turn it ON (never off). 🔴 Only that
+ * page (`trusted` = our own site), in a tab's top frame, and only for the account signed in here — otherwise it says no
+ * more than 「not here」, so a page learns nothing about whose browser this is. Returns true when the message was ours.
+ */
+export function handleRelaySwitch(message, sender, sendResponse, { trusted, isReleased, currentEmail, storage }) {
+  if (message?.type !== RELAY_SWITCH_MSG) return false;
+  (async () => {
+    let path = null;
+    try { path = new URL(sender.url).pathname; } catch { /* no page */ }
+    if (!trusted(sender) || path !== CONNECT_PATH || sender.frameId !== 0) return { ok: false, error: 'origin_not_allowed' };
+    if (typeof message.email !== 'string' || !message.email || await currentEmail() !== message.email || !await isReleased()) return { ok: false, error: 'not_here' };
+    if (message.op === 'enable') await storage.set({ [RELAY_ENABLED_KEY]: true });
+    return { ok: true, on: (await storage.get(RELAY_ENABLED_KEY))[RELAY_ENABLED_KEY] === true };
+  })().then(sendResponse, () => sendResponse({ ok: false, error: 'unknown' }));
+  return true;
+}
+
 /** What ended a run → the codes mcp/relay-tools.mjs explains. */
 export function relayFailCode(outcome) {
   if (outcome?.ended === 'not_started') return 'not_ready';

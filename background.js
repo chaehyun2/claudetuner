@@ -16,7 +16,7 @@ import { getActivityState, setActivityState, ACTIVITY_STATES } from './bg/activi
 import { bt } from './bg/i18n.js';
 import { extTokenEmail, extTokenEmailRaw, extTokenSrc, mayReplaceStoredToken, decodeJwtPayload } from './bg/ext-token-claims.js';
 import { createCseJobs, CSE_WAKE_MSG } from './bg/cse-jobs.js';
-import { createRelayRuns, RELAY_ENABLED_KEY } from './bg/relay-runs.js';
+import { createRelayRuns, handleRelaySwitch, RELAY_ENABLED_KEY } from './bg/relay-runs.js';
 import { maybeSilentRelogin, declinedReason, SILENT_RECOVERED_KEY, SILENT_OPT_OUT_KEY } from './bg/silent-relogin.js';
 import { serverSyncWithheldReason, isAccountDeleted, getConfig, getLastStatus, setStatus, getUsageHistory, authedFetch, getExtToken, setExtToken, setExtTokenNoDowngrade, markProvenIfStored, getOrCreateInstallId, isServerSyncPaused, TOKEN_RETRY_ALARM } from './bg/storage.js';
 import { fetchClaudeApi } from './bg/api.js';
@@ -566,6 +566,11 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
   // #3275 U2c: the dashboard just turned on 「Slack에서 크로스체크 부르기」 — poll now instead of at the slow cadence.
   // Trusted for nothing else: the message carries no data, and the runner's own 15 s floor bounds how often it polls.
   if (message?.type === CSE_WAKE_MSG) { cseJobs.wake(); sendResponse({ ok: true }); return false; }
+  // The MCP connect page's 「켜고 계속」 (#4631): this browser's switch, for the account signed in here.
+  if (handleRelaySwitch(message, sender, sendResponse, {
+    trusted: isProdSiteSenderOrDevBuild, isReleased: () => compareController.fetchCompareMcpFlag(),
+    currentEmail: async () => extTokenEmailRaw(await getExtToken()), storage: chrome.storage.local,
+  })) return true;
   // A share page's 「이어서 질문하기」 (#1784 U4) — the compare controller checks the origin itself.
   if (compareController.handleExternalMessage(message, sender, sendResponse)) return true;
   // Our prompt pages' 「Claude / ChatGPT / Gemini」: open that site with the prompt typed in (#2584, bg/prompts.js).
