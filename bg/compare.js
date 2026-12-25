@@ -4176,6 +4176,8 @@ export function createCompareController({
             mayOpenTab: mayOpenTab === true,
             model,
             thinkingLevel,
+            // ChatGPT's page waits and re-sends by itself, and may wake before abortIfSlept does (#4639).
+            ...(relayJob ? { sendWithinMs: RELAY_SLEEP_GAP_MS } : {}),
             // Only the three fields the package reads — `bytes` is this module's own bookkeeping
             // and has no meaning on the other side of the call.
             attachments: attachments.map((a) => ({ name: a.name, type: a.type, data: a.data })),
@@ -4310,7 +4312,7 @@ export function createCompareController({
 
     async function runSend(message, followup) {
       // 🔴 A cross-check session asks its ONE question once: no follow-up, no second send.
-      if (cseJob && (relayDebate ? cseSettled || cseSends >= relayJob.maxSends || followup !== cseSent : followup || cseSent)) {
+      if (cseJob && (relayDebate ? cseSettled || cseSends >= relayJob.maxSends || followup !== cseSent : followup || cseSent || (relayJob && cseSettled))) {
         post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.BUSY });
         return;
       }
@@ -4553,6 +4555,10 @@ export function createCompareController({
           post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.NO_TARGETS });
           return;
         }
+        if (relayJob && cseSettled) { // the run ended while the tabs were being readied: no debit either
+          post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: SW_CODES.ABORTED });
+          return;
+        }
         // (b) consume — the only server write, and the gate for (c). The body says what the debit
         // is for (kind / the ready columns and their models / round / src / ext version).
         const c = await consume(buildConsumeBody({
@@ -4745,6 +4751,13 @@ export function createCompareController({
     port.onMessage.addListener(onPortMessage);
     port.onDisconnect.addListener(teardown);
     sessions.add(session);
+    // The runner ended it (its time limit, a stop) while the page stays open: what is on its way stops, and nothing more
+    // is sent or debited. An end this controller reported itself has nothing left to stop.
+    relayJob?.signal?.addEventListener('abort', () => {
+      if (cseSettled) return;
+      cseSettle({ kind: 'failed', code: SW_CODES.ABORTED });
+      abortAll();
+    }, { once: true });
     // The question reaches the page only here, over the admitted port — never in the URL (§9).
     if (cseJob) post({ type: PORT_MSG.CSE_JOB, question: cseJob.question, ...(relayJob ? { origin: 'relay', mode: relayJob.mode, pace: relayJob.pace, maxSends: relayJob.maxSends } : {}) });
     return session;

@@ -61,7 +61,7 @@ import { buildSidebarUsageData, pushSidebarUsage } from './bg/sidebar-usage.js';
 import { AD_FLUSH_ALARM, incrementAdCounter, flushAdCounters, updateAdFlushAlarm } from './bg/ad-counters.js';
 import { isChatGPTLoggedIn } from './bg/api-chatgpt.js';
 import { isGeminiLoggedIn, geminiAuthuserOfUrl, listGeminiAccounts, invalidateGeminiAccounts } from './bg/api-gemini.js';
-import { createCompareController, COMPARE_PORT_NAME } from './bg/compare.js';
+import { createCompareController, COMPARE_FLAG_CACHE_KEY, COMPARE_PORT_NAME } from './bg/compare.js';
 import { createDebateNotifier } from './bg/debate-notify.js';
 import { createClient as createAiWebClient, listModels as listAiWebModels, drainPendingHides } from './vendor-ai/index.js';
 // The whole module too, for an export an older vendored package does not have (a named import of a missing
@@ -1614,7 +1614,10 @@ const relayRuns = createRelayRuns({
 });
 relayRuns.ensure();
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[RELAY_ENABLED_KEY]) relayRuns.ensure();
+  if (area !== 'local' || !changes[RELAY_ENABLED_KEY]) return;
+  // Just turned on: the options page read the flag fresh, a cached 「not released yet」 here must not hold it back for an hour.
+  const fresh = changes[RELAY_ENABLED_KEY].newValue === true ? chrome.storage.local.remove(COMPARE_FLAG_CACHE_KEY) : null;
+  Promise.resolve(fresh).catch(() => {}).then(() => relayRuns.ensure());
 });
 // Every SW start, not only install/startup: an SW that died mid-job may have consumed the single-shot alarm (R1-B1).
 cseJobs.ensureScheduled();

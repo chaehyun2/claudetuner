@@ -1835,7 +1835,7 @@ export function installDebate(ctx) {
     d.runEnded = !d.current && !state.sending && STOPPED.includes(d.phase);
     const entries = d.transcript.filter((e) => e.text && e.speaker !== SPEAKER_USER).map((e) => {
       const c = colOf(e.speaker);
-      return { service: c ? c.provider : 'unknown', model: c ? ctx.modelLabelOf(c.provider, c.model) || c.model : null, name: e.name, role: e.role === ROLE_MODERATOR ? 'moderator' : 'debater', text: e.text, ...(e.conclusion ? { conclusion: true } : {}) };
+      return { service: c ? c.provider : 'unknown', model: e.model || null, name: e.name, role: e.role === ROLE_MODERATOR ? 'moderator' : 'debater', text: e.text, ...(e.conclusion ? { conclusion: true } : {}) };
     });
     if (d.runEnded) state.runDebate = false; // the SW sends nothing after the end, so the page offers nothing
     postRun(entries, d.runEnded ? (d.phase === PHASE_DONE ? 'conclusion' : d.phase) : null);
@@ -1977,7 +1977,7 @@ export function installDebate(ctx) {
       const answered = answeredTurn(col, turn);
       if (cur.kind === PHASE_MODERATING) {
         const { body, control } = splitControl(answered ? turn.text : '');
-        if (entry) { entry.text = body; entry.pending = false; if (col) entry.meta = turnMeta(col, turn, answered, true).meta; }
+        if (entry) { entry.text = body; entry.pending = false; if (col) keepMeta(entry, turnMeta(col, turn, answered, true)); }
         if (entry && turn) turn.debateInfo = { meta: entry.meta }; // 「전체 복사」 (no name-line meta for a moderator)
         if (answered && body.trim()) {
           d.delivered.set(cur.col, cur.covered);
@@ -2096,12 +2096,14 @@ export function installDebate(ctx) {
     const words = servedWords(col, served);
     const label = metaLabel(col, words);
     showServed(turn, col, words);
-    if (isMod) return { meta: metaLine({ label }, t), tierKey: null, secs: null };
+    // For the tool that asked (reportRun): under Auto also what the client picked, which the others are not told.
+    const model = servedWords(col, col.servedModel) || (col.model ? ctx.modelLabelOf(col.provider, col.model) || String(col.model) : 'Auto');
+    if (isMod) return { meta: metaLine({ label }, t), tierKey: null, secs: null, model };
     const tierKey = tierOfCol(col, served);
     const clean = answered && turn && !turn.stalled && !turn.errorText && col.status === 'done';
     const st = col.stages || {};
     const secs = clean ? secondsBetween(st[STAGE_SEND_START], st[STAGE_STREAM_DONE], TTFT_MAX_MS) : null;
-    return { meta: metaLine({ label, tierKey, secs }, t), tierKey, secs };
+    return { meta: metaLine({ label, tierKey, secs }, t), tierKey, secs, model };
   }
   /** The catalog's display text of a model id, '' when the catalog has no such row (modelLabelOf echoes the id then). */
   function catalogText(provider, id) {
@@ -2121,6 +2123,7 @@ export function installDebate(ctx) {
     entry.meta = info.meta;
     entry.tierKey = info.tierKey || null;
     entry.secs = Number.isFinite(info.secs) ? info.secs : null;
+    entry.model = info.model || null;
   }
   /** The same facts on the speaker's name line in the timeline (the user sees what the AIs see). */
   function showMeta(turn, info) {

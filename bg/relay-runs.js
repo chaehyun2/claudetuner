@@ -31,6 +31,9 @@ export const RELAY_FRESH_MS = 10_000;
 export const RELAY_TURN_MAX = 2000;
 export const RELAY_ANSWER_MAX = 8000;
 export const RELAY_REPORT_TRIES = 10;
+/** One try of a report (up to a whole debate's text). */
+export const RELAY_REPORT_MS = 30_000;
+const LOST = Object.freeze({ status: 'failed', code: 'browser_lost' });
 const RELAY_REPORT_RETRY_MS = 15_000;
 /** Messages one debate may send, the conclusion included (ui/compare/debate.js wraps up one before it). */
 export const RELAY_DEBATE_SENDS = 24;
@@ -79,6 +82,8 @@ export function createRelayRuns({
   /** {ws, email, heardAt, keepalive} */
   let sock = null;
   let ensuring = null;
+  /** Asked again while that was going on: the switch or the account may have changed under it. */
+  let ensureAgain = false;
   let retryMs = RELAY_RETRY_MIN_MS;
   let retryTimer = null;
   /** An offer is being taken: a second one meanwhile is not. */
@@ -108,7 +113,14 @@ export function createRelayRuns({
 
   /** Bring the socket in line with the switch and the signed-in account. Safe to call at any time. */
   function ensure() {
-    ensuring ??= ensureNow().catch(() => retryLater()).finally(() => { ensuring = null; });
+    if (ensuring) { ensureAgain = true; return ensuring; }
+    ensuring = (async () => {
+      do {
+        ensureAgain = false;
+        try { await ensureNow(); } catch { retryLater(); }
+      } while (ensureAgain);
+      ensuring = null;   // same tick as the last check, so no call falls between them
+    })();
     return ensuring;
   }
   async function ensureNow() {
@@ -126,10 +138,10 @@ export function createRelayRuns({
     drop();
     if (!email || !WebSocketImpl || now() < await blockStore.get()) return;
     const config = await getConfig();
-    const resp = await authedFetch(config, `${config.serverUrl}/api/ext/relay/ticket`, { method: 'POST' }, { requireTokenEmail: email });
-    if (!resp) return;
+    const resp = await request('ticket', undefined, RELAY_FRESH_MS, { requireTokenEmail: email });
+    if (!resp || ensureAgain) return;
     if (!resp.ok) { if (resp.status < 500 && resp.status !== 429) await block(); else retryLater(); return; }
-    const ticket = (await resp.json().catch(() => null))?.ticket;
+    const ticket = resp.body?.ticket;
     if (typeof ticket !== 'string' || !ticket) { retryLater(); return; }
     connect(`${config.serverUrl.replace(/^http/, 'ws')}/api/relay-ws?t=${encodeURIComponent(ticket)}`, email);
   }
@@ -186,30 +198,33 @@ export function createRelayRuns({
       taking = true;
       try {
         if (!await stands(s)) return;
+        const taken = { run: msg.run, email: s.email, token: await getExtToken() };
         const at = now();
-        const resp = await post({ run: msg.run, email: s.email }, 'take', {});
+        let resp;
+        try { resp = await post(taken, 'take', {}); } catch { resp = undefined; }
         // This socket's account no longer owns the run (an alias unlinked since it opened): stop answering for it.
         if (resp?.status === 409) { drop(); ensure(); return; }
-        if (!resp?.ok) return;
-        const job = await resp.json();
-        // Slept on the answer, or signed in as someone else meanwhile: not this browser's to run any more — say so, or
-        // the account stays busy until the run counts as lost.
-        if (typeof job.question !== 'string' || !job.question || !Object.hasOwn(RELAY_LIMIT_MS, job.kind)
+        if (resp === null || (resp && !resp.ok && resp.status < 500)) return;   // never sent, or refused
+        const job = resp?.ok ? resp.body : null;
+        // No answer (the server may have handed the run over), slept on it, or signed in as someone else meanwhile: not
+        // this browser's to run any more — say so, or the account stays busy until the run counts as lost. Not awaited:
+        // nothing runs here, so nothing here is busy.
+        if (typeof job?.question !== 'string' || !job.question || !Object.hasOwn(RELAY_LIMIT_MS, job.kind)
           || !await isAllowed() || await currentEmail() !== s.email || now() - at > RELAY_FRESH_MS) {
-          await post({ run: msg.run, email: s.email }, 'report', { status: 'failed', code: 'browser_lost' });
+          deliver(taken, LOST).catch(() => {});
           return;
         }
-        start({ run: msg.run, kind: job.kind, question: job.question, pace: job.pace }, s.email);
+        start({ ...taken, kind: job.kind, question: job.question, pace: job.pace });
       } finally { taking = false; }
     }
   }
 
   // ── a run ───────────────────────────────────────────────────────────────────────────────────────
-  async function start({ run, kind, question, pace }, email) {
+  async function start({ run, email, token, kind, question, pace }) {
     const url = runtime.getURL(`${COMPARE_PAGE}?cse=${newRunNonce(randomBytes)}&mode=${kind}`);
     const a = {
-      run, kind, question, pace, email, url, tabId: null, admitBy: now() + RUN_ADMIT_WINDOW_MS, admitted: false,
-      settled: false, stopping: false, permits: 0, progress: { done: 0, asked: 0 }, entries: [], timers: [], beat: null,
+      run, kind, question, pace, email, token, url, tabId: null, admitBy: now() + RUN_ADMIT_WINDOW_MS, admitted: false,
+      settled: false, stopping: false, permits: 0, progress: { done: 0, asked: 0 }, entries: [], timers: [], beat: null, over: new AbortController(),
     };
     active = a;
     busy({ done: 0, total: 0 });
@@ -231,17 +246,49 @@ export function createRelayRuns({
       origin: 'relay', mode: a.kind, pace: a.pace, question: a.question, email: a.email,
       maxSends: a.kind === 'debate' ? RELAY_DEBATE_SENDS : 1,
       permit: () => permit(a),
+      /** Aborted when the run ends, whoever ended it: the page may stay open (in front), its messages may not go on. */
+      signal: a.over.signal,
       onProgress: (done, asked) => { if (!a.settled && a.kind === 'crosscheck') { a.progress = { done, asked }; busy({ done, total: asked }); } },
       onDebate: (msg) => onDebate(a, msg),
       onSettled: (outcome) => { settle(a, outcome); },
     };
   }
 
-  async function post(a, path, body) {
+  /** {ok, status, body}, null when another account is signed in (nothing sent); throws when offline or after `ms`. */
+  async function request(path, body, ms, auth) {
     const config = await getConfig();
-    return authedFetch(config, `${config.serverUrl}/api/ext/relay/${path}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ run: a.run, ...body }) },
-      { requireTokenEmail: a.email });
+    const ctl = new AbortController();
+    let timer = null;
+    const late = new Promise((_, reject) => { timer = setTimeoutImpl(() => { ctl.abort(); reject(new Error('relay request timed out')); }, ms); });
+    const answer = (async () => {
+      const resp = await authedFetch(config, `${config.serverUrl}/api/ext/relay/${path}`, {
+        method: 'POST', signal: ctl.signal,
+        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      }, auth);
+      return resp && { ok: resp.ok, status: resp.status, body: await resp.json().catch(() => null) };
+    })();
+    try { return await Promise.race([answer, late]); } finally { clearTimeoutImpl(timer); }
+  }
+  const post = (a, path, body, auth = {}) => request(path, { run: a.run, ...body },
+    path === 'report' ? RELAY_REPORT_MS : RELAY_FRESH_MS, { requireTokenEmail: a.email, ...auth });
+
+  /** Hand over how a run ended, trying again through an outage. */
+  async function deliver(a, body) {
+    for (let i = 0; i < RELAY_REPORT_TRIES; i++) {
+      let resp;
+      try {
+        resp = await post(a, 'report', body);
+        // Another account signed in: the run's own account still has to hear that it is over, or it stays busy. Told
+        // with the token the run was taken under, and without any answers — nor on a later try, whoever is signed in then.
+        if (resp === null) {
+          body = body.status === 'stopped' ? { status: 'stopped' } : LOST;
+          resp = await post(a, 'report', body, { useToken: a.token });
+        }
+      } catch { resp = undefined; }
+      // 4xx = refused for good. Only an outage is worth another try.
+      if (resp === null || (resp && resp.status < 500 && resp.status !== 429)) return;
+      await new Promise((r) => { setTimeoutImpl(r, RELAY_REPORT_RETRY_MS); });
+    }
   }
 
   /** 🔴 Asked right before every message to an AI. Anything but a clear yes sends nothing. */
@@ -261,7 +308,7 @@ export function createRelayRuns({
     if (a.settled) return;
     try {
       const resp = await post(a, 'report', { status: 'running', progress: a.progress });
-      const body = resp?.ok ? await resp.json() : null;
+      const body = resp?.ok ? resp.body : null;
       if (!body || active !== a) return;
       if (body.stop === true) stop();
       // Out of touch too long: no more messages. A debate ends with the turns it has; the answers of a cross-check
@@ -305,18 +352,13 @@ export function createRelayRuns({
     a.settled = true;
     clearIntervalImpl(a.beat);
     for (const t of a.timers) clearTimeoutImpl(t);
+    a.over.abort();
     const body = finalReport(a, outcome);
     try {
       // A stop must really stop: closing the page aborts what is in flight. Otherwise the person may be reading it.
       if (a.stopping && a.tabId !== null) { try { await tabs.remove(a.tabId); } catch { /* already closed */ } }
       else await closeRunTab(tabs, a.tabId);
-      for (let i = 0; i < RELAY_REPORT_TRIES; i++) {
-        let resp;
-        try { resp = await post(a, 'report', body); } catch { resp = undefined; }
-        // null = another account signed in; 4xx = refused for good. Only an outage is worth another try.
-        if (resp === null || (resp && resp.status < 500 && resp.status !== 429)) break;
-        await new Promise((r) => { setTimeoutImpl(r, RELAY_REPORT_RETRY_MS); });
-      }
+      await deliver(a, body);
     } finally {
       if (active === a) { active = null; busy(null); }
     }
