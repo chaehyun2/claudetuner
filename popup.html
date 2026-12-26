@@ -657,12 +657,14 @@
     <a href="https://claudetuner.com/dashboard/settings/" target="_blank" class="footer-icon-link" data-i18n-title="footer_settings" title="Settings">&#9881;</a>
     <a href="https://claudetuner.com/welcome/" target="_blank" style="font-size:11px;color:var(--text-muted);text-decoration:none" data-i18n="footer_help"></a>
     <!-- #3114/#3317/#4135 phone apps on the App Store and Google Play. A native popover (no script)
-         shows the benefit and a QR per store, since this page is on a computer. -->
+         shows the benefit and one QR for both phones, since this page is on a computer. The code and
+         the links go through our /go/app/ page, which counts them and opens the store. -->
     <button type="button" class="app-promo-btn" popovertarget="app-promo-pop" data-i18n="footer_phone_app" data-i18n-title="footer_phone_app_title"></button>
     <div id="app-promo-pop" class="app-promo-pop" popover>
+      <img src="icons/app-qr-popup.svg" width="132" height="132" alt="QR — iPhone · Android">
       <div class="app-promo-stores">
-        <a href="https://apps.apple.com/app/id6848006433" target="_blank" rel="noopener"><img src="icons/ios-app-qr.svg" width="104" height="104" alt="App Store QR"><span data-i18n="app_promo_ios"></span></a>
-        <a href="https://play.google.com/store/apps/details?id=com.claudetuner.widget" target="_blank" rel="noopener"><img src="icons/android-app-qr.svg" width="104" height="104" alt="Google Play QR"><span data-i18n="app_promo_android"></span></a>
+        <a href="https://claudetuner.com/go/app/?from=ext_popup&amp;os=ios" target="_blank" rel="noopener" data-i18n="app_promo_ios"></a>
+        <a href="https://claudetuner.com/go/app/?from=ext_popup&amp;os=android" target="_blank" rel="noopener" data-i18n="app_promo_android"></a>
       </div>
       <p data-i18n="app_promo_benefit"></p>
       <p class="app-promo-hint" data-i18n="app_promo_scan"></p>

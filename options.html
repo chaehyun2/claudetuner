@@ -265,18 +265,17 @@
         <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
       </a>
       <!-- #3114/#4135 phone apps on the App Store and Google Play. -->
-      <a class="dash-link" href="https://apps.apple.com/app/id6848006433" target="_blank" rel="noopener">
+      <a class="dash-link" href="https://claudetuner.com/go/app/?from=ext_options&amp;os=ios" target="_blank" rel="noopener">
         <span data-i18n="btn_ios_app_link"></span>
         <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
       </a>
-      <a class="dash-link" href="https://play.google.com/store/apps/details?id=com.claudetuner.widget" target="_blank" rel="noopener">
+      <a class="dash-link" href="https://claudetuner.com/go/app/?from=ext_options&amp;os=android" target="_blank" rel="noopener">
         <span data-i18n="btn_android_app_link"></span>
         <span style="font-size:11px;color:var(--text-muted)">&rarr;</span>
       </a>
-      <!-- #3317 QR per store URL (static assets, regenerate with scripts/gen-app-qr.py). -->
+      <!-- One code for both phones (static, scripts/gen-app-qr.py): our /go/app/ page counts the scan and opens the store. -->
       <div class="app-qr">
-        <span class="app-qr-store"><img src="icons/ios-app-qr.svg" width="96" height="96" alt="App Store QR"><span data-i18n="app_promo_ios"></span></span>
-        <span class="app-qr-store"><img src="icons/android-app-qr.svg" width="96" height="96" alt="Google Play QR"><span data-i18n="app_promo_android"></span></span>
+        <span class="app-qr-store"><img src="icons/app-qr-options.svg" width="120" height="120" alt="QR — iPhone · Android">iPhone · Android</span>
         <div>
           <p data-i18n="app_promo_benefit"></p>
           <p class="app-qr-hint" data-i18n="app_promo_scan"></p>

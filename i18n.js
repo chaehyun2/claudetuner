@@ -1378,7 +1378,7 @@ const TRANSLATIONS = {
     'btn_ios_app_link': 'Get limit alerts on your phone — iPhone app (App Store)',
     'btn_android_app_link': 'Get limit alerts on your phone — Android app (Google Play)',
     'app_promo_benefit': 'Get a phone notification when you are close to a limit, and see what is left and when it resets in a home-screen widget.',
-    'app_promo_scan': 'Scan a code with your phone camera to open the app in its store.',
+    'app_promo_scan': 'Scan the code with your phone camera to open the app in your store.',
     'app_promo_ios': 'iPhone app',
     'app_promo_android': 'Android app',
     'error_banner_title': 'Collection Failed',
