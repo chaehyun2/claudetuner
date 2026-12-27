@@ -13,6 +13,7 @@
 //   - The notification is a nudge (claimNudgeSlot: daily budget + quiet hours), marked only once it is on screen.
 import { getConfig, authedFetch } from './storage.js';
 import { loginProvenTokenEmail } from './skill-update-server.js';
+import { idlePart } from './slow-poll.js';
 import { claimNudgeSlot, releaseNudgeSlot } from './notifications.js';
 import { bt } from './i18n.js';
 import { VAT_NOTICE_NOTIF_PREFIX } from './constants.js';
@@ -97,15 +98,18 @@ export function refreshVatNotices(opts = {}) {
 }
 
 /** null = nothing could be read (no login-proven token, network/server error, account switched mid-flight). */
-async function refreshOnce({ notify = true, now = Date.now() } = {}) {
+async function refreshOnce({ notify = true, now = Date.now(), poll = null } = {}) {
   try {
     const email = await loginProvenTokenEmail();
     if (!email) return null;
     const config = await getConfig().catch(() => null);
     if (!config?.serverUrl) return null;
-    const resp = await authedFetch(config, `${config.serverUrl}${PATH}`, {}, { requireTokenEmail: email }).catch(() => null);
-    if (!resp || !resp.ok) return null;
-    const data = await resp.json().catch(() => null);
+    let data = idlePart(poll, email, 'vat_notices', 'notices', (await readStored())?.at);   // the slow timer's shared answer
+    if (!data) {
+      const resp = await authedFetch(config, `${config.serverUrl}${PATH}`, {}, { requireTokenEmail: email }).catch(() => null);
+      if (!resp || !resp.ok) return null;
+      data = await resp.json().catch(() => null);
+    }
     if (!data || (await loginProvenTokenEmail()) !== email) return null;
     const notices = sanitizeVatNotices(data.notices);
     await chrome.storage.local.set({ [VAT_NOTICES_KEY]: { me: email, notices, at: now } });

@@ -23,6 +23,7 @@ import { getConfig, authedFetch } from './storage.js';
 import { loginProvenTokenEmail } from './skill-update-server.js';
 import { loadAccount, loadMembers, applySeatChanges, loadBilling, previewReduction, applyReduction, quoteOf } from './team-seat-admin.js';
 import { reduceTargets } from './team-seat-core.js';
+import { idlePart } from './slow-poll.js';
 
 const PATH = '/api/ext/seat-orders';
 const REDUCE_PATH = '/api/ext/seat-reduce-orders';
@@ -30,7 +31,9 @@ const REDUCE_PATH = '/api/ext/seat-reduce-orders';
 // write and re-checks an auto order's from_tier; `manual_from_tier` = it re-checks a dashboard order's from_tier too
 // (#3820-1); `seat_schedule` = it never moves a member into a seat the next renewal's schedule takes away (#3825) —
 // the server serves auto and quantity orders only with it. Without them the server serves nothing / no dashboard order.
-const CAPS = '?caps=from_tier,manual_from_tier,seat_schedule';
+export const CAPS = '?caps=from_tier,manual_from_tier,seat_schedule';
+// Asks for the quantity orders in the same answer when no seat order is listed (saves the second request of an idle run).
+const INCLUDE_REDUCE = '&include=reduce';
 export const ADMIN_SEEN_KEY = '_teamSeatAdminSeen';            // ms — last time this browser looked like a Team admin
 const ADMIN_SEEN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const TICK_MIN_MS = 5 * 60 * 1000;                             // poll-tick runs at most this often
@@ -69,6 +72,12 @@ export function sanitizeReduceOrders(raw) {
     .filter((o) => o && Number.isInteger(o.id) && o.id > 0 && UUID_RE.test(String(o.claude_org || '')))
     .slice(0, ORDERS_MAX)
     .map((o) => ({ id: o.id, claude_org: o.claude_org, expires_at: typeof o.expires_at === 'string' ? o.expires_at : '' }));
+}
+
+/** Pure: the quantity orders that came with the seat list, or null = ask for them (an older server, or seat orders were
+ *  listed: the counts are then the ones after those moves, so the list is read after them — R1-B7). */
+export function reduceListOf(seatAnswer) {
+  return Array.isArray(seatAnswer?.orders) && !seatAnswer.orders.length && Array.isArray(seatAnswer.reduce_orders) ? seatAnswer.reduce_orders : null;
 }
 
 /** Pure: the claim's list of addresses that are the order's placer (account + verified aliases), lowercased. */
@@ -252,13 +261,14 @@ export function maybeRunSeatOrders(now = Date.now()) {
   return runSeatOrders({ now, tick: true });
 }
 
-async function runOnce({ now = Date.now(), tick = false } = {}) {
+async function runOnce({ now = Date.now(), tick = false, poll = null } = {}) {
   const done = [];
   try {
     if (tick) {
       const st = await chrome.storage.local.get({ [ADMIN_SEEN_KEY]: 0, [LAST_RUN_KEY]: 0 });
       if (now - st[ADMIN_SEEN_KEY] > ADMIN_SEEN_TTL_MS || now - st[LAST_RUN_KEY] < TICK_MIN_MS) return done;
     }
+    const lastRun = (await chrome.storage.local.get({ [LAST_RUN_KEY]: 0 }))[LAST_RUN_KEY];
     await chrome.storage.local.set({ [LAST_RUN_KEY]: now });
     const email = await loginProvenTokenEmail();
     if (!email) return done;
@@ -288,11 +298,16 @@ async function runOnce({ now = Date.now(), tick = false } = {}) {
       await keepUnreported({ base, id, email, body, at: Date.now() });
     };
 
-    const list = async (path) => {
-      const resp = await authedFetch(config, `${config.serverUrl}${path}${CAPS}`, {}, { requireTokenEmail: email }).catch(() => null);
-      return resp?.ok ? (await resp.json().catch(() => null))?.orders : null;
+    const list = async (path, extra = '') => {
+      const resp = await authedFetch(config, `${config.serverUrl}${path}${CAPS}${extra}`, {}, { requireTokenEmail: email }).catch(() => null);
+      return resp?.ok ? resp.json().catch(() => null) : null;
     };
-    const rawSeatOrders = await list(PATH);
+    const seenAdmin = async () => now - (await chrome.storage.local.get({ [ADMIN_SEEN_KEY]: 0 }))[ADMIN_SEEN_KEY] <= ADMIN_SEEN_TTL_MS;
+    // The slow timer's shared answer serves only when it lists nothing; a tick that ran since read a newer list, and
+    // a result just reported above may have put its order back on the list (R1-B1).
+    const seatAnswer = idlePart(send.length ? null : poll, email, 'seat_orders', 'orders', lastRun)
+      ?? await list(PATH, await seenAdmin() ? INCLUDE_REDUCE : '');
+    const rawSeatOrders = seatAnswer?.orders;
     const orders = sanitizeSeatOrders(rawSeatOrders);
     if (orders.length) await noteTeamSeatAdmin(now);
     // The quantity step counts the seats as they are AFTER the seat orders (a seat taken back lowers it): it runs only
@@ -328,8 +343,8 @@ async function runOnce({ now = Date.now(), tick = false } = {}) {
     const seatsSettled = seatListSettled(rawSeatOrders, orders, settledCount);
     // #3800: quantity orders after the seat orders — the counts are read after this run's seat moves. Only an owner has
     // them, so only a browser that recently looked like a Team admin asks (the owner's bill report marks it too).
-    const seen = (await chrome.storage.local.get({ [ADMIN_SEEN_KEY]: 0 }))[ADMIN_SEEN_KEY];
-    const reduceOrders = seatsSettled && now - seen <= ADMIN_SEEN_TTL_MS ? sanitizeReduceOrders(await list(REDUCE_PATH)) : [];
+    const reduceOrders = seatsSettled && await seenAdmin()
+      ? sanitizeReduceOrders(reduceListOf(seatAnswer) ?? (await list(REDUCE_PATH))?.orders) : [];
     if (reduceOrders.length) await noteTeamSeatAdmin(now);
     for (const order of reduceOrders) {
       const exp = Date.parse(order.expires_at);

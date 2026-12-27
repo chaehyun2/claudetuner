@@ -10,7 +10,7 @@
 // POST response `result.recommendation` carried), so the popup renderer reads them verbatim from
 // `lastStatus.recommendation` and `lastStatus.recommendations_by_provider[provider][org||'-']`.
 
-import { authedFetch, getLastStatus, setStatus } from './storage.js';
+import { authedFetch, getExtToken, getLastStatus, setStatus } from './storage.js';
 import { getRecDismiss, recDismissActive } from './rec-dismiss.js';
 import { refreshRecNotice, updateBadgeForSelectedOrg } from './badge.js';
 
@@ -22,16 +22,21 @@ import { refreshRecNotice, updateBadgeForSelectedOrg } from './badge.js';
  * `recommendation` and `recommendations_by_provider` are passed explicitly to setStatus so its
  * preservation escape-hatch writes exactly what we computed rather than carrying the old map.
  *
+ * `prefetched` = the same body from the slow timer's shared request (bg/slow-poll.js); without it, its own GET.
+ *
  * Best-effort: never throws and never disrupts collection. On a bad token authedFetch already
  * clears it (401), so a non-ok response is a silent no-op here.
  */
-export async function fetchRecommendations(config) {
+export async function fetchRecommendations(config, prefetched = null) {
   try {
     if (!config || !config.serverUrl) return;
-    const response = await authedFetch(config, `${config.serverUrl}/api/recommendations`, { method: 'GET' });
-    if (!response.ok) return; // authedFetch handles 401 token clearing; nothing else to do
-
-    const data = await response.json().catch(() => null);
+    let data = prefetched;
+    if (!data) {
+      if (!await getExtToken()) return;   // signed out: the server answers 401 to a request without a token
+      const response = await authedFetch(config, `${config.serverUrl}/api/recommendations`, { method: 'GET' });
+      if (!response.ok) return; // authedFetch handles 401 token clearing; nothing else to do
+      data = await response.json().catch(() => null);
+    }
     if (!data) return;
 
     let recommendation = data.recommendation != null ? data.recommendation : null;

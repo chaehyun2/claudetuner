@@ -14,6 +14,7 @@
 //     refused slot is tried again on the next read; the popup card shows the request regardless.
 import { getConfig, authedFetch } from './storage.js';
 import { loginProvenTokenEmail } from './skill-update-server.js';
+import { idlePart } from './slow-poll.js';
 import { claimNudgeSlot, releaseNudgeSlot } from './notifications.js';
 import { bt } from './i18n.js';
 import { SEAT_CHECK_NOTIF_PREFIX } from './constants.js';
@@ -83,15 +84,18 @@ export function refreshSeatChecks(opts = {}) {
   return run;
 }
 
-async function refreshOnce({ notify = true, now = Date.now() } = {}) {
+async function refreshOnce({ notify = true, now = Date.now(), poll = null } = {}) {
   try {
     const email = await loginProvenTokenEmail();
     if (!email) return null;
     const config = await getConfig().catch(() => null);
     if (!config?.serverUrl) return null;
-    const resp = await authedFetch(config, `${config.serverUrl}${PATH}`, {}, { requireTokenEmail: email }).catch(() => null);
-    if (!resp || !resp.ok) return null;
-    const data = await resp.json().catch(() => null);
+    let data = idlePart(poll, email, 'seat_checks', 'checks', (await readStored())?.at);   // the slow timer's shared answer
+    if (!data) {
+      const resp = await authedFetch(config, `${config.serverUrl}${PATH}`, {}, { requireTokenEmail: email }).catch(() => null);
+      if (!resp || !resp.ok) return null;
+      data = await resp.json().catch(() => null);
+    }
     if (!data || (await loginProvenTokenEmail()) !== email) return null;
     const checks = sanitizeSeatChecks(data.checks);
     await chrome.storage.local.set({ [SEAT_CHECKS_KEY]: { me: email, checks, at: now } });

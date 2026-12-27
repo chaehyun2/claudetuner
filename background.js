@@ -75,7 +75,8 @@ import { registerPromptsHandler, handlePromptExternal } from './bg/prompts.js';
 import { handleSkillImportExternal, SKILL_APPLY, SKILL_REMOVE } from './bg/skills-import.js';
 import { handleSkillTrackExternal } from './bg/skill-update.js';
 import { refreshSeatChecks, getSeatChecks, answerSeatCheck, seatCheckIdFromNotif } from './bg/seat-checks.js';
-import { runSeatOrders, maybeRunSeatOrders } from './bg/team-seat-orders.js';
+import { runSeatOrders, maybeRunSeatOrders, CAPS as SEAT_ORDER_CAPS } from './bg/team-seat-orders.js';
+import { fetchSlowPoll } from './bg/slow-poll.js';
 import { refreshTeamBilling } from './bg/team-billing.js';
 import { refreshTeamActivity } from './bg/team-activity.js';
 import { refreshTeamRequests } from './bg/team-requests.js';
@@ -1453,12 +1454,14 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   // pull them from the worker on a slow timer. Best-effort — never throws.
   if (alarm.name === ALARM_REC) {
     const config = await getConfig();
-    await fetchRecommendations(config);
+    // One request for the four reads below (#4682); each falls back to its own when its part is missing or has something in it.
+    const poll = await fetchSlowPoll(config, SEAT_ORDER_CAPS);
+    await fetchRecommendations(config, poll?.parts.recommendations);
     // #3089 B3: an admin's seat-confirmation request — the same slow timer, never the collection hot path.
-    await refreshSeatChecks().catch(() => {});
-    await refreshVatNotices().catch(() => {});   // #3418 team admin's VAT note — the same slow timer
+    await refreshSeatChecks({ poll }).catch(() => {});
+    await refreshVatNotices({ poll }).catch(() => {});   // #3418 team admin's VAT note — the same slow timer
     await refreshDownAsk({ notify: true });      // #4145 「낮출까요?」 — the same slow timer; reads only for a Claude ladder plan
-    await runSeatOrders().catch(() => {});       // #3781 seat orders this account placed — the same slow timer
+    await runSeatOrders({ poll }).catch(() => {}); // #3781 seat orders this account placed — the same slow timer
     await refreshTeamBilling().catch(() => {});  // #3791 a claude.ai Team owner's bill, once a day — the same slow timer
     await refreshTeamActivity().catch(() => {}); // claude.ai Team members' 30-day activity, once a day — the same slow timer
     await refreshTeamRequests().catch(() => {}); // requests waiting for a claude.ai Team admin (seat / join), every slow tick
