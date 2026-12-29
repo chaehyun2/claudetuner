@@ -40,6 +40,7 @@ import {
   HISTORY_SYNC_META_Q_MAX, HISTORY_LOCK_WAIT_MS, HISTORY_SYNC_WIPE_KEY,
 } from './constants.js';
 import { sendMessage, storageGet } from './helpers.js';
+import { COMPARE_I18N } from '../compare-i18n.js';
 
 const plain = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 
@@ -80,6 +81,25 @@ const str = (v) => (typeof v === 'string' ? v : '');
 const modelOf = (m) => (plain(m) ? { id: typeof m.id === 'string' ? m.id : null, label: str(m.label) } : null);
 const finiteOr = (v, keep) => (typeof v === 'number' && Number.isFinite(v) ? keep(v) : {});
 
+// The one error line that quotes the user's file (column-thread.js errorText → `err_attachment_failed_file`), per
+// language: its words around {0} (the AI) and {1} (the name), and the nameless line that replaces it.
+const FILE_ERROR_LINES = Object.values(COMPARE_I18N).map((lang) => {
+  const [head, tail] = lang.err_attachment_failed_file.split('{1}');
+  const [before, after] = head.split('{0}');
+  return { before, after, tail, nameless: lang.err_attachment_failed };
+});
+/**
+ * An error line as it may go up: a file's name is never uploaded (/privacy §10.2), and history written before
+ * this check already holds such lines — so it is the STORED text that is matched, not the live error's code.
+ */
+function errorTextWithoutFile(text) {
+  for (const { before, after, tail, nameless } of FILE_ERROR_LINES) {
+    const at = text.indexOf(after, before.length);
+    if (at > 0 && text.startsWith(before) && text.endsWith(tail)) return nameless.replace('{0}', () => text.slice(before.length, at));
+  }
+  return text;
+}
+
 /** One stored turn, field by field — an attachment / an answer's images become `attachOmitted`. */
 function syncTurn(turn) {
   if (!plain(turn)) return null;
@@ -101,7 +121,7 @@ function syncTurn(turn) {
   } else {
     out.text = str(turn.text);
   }
-  if (typeof turn.errorText === 'string' && turn.errorText) out.errorText = turn.errorText;
+  if (typeof turn.errorText === 'string' && turn.errorText) out.errorText = errorTextWithoutFile(turn.errorText);
   for (const k of ['openTab', 'stalled', 'cutError', 'retracted']) if (turn[k] === true) out[k] = true;
   if (typeof turn.retraction === 'string' && turn.retraction) out.retraction = turn.retraction;
   if (plain(turn.ms)) out.ms = JSON.parse(JSON.stringify(turn.ms));
