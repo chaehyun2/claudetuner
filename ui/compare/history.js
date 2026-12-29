@@ -20,7 +20,7 @@
 import { imageIdsOf, docCountOf, markerKinds } from './image-store.js';
 import { createEntryStore } from './history-store.js';
 import { outImagesMarker, readOutImagesMarker, outImageCountOf } from './output-images.js';
-import { SESSION_ID_RE, COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, MODEL_ID_RE, HISTORY_KEY_PREFIX, HISTORY_LOCK_NAME, HISTORY_LOCK_WAIT_MS, HISTORY_MAX, HISTORY_TEXT_MAX, CONTINUATION_MAX_KEYS, CONTINUATION_MAX_VALUE_CHARS, HISTORY_QUESTION_PREVIEW, SUMMARY_MIN_COLUMNS, SUMMARY_QUESTION_MAX, SUMMARY_MODEL_LABEL_MAX, HISTORY_ATTACH_NAME_MAX, ATTACH_MAX_FILES, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, OUT_IMAGE_PERSIST_WAIT_MS, CODE_RESTORED, RETRACTION_MAX } from './constants.js';
+import { isRestartContinuation, restartContinuation, SESSION_ID_RE, COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, MODEL_ID_RE, HISTORY_KEY_PREFIX, HISTORY_LOCK_NAME, HISTORY_LOCK_WAIT_MS, HISTORY_MAX, HISTORY_TEXT_MAX, CONTINUATION_MAX_KEYS, CONTINUATION_MAX_VALUE_CHARS, HISTORY_QUESTION_PREVIEW, SUMMARY_MIN_COLUMNS, SUMMARY_QUESTION_MAX, SUMMARY_MODEL_LABEL_MAX, HISTORY_ATTACH_NAME_MAX, ATTACH_MAX_FILES, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, OUT_IMAGE_PERSIST_WAIT_MS, CODE_RESTORED, RETRACTION_MAX } from './constants.js';
 import { autoGrow, readTiming } from './helpers.js';
 import { readDebateRecord, legacyDebateRecord } from './debate-core.js';
 import { foldSaveBy, uniformSaveBy, SAVE_MODE_KEPT } from './save-mode.js';
@@ -745,6 +745,7 @@ export function installHistory(ctx) {
     || (k === 'authuser' && Number.isInteger(v) && v >= 0 && v < 10);
   function boundContinuation(c) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+    if (isRestartContinuation(c)) return restartContinuation(c.acct); // #4325
     const keys = Object.keys(c);
     if (keys.length > CONTINUATION_MAX_KEYS || keys.some((k) => !continuationValueOk(k, c[k]))) return null;
     return { ...c };

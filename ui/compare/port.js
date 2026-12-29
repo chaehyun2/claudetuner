@@ -274,6 +274,7 @@ export function installPort(ctx) {
         // incognito conversation is deleted / hidden at dispose, so there is nothing to resume — and the
         // guard pins that such a column never sends `resume`, whatever DONE carried.
         const orgBefore = col.continuation ? col.continuation.orgId : undefined;
+        if (!msg.stalled || msg.cutReason) col.answeredPort = state.port; // whose client holds the thread (#4325 — debate.js startsOver); a turn our watchdog ended commits none
         if (keptFor(state.sessionSaveBy, col.provider) && msg.continuation && typeof msg.continuation === 'object') col.continuation = msg.continuation;
         // After the continuation, not at settle above: the first answer only now has a conversation to open (#1978).
         ctx.syncOpenButtons();

@@ -861,9 +861,11 @@ export function resolveNames(people, t) {
 /**
  * What `speaker` has not seen: every transcript entry after `sinceSeq` that is not its own, in
  * order. `transcript` = `[{ seq, speaker, role, name, text }]`; the moderator's control line is
- * already stripped from its text (the page stores the display body).
+ * already stripped from its text (the page stores the display body). `own` = everything said so far,
+ * the speaker's own words included (#4325 — its conversation started over).
  */
-export function deltaFor(transcript, speaker, sinceSeq) {
+export function deltaFor(transcript, speaker, sinceSeq, own = false) {
+  if (own) return transcript.filter((e) => String(e.text || '').trim()); // a speaker starting over: its own words too
   return transcript.filter((e) => e.seq > sinceSeq && e.speaker !== speaker && String(e.text || '').trim());
 }
 
@@ -992,10 +994,13 @@ export function openingPrompt({ t, names, moderatorName, stanceLines, topic, ton
  * = the moderator's question to it (or null); `firstReply` = its first turn after the opening —
  * the only place its own name is introduced (the opening could not: it was one text for all).
  */
-export function turnPrompt({ t, selfName, stanceKey, delta, instruction, firstReply, tone, length = LENGTH_NORMAL, long = false, conclude = false }) {
+export function turnPrompt({ t, selfName, stanceKey, delta, instruction, firstReply, tone, length = LENGTH_NORMAL, long = false, conclude = false, restart = null }) {
   const lines = [];
-  if (firstReply) lines.push(t('debate_turn_you_are', selfName) + (stanceKey ? ` ${t('debate_turn_stance', stanceText(t, stanceKey))}` : ''));
+  // #4325: a new conversation in the middle of the debate — it never saw the opening's prompt.
+  if (restart) lines.push(t('debate_open_head', restart.names.join(', ')), t('debate_topic_label'), neutraliseQuoted(String(restart.topic || '').slice(0, DEBATE_TOPIC_MAX)));
+  if (firstReply || restart) lines.push(t('debate_turn_you_are', selfName) + (stanceKey ? ` ${t('debate_turn_stance', stanceText(t, stanceKey))}` : ''));
   lines.push(t('debate_turn_head'));
+  if (restart) lines.push(t('debate_turn_restart'));
   if (delta.items.length) lines.push(renderItems(delta.items, t));
   if (delta.omitted) lines.push(t('debate_omitted', delta.omitted));
   if (instruction) lines.push(t('debate_turn_instruction', neutraliseQuoted(instruction)));
@@ -1030,9 +1035,9 @@ export function turnPrompt({ t, selfName, stanceKey, delta, instruction, firstRe
  * its reply ends with a control line (MODERATOR_CONTROL_RE) the page parses and hides.
  * `first` = its first call (it has not seen the topic yet, so it gets it here).
  */
-export function moderatorPrompt({ t, names, lastName, delta, first, topic, canEnd, tone, wrapUp = false, freeStance = false, pace = PACE_QUICK, turnsUsed = 0, canAsk = false, services = null, length = LENGTH_NORMAL }) {
+export function moderatorPrompt({ t, names, lastName, delta, first, topic, canEnd, tone, wrapUp = false, freeStance = false, pace = PACE_QUICK, turnsUsed = 0, canAsk = false, services = null, length = LENGTH_NORMAL, restart = false }) {
   const lines = [];
-  if (first) lines.push(t(friendly(tone) ? 'debate_mod_intro_friends' : 'debate_mod_intro'), t('debate_topic_label'), neutraliseQuoted(String(topic || '').slice(0, DEBATE_TOPIC_MAX)));
+  if (first || restart) lines.push(t(friendly(tone) ? 'debate_mod_intro_friends' : 'debate_mod_intro'), t('debate_topic_label'), neutraliseQuoted(String(topic || '').slice(0, DEBATE_TOPIC_MAX)));
   // Numbered (plan §14.2): the moderator names the next speaker by NUMBER — free-text names were
   // ambiguous four review rounds in a row. The number is the position in `names`.
   lines.push(t('debate_mod_cast', names.map((n, i) => `${i + 1} ${n}`).join(', ')));
@@ -1040,6 +1045,7 @@ export function moderatorPrompt({ t, names, lastName, delta, first, topic, canEn
   // NOT on the cast line, whose words a NEXT echoes (1R: 「NEXT: 거장 오퍼스 · Claude」 matched two Claudes).
   if (services && services.some(Boolean)) lines.push(t('debate_mod_services', names.map((n, i) => `${n}: ${services[i] || '?'}`).join(', ')));
   lines.push(t('debate_turn_head'));
+  if (restart) lines.push(t('debate_turn_restart'));
   if (delta.items.length) lines.push(renderItems(delta.items, t));
   if (delta.omitted) lines.push(t('debate_omitted', delta.omitted));
   // Right after the opening nobody spoke last — the 「you may not pick X」 clause is left out then.

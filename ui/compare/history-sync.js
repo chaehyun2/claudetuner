@@ -34,6 +34,7 @@
 // ctx slice (the contract is written up in history.js).
 
 import {
+  isRestartContinuation, restartContinuation,
   COMPARE_PROVIDERS, SESSION_ID_RE, TURN_KIND_DEBATE, HISTORY_SYNC_PREF_KEY, HISTORY_SYNC_NOTICED_KEY, HISTORY_SYNC_STATE_KEY,
   HISTORY_SYNC_LOCK_NAME, HISTORY_SYNC_MSG_TYPE, HISTORY_SYNC_ENTRY_MAX_BYTES, HISTORY_SYNC_SERVER_MAX, HISTORY_SYNC_QUEUE_MAX,
   HISTORY_SYNC_META_Q_MAX, HISTORY_LOCK_WAIT_MS, HISTORY_SYNC_WIPE_KEY,
@@ -131,7 +132,8 @@ export function syncEntryOf(entry) {
       turns,
       model: modelOf(c.model),
       // The provider's own conversation ids — what lets another browser on the same AI account continue (§7.3).
-      continuation: plain(c.continuation) ? Object.fromEntries(Object.entries(c.continuation).filter(([, v]) => typeof v === 'string')) : null,
+      // …or the restart marker, whole: with its boolean filtered out an older version would read the rest as a conversation.
+      continuation: isRestartContinuation(c.continuation) ? restartContinuation(c.continuation.acct) : plain(c.continuation) ? Object.fromEntries(Object.entries(c.continuation).filter(([, v]) => typeof v === 'string')) : null,
     };
   }
   const out = {

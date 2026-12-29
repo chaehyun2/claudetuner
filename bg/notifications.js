@@ -741,31 +741,45 @@ async function notifyLoginOfferRun(now) {
 }
 
 // === Weekly usage report ===
-// Schedule alarm for every Monday at 09:00
+// Schedule alarm for every Monday at 09:01-09:30 (#4694): at 09:00 sharp every install called the server within the
+// same few seconds. The offset is drawn ONCE per install and kept, because an extension update clears alarms: the
+// alarm re-created after an update on Monday 09:05 must be today's 09:20 again, and must not repeat one already shown.
+const WEEKLY_OFFSET_KEY = 'weeklyReportOffsetMs';
+const WEEKLY_JITTER_MIN_MS = 60_000;
+const WEEKLY_JITTER_SPAN_MS = 29 * 60_000;
+const WEEKLY_PERIOD_MIN = 7 * 24 * 60;
+
+/** The next Monday 09:00 (local) + offset that is still ahead of `now`. */
+function nextWeeklyReportAt(now, offsetMs) {
+  const d = new Date(now);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));   // this week's Monday
+  d.setHours(9, 0, 0, 0);
+  if (d.getTime() + offsetMs <= now) d.setDate(d.getDate() + 7);
+  return d.getTime() + offsetMs;
+}
+
+/** An alarm an older version set for Monday 09:00 sharp, still ahead (an overdue one must fire, not be moved). */
+function isOldWeeklyAlarm(alarm, now) {
+  const d = new Date(alarm.scheduledTime);
+  return alarm.scheduledTime > now && d.getDay() === 1 && d.getHours() === 9 && d.getMinutes() === 0;
+}
+
 export async function scheduleWeeklyReport() {
+  const now = Date.now();
   const existing = await chrome.alarms.get(ALARM_WEEKLY_REPORT);
-  if (existing) return; // Already scheduled
+  if (existing && !isOldWeeklyAlarm(existing, now)) return; // Already scheduled
 
-  // Calculate next Monday 09:00
-  const now = new Date();
-  const dayOfWeek = now.getDay(); // 0=Sun, 1=Mon, ...
-  // If before Monday 09:00, use today; otherwise next Monday
-  let daysUntilMonday;
-  if (dayOfWeek === 1 && now.getHours() < 9) {
-    daysUntilMonday = 0; // Today is Monday, still before 09:00
-  } else {
-    daysUntilMonday = dayOfWeek === 0 ? 1 : dayOfWeek === 1 ? 7 : (8 - dayOfWeek);
+  const stored = (await chrome.storage.local.get({ [WEEKLY_OFFSET_KEY]: null }))[WEEKLY_OFFSET_KEY];
+  let offsetMs = stored;
+  if (typeof stored !== 'number') {
+    offsetMs = WEEKLY_JITTER_MIN_MS + Math.floor(Math.random() * WEEKLY_JITTER_SPAN_MS);
+    await chrome.storage.local.set({ [WEEKLY_OFFSET_KEY]: offsetMs });
   }
-  const nextMonday = new Date(now);
-  nextMonday.setDate(now.getDate() + daysUntilMonday);
-  nextMonday.setHours(9, 0, 0, 0);
-
-  const delayMs = nextMonday.getTime() - Date.now();
-  chrome.alarms.create(ALARM_WEEKLY_REPORT, {
-    delayInMinutes: delayMs / 60000,
-    periodInMinutes: 7 * 24 * 60, // Repeat weekly
-  });
-  console.log(`[Claude Tuner] Weekly report scheduled for ${nextMonday.toISOString()}`);
+  // An old alarm keeps its own Monday. With no offset yet, today's 09:00 one may already have fired → count from 09:00.
+  const at = existing ? existing.scheduledTime + offsetMs
+    : typeof stored === 'number' ? nextWeeklyReportAt(now, offsetMs) : nextWeeklyReportAt(now, 0) + offsetMs;
+  chrome.alarms.create(ALARM_WEEKLY_REPORT, { delayInMinutes: (at - now) / 60000, periodInMinutes: WEEKLY_PERIOD_MIN });
+  console.log(`[Claude Tuner] Weekly report scheduled for ${new Date(at).toISOString()}`);
 }
 
 // Monday (local) of the current week, `YYYY-MM-DD` — the weekly_report dedup key (#3142).

@@ -212,9 +212,9 @@ import { geminiAuthuserOfUrl } from './api-gemini.js';
 // The compare wire constants (port name, providers, column cap, id/share patterns, share limits) are
 // the page's, single-sourced in ui/compare/constants.js (#2065) and re-exported for this module's importers.
 import { COMPARE_PORT_NAME, COMPARE_PROVIDERS, MAX_COLUMNS, SHARE_ID_RE, SHARE_LINK_PATH_RE, SHARE_SITE_ORIGIN, SHARE_PASSWORD_MIN, SESSION_ID_RE, MODEL_ID_RE, SHARE_AUTHOR_MODES, SHARE_TITLE_MAX, SHARE_PASSWORD_MAX, SHARE_AUTHOR_NAME_MAX, CWS_EXT_ID } from '../ui/compare/constants.js';
-import { CUT_STREAM_ERROR, CUT_RETRACTED, RETRACTION_MAX, SUMMARY_CONSENT_KEY } from '../ui/compare/constants.js';
+import { CUT_STREAM_ERROR, CUT_RETRACTED, RETRACTION_MAX, SUMMARY_CONSENT_KEY, debateUsesTempChat, restartContinuation, isRestartContinuation } from '../ui/compare/constants.js';
 export { COMPARE_PORT_NAME, COMPARE_PROVIDERS, MAX_COLUMNS, SHARE_ID_RE, SHARE_LINK_PATH_RE, SHARE_SITE_ORIGIN, SHARE_PASSWORD_MIN, SESSION_ID_RE, MODEL_ID_RE, SHARE_AUTHOR_MODES, SHARE_TITLE_MAX, SHARE_PASSWORD_MAX, SHARE_AUTHOR_NAME_MAX };
-import { findImageKey, ownerOfExtToken, OWNER_RE } from '../ui/compare/history-sync.js';
+import { findImageKey, ownerOfExtToken, ownerOfEmail, OWNER_RE } from '../ui/compare/history-sync.js';
 import { HISTORY_SYNC_MSG_TYPE, HISTORY_SYNC_ENTRY_MAX_BYTES, HISTORY_SYNC_SERVER_MAX, HISTORY_SYNC_WIPE_KEY, HISTORY_SYNC_PREF_KEY, HISTORY_SYNC_NOTICED_KEY } from '../ui/compare/constants.js';
 import { COMPARE_INCOGNITO_KEY, COMPARE_INCOGNITO_BY_KEY, isSaveBy, normalizeSaveBy, keptFor, legacySaveHistory, readIncognitoPref, incognitoPrefWrite, saveByFromMessage, uniformSaveBy } from '../ui/compare/save-mode.js';
 
@@ -1190,6 +1190,7 @@ export const SW_CODES = Object.freeze({
   UNKNOWN: ERROR_CODES.UNKNOWN,
   BAD_REQUEST: 'bad_request',       // LINK_FAIL: the pasted link is nobody's conversation (#1651)
   LINK_NEEDS_HISTORY: 'link_needs_history', // SEND{useLink} while the session is incognito (#1651)
+  ACCOUNT_CHANGED: ERROR_CODES.ACCOUNT_CHANGED, // a restarted Gemini debate column whose Google account is not the one it was held on (#4325)
   LINK_CONTEXT_MISSING: 'link_context_missing', // a column of a link round never received the context (#1651)
   STATUS_UNAVAILABLE: 'status_unavailable', // COMPARE_RESET: the reset succeeded, the status re-read did not
 });
@@ -1418,6 +1419,7 @@ export function sanitizeResumeMap(raw) {
     if (!col) continue;
     const c = raw[key];
     if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+    if (isRestartContinuation(c)) { if (!Object.hasOwn(out, col.id)) out[col.id] = restartContinuation(c.acct); continue; }
     const keys = Object.keys(c);
     if (keys.length > RESUME_MAX_KEYS) continue;
     const clean = {};
@@ -2362,6 +2364,13 @@ export function createCompareController({
     if (hit) return validGeminiAuthuser(hit.authuser);
     if (live) return null; // the live list does not have it: signed out
     return validGeminiAuthuser(at(orgs, true)?.authuser);
+  }
+  /** The /u/<n> where the account with this stamp (ownerOfEmail) is signed in NOW, or null: the live list, else the collected orgs. */
+  async function geminiAuthuserOfStamp(stamp) {
+    const live = await liveGoogleAccounts();
+    const rows = live || ((await readCollectedOrgsBounded()) || []).filter((o) => o && o.provider === 'gemini');
+    for (const r of rows) if (r && validEmail(r.email) && await ownerOfEmail(r.email) === stamp) return validGeminiAuthuser(r.authuser);
+    return null;
   }
   /**
    * The /u/<n> Gemini columns of this compare tab use. The tab chose an ACCOUNT (its address): the
@@ -3710,6 +3719,28 @@ export function createCompareController({
     // from this map, never from whatever the toggle says by then.
     let sessionSaveBy = null;
     const sessionKept = (provider) => keptFor(sessionSaveBy, provider);
+    // #4325: the columns of this session whose client rides a temporary chat for SPEED (debateUsesTempChat), in a session
+    // that keeps its history. Not incognito: the entry is still saved and no cross-service consent is asked.
+    const tempCols = new Map(); // colId → { need: the account stamp every send must match (null = not known yet) }
+    const restartAccounts = new Map(); // acct stamp → its /u/<n> now (geminiAuthuserOfStamp), read when a SEND brings markers
+    let roundKind = null; // the kind of the send whose readiness builds clients (clientFor)
+    /** What would resume this column on a fresh client, or null (nothing kept / a throwaway client). */
+    const continuationOf = (provider, colId, client) => {
+      if (!sessionKept(provider) || freshClients.has(colId)) return null;
+      const temp = tempCols.get(colId);
+      if (temp) return temp.need ? restartContinuation(temp.need) : null; // no account to check later = not resumable
+      return typeof client?.getContinuation === 'function' ? client.getContinuation() : null;
+    };
+    /**
+     * The package asks this before EVERY attempt that carries the prompt (`checkAccount`, vendor-ai v0.59.0), about the
+     * account the tab is on then. A restart may go only to the debate's own account; a new column keeps the first one it
+     * was sent on — while the page has named none, the first one it names. The page compares the approved address once more.
+     */
+    const tempAccountOk = async (temp, { email }) => {
+      const acct = await ownerOfEmail(email);
+      if (temp.need == null) temp.need = acct;
+      return temp.need === null || acct === temp.need;
+    };
     // The SEND's `resume` map (package v0.4.0, ux3 item 6): `{ [provider]: continuation }` for the
     // clients THIS send constructs — a client that already exists rides its own conversation, so
     // its entry is ignored. Re-read from every SEND (empty for a FOLLOWUP, which never carries
@@ -3905,11 +3936,18 @@ export function createCompareController({
       let client = clients.get(col.id);
       if (!client) {
         const kept = sessionKept(col.provider);
-        const continuation = kept && Object.hasOwn(pendingResume, col.id) ? pendingResume[col.id] : null;
+        const seed = kept && Object.hasOwn(pendingResume, col.id) ? pendingResume[col.id] : null;
         delete pendingResume[col.id];
+        const continuation = isRestartContinuation(seed) ? null : seed; // the page re-sends the debate so far
+        // A debate that already has a kept conversation (started before #4325) goes on in it.
+        const temp = kept && !continuation && DEBATE_KINDS.includes(roundKind) && debateUsesTempChat(col.provider, col.model);
+        const pin = temp ? { need: isRestartContinuation(seed) ? seed.acct : null } : null;
+        if (pin) tempCols.set(col.id, pin); else tempCols.delete(col.id);
         if (continuation) logInfo(col.provider, 'resume', { col: col.id, keys: Object.keys(continuation) });
         // A cross-check job closes the provider tabs IT opened when it ends (a tab the user had stays).
-        const opts = clientOptions(col.provider, kept, continuation, sessionGemini);
+        // A restart goes where the debate's own account is signed in now; not found = this tab's, which tempAccountOk refuses.
+        const account = isRestartContinuation(seed) ? (restartAccounts.get(seed.acct) ?? sessionGemini) : sessionGemini;
+        const opts = { ...clientOptions(col.provider, kept && !temp, continuation, account), ...(pin ? { checkAccount: (who) => tempAccountOk(pin, who) } : {}) };
         client = createClient(col.provider, clientDeps, cseJob ? { ...opts, closeOwnedTabsOnDispose: true } : opts);
         clients.set(col.id, client);
       }
@@ -4230,7 +4268,7 @@ export function createCompareController({
         // fresh client — ONLY for a kept session, and only when the client hands one out (it
         // answers null for anything it will still clean up). Omitted otherwise, never null: an
         // incognito session's conversations are gone at dispose, so there is nothing to offer.
-        const continuation = sessionKept(provider) && !freshClients.has(colId) && typeof client.getContinuation === 'function' ? client.getContinuation() : null;
+        const continuation = continuationOf(provider, colId, client);
         // A late Stop's answer may not name its model: the one reported during the stream stands in.
         const served = modelForPage(result?.model) || (lateStop ? lastModel : null);
         // 🔴 A cut the CLIENT reported (package v0.5.5) is still a DONE: what arrived IS the answer,
@@ -4263,7 +4301,7 @@ export function createCompareController({
         // the client's rejection here is the abort the watchdog itself requested. `stalled:true`
         // lets the page add its note; the outcome keeps ok:true and names the cut in `code`.
         if (stalled) {
-          const continuation = sessionKept(provider) && !freshClients.has(colId) && typeof client?.getContinuation === 'function' ? client.getContinuation() : null;
+          const continuation = continuationOf(provider, colId, client);
           recordOutcome(colId, { ok: true, code: SW_CODES.STALLED, total_ms: elapsed(t0), chars: streamed.length, ...streamOutcome.answered(), ...(lastModel?.id ? { model: lastModel.id } : {}) });
           post({
             type: PORT_MSG.DONE, provider, col: colId, text: streamed, model: lastModel, stalled: true,
@@ -4434,6 +4472,10 @@ export function createCompareController({
         // exist yet (a column first asked in a later follow-up continues its own conversation —
         // batch-3 Codex #1); only a SEND replaces the map (an empty one for a plain SEND).
         if (!followup) pendingResume = cseJob ? {} : sanitizeResumeMap(message.resume);
+        for (const seed of followup ? [] : Object.values(pendingResume)) {
+          if (isRestartContinuation(seed)) restartAccounts.set(seed.acct, await geminiAuthuserOfStamp(seed.acct));
+        }
+        roundKind = typeof message.kind === 'string' ? message.kind : null;
         // The pasted link (#1651). Both halves of the one read READ_LINK did are spent HERE, and
         // the link is spent whatever happens next: a round that takes it owns it, and the next
         // question must not silently inherit a conversation the user attached to this one

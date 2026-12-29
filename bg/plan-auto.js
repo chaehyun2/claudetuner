@@ -110,6 +110,8 @@ const REPORT_TIMEOUT_MS = 15_000;
 /** One flush sends for at most this long in total (#2358): with several reports the server never answers,
  *  N × REPORT_TIMEOUT_MS would hold the queue — and anything waiting on it. The rest wait, untouched. */
 const FLUSH_BUDGET_MS = 30_000;
+// Less than this left is no time to send: a timer can fire just before the deadline by Date.now().
+const FLUSH_MIN_SEND_MS = 20;
 /** MV3 ends an idle service worker after ~30 s; any extension API call resets that clock. */
 const KEEPALIVE_MS = 20_000;
 const DONE_KEEP_MS = 60 * 24 * 60 * 60 * 1000;          // a done id outlives any order's expiry
@@ -568,7 +570,7 @@ export function flushAutoReports(config, { budgetMs = FLUSH_BUDGET_MS } = {}) {
       if (blocked.has(oid)) { keep.push(r); continue; }
       const left = deadline - Date.now();
       // Out of budget (#2358): kept as is — not a failed try — and its order's later reports stay behind it.
-      if (left <= 0) { keep.push(r); blocked.add(oid); continue; }
+      if (left < FLUSH_MIN_SEND_MS) { keep.push(r); blocked.add(oid); continue; }
       let status = 0;
       // Bounded (#2332 CWS batch review): a report the server never answers must not hold the queue.
       // A timeout is status 0 → retried.

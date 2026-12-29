@@ -305,6 +305,7 @@ export const CODE_SHARE_PRIVATE = 'share_private';
 export const CODE_UNSUPPORTED = ERROR_CODES.UNSUPPORTED;
 export const CODE_BAD_REQUEST = 'bad_request';
 export const CODE_LINK_CONTEXT_MISSING = 'link_context_missing';
+export const CODE_ACCOUNT_CHANGED = ERROR_CODES.ACCOUNT_CHANGED; // a restarted debate column: Gemini is signed in to another Google account (#4325)
 export const CODE_LINK_NEEDS_HISTORY = 'link_needs_history';
 // DONE{stalled:true} has TWO sources and one meaning — "this answer did not finish" (#1527):
 // the stall watchdog below, and a cut the CLIENT reported (`DONE.cutReason`, three values: 'stalled',
@@ -616,9 +617,29 @@ export const DEBATE_SLOW_DEFAULT = DEBATE_SLOW_BY_PROVIDER.gemini;
 // Measured on prod compare_events 2026-11-24..12-22, same method as above: first n=39 >30 s 44% · later n=284
 // >30 s 59%; past 60 s, 32 later turns did answer and 30 were given up on.
 export const GEMINI_NEON_COL_ID = colIdOf('gemini', 'e6fa609c3fa255c0');
+// 4 Helium (the 「fast」 lane) joined on 2026-12-29: since 12-22 it is slow at the source on personal accounts
+// (§12.8; prod 12-22..12-29: first n=30 >30 s 53% · later n=208 28%, 17% past 60 s). Its skip times stay the provider's.
+export const GEMINI_HELIUM_COL_ID = colIdOf('gemini', '56fdd199312815e2');
 export const DEBATE_SLOW_BY_MODEL = Object.freeze({
   [GEMINI_NEON_COL_ID]: Object.freeze({ skipMs: 120 * 1000, firstSkipMs: 120 * 1000, pct: 59, firstPct: 44 }),
+  [GEMINI_HELIUM_COL_ID]: Object.freeze({ skipMs: 60 * 1000, firstSkipMs: 120 * 1000, pct: 28, firstPct: 53 }),
 });
+// ── Gemini Auto debates in a TEMPORARY chat (#4325, 2026-12-29 user decision) ──
+// A kept Auto chat on a personal account is mostly answered by Helium, which left 5 of 18 turns silent for 75 s; a
+// temporary one answered 24 of 24 within 14 s — because gemini.google.com serves 3.5 Flash-Lite there, whatever model
+// is asked for (DESIGN-gemini-web-protocol.md §12.9). So Auto only: a model the user picked is never swapped.
+export const debateUsesTempChat = (provider, model) => provider === 'gemini' && (model == null || model === '' || model === 'auto');
+// Such a chat cannot be continued by another client, so instead of the conversation's ids its DONE hands out this marker:
+// the column is alive after a lost port or a reopened entry, and the debate starts it over with everything said so far.
+// 🔴 `true`, not a string, on purpose: 1.60.10 and older read a history entry's continuation as strings only and drop the
+// whole object otherwise (boundContinuation), so an old version — another PC on the same synced history, a rollback —
+// shows the column as not resumable. As a string it was taken for a conversation and the debate went to its default account.
+// 🔴 `acct` = the Google account that held it (ownerOfEmail stamp), and nothing else: /u/<n> moves with the sign-in order, so
+// the SW looks the account up in the live list when it restarts, and the send is refused unless the stamp matches.
+export const CONTINUATION_RESTART = 'restart';
+const ACCT_RE = /^[0-9a-f]{16}$/;
+export const restartContinuation = (acct) => ({ [CONTINUATION_RESTART]: true, acct });
+export const isRestartContinuation = (c) => !!c && typeof c === 'object' && c[CONTINUATION_RESTART] === true && typeof c.acct === 'string' && ACCT_RE.test(c.acct);
 /** Whether a column's model is one measured as slow to its first word (it has its own row above). */
 export const isSlowModel = (provider, model) => Object.hasOwn(DEBATE_SLOW_BY_MODEL, colIdOf(provider, model));
 // A cross-check column on such a model says so under its caret once it has waited this long with nothing to show.

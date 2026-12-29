@@ -59,7 +59,7 @@
 
 import { makeT, resolveLang } from './ui/compare-i18n.js';
 import { createImageStore, idbBackend, imageIdsOf } from './ui/compare/image-store.js';
-import { COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, ColumnMap, PROVIDER_META, LOGIN_URL, PRO_URL, QUOTA_LOW_REMAINING, FOLLOWUP_ALL, COPY_KIND_QUESTION, COPY_KIND_COLUMN, COPY_KIND_ALL, EVENT_MSG_TYPE, SEND_KIND_SEND, SEND_KIND_FOLLOWUP, SEND_KIND_SUMMARY, SEND_KIND_RETRY, SEND_KIND_RESUME, SEND_KIND_DEBATE, SEND_KIND_DEBATE_TURN, SEND_KIND_DEBATE_MOD, RESET_MSG_TYPE, RESET_CODE_STATUS_UNAVAILABLE, FOLLOWUP_ID_BOTTOM, SVG_NS, MODEL_SOURCE_REQUESTED, FOLLOW_AT_BOTTOM_PX, AUTO_REFRESH_MIN_MS, STATUS_REPLY_TIMEOUT_MS, GATE_JOINED, NOTICE_OWNER_PAGE, NOTICE_OWNER_STATUS, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, AUTO_REFRESH_LISTENERS, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, CODE_NETWORK_ERROR, BADGE_STALLED_CLS, CODE_AUTH_REQUIRED, GATE_CODES, HISTORY_TEXT_MAX, HISTORY_SEARCH_DEBOUNCE_MS, EXAMPLE_CHIP_COUNT, EXAMPLE_Q_MAX, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, BADGE_WAITING, BADGE_UPLOADING, WAIT_TICK_MS, WAIT_ELAPSED_SHOW_MS, SLOW_MODEL_HINT_MS, isSlowModel, MS_PER_SECOND } from './ui/compare/constants.js';
+import { debateUsesTempChat, isRestartContinuation, COMPARE_PROVIDERS, MAX_COLUMNS, colIdOf, parseColId, normalizeColId, ColumnMap, PROVIDER_META, LOGIN_URL, PRO_URL, QUOTA_LOW_REMAINING, FOLLOWUP_ALL, COPY_KIND_QUESTION, COPY_KIND_COLUMN, COPY_KIND_ALL, EVENT_MSG_TYPE, SEND_KIND_SEND, SEND_KIND_FOLLOWUP, SEND_KIND_SUMMARY, SEND_KIND_RETRY, SEND_KIND_RESUME, SEND_KIND_DEBATE, SEND_KIND_DEBATE_TURN, SEND_KIND_DEBATE_MOD, RESET_MSG_TYPE, RESET_CODE_STATUS_UNAVAILABLE, FOLLOWUP_ID_BOTTOM, SVG_NS, MODEL_SOURCE_REQUESTED, FOLLOW_AT_BOTTOM_PX, AUTO_REFRESH_MIN_MS, STATUS_REPLY_TIMEOUT_MS, GATE_JOINED, NOTICE_OWNER_PAGE, NOTICE_OWNER_STATUS, NOTICE_OWNER_LOGIN, NOTICE_OWNER_QUOTA, AUTO_REFRESH_LISTENERS, HTTP_UNAUTHORIZED, HTTP_FORBIDDEN, HTTP_NOT_FOUND, CODE_NETWORK_ERROR, BADGE_STALLED_CLS, CODE_AUTH_REQUIRED, GATE_CODES, HISTORY_TEXT_MAX, HISTORY_SEARCH_DEBOUNCE_MS, EXAMPLE_CHIP_COUNT, EXAMPLE_Q_MAX, TURN_KIND_SUMMARY, TURN_KIND_DEBATE, BADGE_WAITING, BADGE_UPLOADING, WAIT_TICK_MS, WAIT_ELAPSED_SHOW_MS, SLOW_MODEL_HINT_MS, isSlowModel, MS_PER_SECOND } from './ui/compare/constants.js';
 import { ATTACH_MAX_BYTES, ATTACH_MAX_FILES, ATTACH_MAX_TOTAL_BYTES, ATTACH_ERR_READ, ATTACH_ERR_TYPE, ATTACH_ERR_COUNT } from './ui/compare/constants.js';
 import { ATTACH_ACCEPT, ATTACH_FORMATS_LABEL, attachTypeOf, isImageType } from './ui/compare/attach-types.js';
 import { FEEDBACK_URL, FEEDBACK_SOURCE, FEEDBACK_ERRORS_MAX, CODE_ABORTED } from './ui/compare/constants.js';
@@ -1762,6 +1762,11 @@ export function mountComparePage(deps) {
     footResidue.textContent = mode === SAVE_MODE_INCOGNITO ? t('notice_residue')
       : mode === SAVE_MODE_MIXED ? mixedResidue(effective, debateRoom)
         : t(debateRoom ? 'debate_notice_residue_saved' : 'notice_residue_saved');
+    // #4325: a Gemini Auto column debates in a temporary chat, so 「kept in Gemini's history」 is not true of it — said in
+    // the footer and on the mode chip alike. An older debate still in its kept chat (real ids) is the exception.
+    const gemTemp = debateRoom && keptFor(effective, 'gemini') && [...state.columns.values()].some((c) => !c.node.hidden && debateUsesTempChat(c.provider, c.model) && (!c.continuation || isRestartContinuation(c.continuation)));
+    const tempNote = gemTemp ? ` ${t('debate_notice_gemini_temp')}` : '';
+    footResidue.textContent += tempNote;
     footChargeSep.hidden = debateRoom;
     footCharge.hidden = debateRoom;
     // The page tint is ALL incognito only; a mixed map tints the incognito columns instead (renderColumns).
@@ -1774,7 +1779,7 @@ export function mountComparePage(deps) {
     if (!modeChip.hidden) modeText.textContent = t(sessionMode === SAVE_MODE_KEPT ? 'mode_saved' : sessionMode === SAVE_MODE_MIXED ? 'mode_mixed' : 'mode_incognito');
     // A state, not a button (#1818 ⑤): the tooltip says what it means.
     if (!modeChip.hidden) {
-      modeChip.title = sessionMode === SAVE_MODE_MIXED ? mixedTip(state.sessionSaveBy) : t(sessionMode === SAVE_MODE_KEPT ? 'mode_saved_tip' : 'mode_incognito_tip');
+      modeChip.title = (sessionMode === SAVE_MODE_MIXED ? mixedTip(state.sessionSaveBy) : t(sessionMode === SAVE_MODE_KEPT ? 'mode_saved_tip' : 'mode_incognito_tip')) + tempNote;
     }
     syncColumnIncognito();
     if (ctx.syncIncognitoPop) ctx.syncIncognitoPop();

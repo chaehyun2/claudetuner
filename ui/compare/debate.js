@@ -18,7 +18,7 @@
 //   wins; Stop aborts the stream and pauses, the queue survives. ⏸ 멈춤 (#1816) never aborts: it
 //   lets the turn in flight finish and stops before the next one (`pauseAfter`).
 
-import { PORT_MSG_RUN_DEBATE, TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
+import { isRestartContinuation, CODE_ACCOUNT_CHANGED, PORT_MSG_RUN_DEBATE, TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
 import { BRAND_MARK_VIEWBOX, BRAND_MARK_PATHS, BRAND_WORDMARK } from './brand-marks.js';
 import { answeredTurn, exampleSentCode, sendMessage, storageGet } from './helpers.js';
 import { usageFloorHit, USAGE_FLOOR_PCT, USAGE_MAX_AGE_MS } from './usage-floor.js';
@@ -1370,7 +1370,8 @@ export function installDebate(ctx) {
     turn.debateSlowNote = box;
     follow();
   }
-  const slowNoteText = (turn) => t(isSlowModel(turn.debateCol.provider, turn.debateCol.model) ? 'debate_slow_note_model' : 'debate_slow_note', secsOf(DEBATE_SLOW_NOTE_MS), turn.debateSharePct, secsOf(turn.debateSkipAt - turn.debateSentAt));
+  const slowNoteText = (turn) => t(isSlowModel(turn.debateCol.provider, turn.debateCol.model) ? 'debate_slow_note_model' : 'debate_slow_note', secsOf(DEBATE_SLOW_NOTE_MS), turn.debateSharePct, secsOf(turn.debateSkipAt - turn.debateSentAt))
+    + (turn.debateCol.provider === 'gemini' && turn.debateCol.model ? ` ${t('debate_slow_auto_tip')}` : '');
   /**
    * 「더 기다리기」 (#1943): this turn's auto-skip moves DEBATE_SLOW_WAIT_MORE_MS later — every press, from the
    * deadline it had. The old timers go (a pending SLOW_SKIP or a late lead would still skip at the old time) and
@@ -1863,7 +1864,7 @@ export function installDebate(ctx) {
       modKind: modCol ? MOD_AI : (plan.moderator === MOD_USER ? MOD_USER : MOD_AUTO),
       transcript: [], seq: 0,
       delivered: new Map(), lastSpoke: new Map(), prev: null,
-      eligible: new Set(debaters), firstReplied: new Set(), modStarted: false, modFails: 0,
+      eligible: new Set(debaters), awayAccount: new Set(), firstReplied: new Set(), modStarted: false, modFails: 0,
       phase: PHASE_OPENING, turnsUsed: 0,
       sendsUsed: 1, sendBudget: DEBATE_SEND_BUDGET, wrapNow: false, // the opening is the first counted send
       ...runGuards(),
@@ -2023,10 +2024,11 @@ export function installDebate(ctx) {
           if (cur.wrapUp) d.wrapNow = true;
           // A skipped call (no words in time) is a failed one, not the user's Stop: the loop goes on.
           if (col && col.status === 'error' && col.errorCode === CODE_ABORTED && !cur.skipped) { d.phase = PHASE_PAUSED; renderBar(); return false; }
-          const modRefused = !!col && col.status === 'error' && col.errorCode === CODE_MODEL_UNAVAILABLE; // no second try: it cannot succeed (#4462)
+          const modRefused = !!col && col.status === 'error' && (col.errorCode === CODE_MODEL_UNAVAILABLE || col.errorCode === CODE_ACCOUNT_CHANGED); // no second try: it cannot succeed (#4462)
           // On the turn itself too: the next turn's send, in this same task, wipes the page notice.
-          if (modRefused && turn) { turn.errorText = t('debate_mod_model_fallback'); ctx.paintAssistant(col); }
-          if (modRefused || d.modFails >= 2) { d.modKind = MOD_AUTO; ctx.showNotice('warn', [t(modRefused ? 'debate_mod_model_fallback' : 'debate_mod_fallback')]); track('debate_mod_fallback', {}); }
+          const modWhy = modRefused && col.errorCode === CODE_ACCOUNT_CHANGED ? 'debate_mod_account_fallback' : 'debate_mod_model_fallback';
+          if (modRefused && turn) { turn.errorText = t(modWhy); ctx.paintAssistant(col); }
+          if (modRefused || d.modFails >= 2) { d.modKind = MOD_AUTO; ctx.showNotice('warn', [t(modRefused ? modWhy : 'debate_mod_fallback')]); track('debate_mod_fallback', {}); }
         }
       } else {
         if (entry) { entry.text = answered ? turn.text : ''; entry.pending = false; }
@@ -2154,13 +2156,16 @@ export function installDebate(ctx) {
   function benchIfLimited(id, col, pausing = false) {
     const d = state.debate;
     if (!col || col.status !== 'error' || !d.eligible.has(id)) return false;
-    const modelRefused = col.errorCode === CODE_MODEL_UNAVAILABLE;
+    // Another Google account (#4325) is the same: no turn can succeed until the user signs back in and reopens it.
+    const otherAccount = col.errorCode === CODE_ACCOUNT_CHANGED;
+    const modelRefused = otherAccount || col.errorCode === CODE_MODEL_UNAVAILABLE;
     if (!modelRefused && col.errorCode !== CODE_RATE_LIMITED) return false;
     const name = nameOf(id);
     const out = d.eligible.size > 2;
     // A refused model never answers again in this debate, so it leaves for good even with two: the pause then
     // offers 「결론 내기」 from the one left (advance lets a conclusion through), and ▶ ends the run as too few.
     if (out || modelRefused) d.eligible.delete(id);
+    if (otherAccount) d.awayAccount.add(id); // out of this run, not of the record: reopened on the right account it is back
     if (!out && modelRefused) d.phase = PHASE_PAUSED;
     else if (!out) {
       // ▶ 계속 asks the OTHER one first (autoNext skips prev) and a conclusion goes to it too (concluderOf),
@@ -2174,14 +2179,14 @@ export function installDebate(ctx) {
     // happened and only suspect the limit, as the column line does (err_rate_limited_refused, #4198).
     const refused = col.errorInBandCode === PROVIDER_REFUSED_IN_BAND_CODE;
     const goesOn = out && !pausing;
-    const key = modelRefused ? (goesOn ? 'debate_model_out' : 'debate_model_pause') : refused ? (goesOn ? 'debate_refused_out' : 'debate_refused_pause') : (goesOn ? 'debate_limited_out' : 'debate_limited_pause');
+    const key = otherAccount ? (goesOn ? 'debate_account_out' : 'debate_account_pause') : modelRefused ? (goesOn ? 'debate_model_out' : 'debate_model_pause') : refused ? (goesOn ? 'debate_refused_out' : 'debate_refused_pause') : (goesOn ? 'debate_limited_out' : 'debate_limited_pause');
     const line = t(key, name, subjectParticle(name));
     // On the failed turn itself (kept by the history like a skip line): a page notice alone is wiped by
     // the next turn's send in the same task when the run goes on.
     const turn = ctx.lastAssistantTurn(col);
     if (turn) { turn.errorText = line; ctx.paintAssistant(col); }
     if (!goesOn) ctx.showNotice('warn', [line]);
-    track('debate_limited', { provider: col.provider, out, reason: modelRefused ? 'model' : 'limit' });
+    track('debate_limited', { provider: col.provider, out, reason: otherAccount ? 'account' : modelRefused ? 'model' : 'limit' });
     return true;
   }
 
@@ -2263,13 +2268,19 @@ export function installDebate(ctx) {
     speak(id);
   }
 
+  /**
+   * #4325: `id`'s conversation was a temporary chat (isRestartContinuation) and its client is gone — another port, or a
+   * reopened entry — so its next turn opens a new one and is given everything said so far.
+   */
+  const startsOver = (id) => { const c = colOf(id); return !!c && isRestartContinuation(c.continuation) && c.answeredPort !== state.port; };
   /** The delta `id` has not received, fitted; `covered` = the last seq it includes; `from` = its speakers' services (#1985). */
   function pendingFor(id) {
     const d = state.debate;
     const since = d.delivered.has(id) ? d.delivered.get(id) : 0;
-    const raw = deltaFor(d.transcript, id, since);
+    const restart = startsOver(id);
+    const raw = deltaFor(d.transcript, id, since, restart);
     const from = [...new Set(raw.map((e) => { const c = colOf(e.speaker); return c ? c.provider : null; }).filter(Boolean))];
-    return { delta: fitDelta(raw, DEBATE_DELTA_MAX - PROMPT_OVERHEAD), covered: lastSeq(), from };
+    return { delta: fitDelta(raw, DEBATE_DELTA_MAX - PROMPT_OVERHEAD), covered: lastSeq(), from, restart };
   }
   /**
    * The start's consent card (#1985): every (incognito → kept) pair of the cast not yet agreed. Agree → the
@@ -2307,13 +2318,13 @@ export function installDebate(ctx) {
   }
   function speak(id, conclude = false) {
     const d = state.debate;
-    const { delta, covered, from } = pendingFor(id);
+    const { delta, covered, from, restart } = pendingFor(id);
     if (turnBlocked(id, from)) return;
     // A longer turn this once (#1862): the moderator's LONG for this speaker — spent only by the turn it is
     // for (1R #2: the user's pick speaking first kept A's grant for A). A user's 「자세히」 the debater reads itself.
     const long = d.longFor === id;
     if (long) d.longFor = null;
-    const text = turnPrompt({ t, selfName: nameOf(id), stanceKey: d.stances.get(id), delta, instruction: null, firstReply: !d.firstReplied.has(id), tone: d.tone, length: d.length, long, conclude });
+    const text = turnPrompt({ t, selfName: nameOf(id), stanceKey: d.stances.get(id), delta, instruction: null, firstReply: !d.firstReplied.has(id), tone: d.tone, length: d.length, long, conclude, restart: restart ? { names: d.debaters.map(nameOf), topic: d.topic } : null });
     d.seq += 1;
     d.transcript.push({ seq: d.seq, speaker: id, role: ROLE_PARTICIPANT, name: nameOf(id), text: '', pending: true });
     d.current = { kind: PHASE_SPEAKING, col: id, seq: d.seq, covered, ...(conclude ? { conclude: true } : {}) };
@@ -2343,12 +2354,12 @@ export function installDebate(ctx) {
   function moderate(wrapUp = false) {
     const d = state.debate;
     const id = d.modCol;
-    const { delta, covered, from } = pendingFor(id);
+    const { delta, covered, from, restart } = pendingFor(id);
     if (turnBlocked(id, from)) return;
     const order = d.debaters.filter((x) => d.eligible.has(x));
     const names = order.map(nameOf);
     const services = order.map((x) => { const c = colOf(x); return c && PROVIDER_META[c.provider] ? PROVIDER_META[c.provider].label : ''; });
-    const text = moderatorPrompt({ t, names, lastName: d.prev ? nameOf(d.prev) : null, delta, first: !d.modStarted, topic: d.topic, canEnd: mayEnd(d), tone: d.tone, wrapUp, freeStance: freeSides(d.stance), pace: d.pace, turnsUsed: d.turnsUsed - (d.endBase || 0), canAsk: mayAsk(d, { wrapUp }), services, length: d.length });
+    const text = moderatorPrompt({ t, names, lastName: d.prev ? nameOf(d.prev) : null, delta, first: !d.modStarted, topic: d.topic, canEnd: mayEnd(d), tone: d.tone, wrapUp, freeStance: freeSides(d.stance), pace: d.pace, turnsUsed: d.turnsUsed - (d.endBase || 0), canAsk: mayAsk(d, { wrapUp }), services, length: d.length, restart });
     d.seq += 1;
     d.transcript.push({ seq: d.seq, speaker: id, role: ROLE_MODERATOR, name: nameOf(id), text: '', pending: true });
     // The PHASE stays 「speaking」 (the debate is running); what is in flight is `current.kind` — a
@@ -2573,7 +2584,7 @@ export function installDebate(ctx) {
     return {
       // 🔎 verifier: written as vf beside a stance an older reader knows, so it keeps the entry (recordStance).
       debaters: d.debaters.slice(), modCol: d.modCol, modKind: d.modKind, ...recordStance(d.stance), ...recordPace(d.pace), length: d.length, tone: { kind: d.tone.kind, custom: d.tone.custom || '' }, aliases,
-      log: trimRecordLog(log, d.delivered, DEBATE_RECORD_LOG_MAX), dl: Object.fromEntries(d.delivered), prev: d.prev, fr: [...d.firstReplied], el: [...d.eligible],
+      log: trimRecordLog(log, d.delivered, DEBATE_RECORD_LOG_MAX), dl: Object.fromEntries(d.delivered), prev: d.prev, fr: [...d.firstReplied], el: d.debaters.filter((x) => d.eligible.has(x) || d.awayAccount.has(x)),
       ...(d.limited ? { lim: d.limited } : {}),
       turns: d.turnsUsed, modStarted: d.modStarted, ...(d.phase === PHASE_DONE ? { done: true } : {}), ...(d.asks ? { asks: d.asks } : {}),
     };
@@ -2604,7 +2615,7 @@ export function installDebate(ctx) {
       modKind: record.modKind,
       transcript: [], seq: 0,
       delivered: new Map(), lastSpoke: new Map(), prev: record.prev, limited: record.lim || null,
-      eligible: new Set(record.el), firstReplied: new Set(record.fr), modStarted: record.modStarted, modFails: 0,
+      eligible: new Set(record.el), awayAccount: new Set(), firstReplied: new Set(record.fr), modStarted: record.modStarted, modFails: 0,
       phase: PHASE_PAUSED, turnsUsed: record.turns,
       // A reloaded debate is stopped; 「계속」 starts a fresh run of the budget (like a spent one).
       sendsUsed: 0, sendBudget: DEBATE_SEND_BUDGET, wrapNow: false,
