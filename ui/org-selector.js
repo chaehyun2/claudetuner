@@ -8,6 +8,7 @@ import { drawCharts, _startChartAutoRoll, _stopChartAutoRoll, isChartAutoRoll, i
 import { state, _filteredHistory, primaryPlanFor } from './state.js';
 import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderUsageOffer, _restoreGaugeHTML } from './prediction.js';
 import { renderResetPassChip, modelPassGaugeLink } from './reset-pass-ui.js';
+import { applyWithheldView } from './withheld-view.js';
 import { _shouldSuppressRec, _renderRecommendation, loadChatgptFitnessMatrix, showClaudeFitnessCache, hideFitnessMatrix } from './recommend.js';
 import { _authedFetch } from './auth.js';
 import { PROVIDER_LABELS, CAP_DROP_KEY } from '../bg/constants.js';
@@ -249,6 +250,7 @@ export function selectOrg(orgId, container) {
     const gaugeSection = document.getElementById('gauge-section');
     gaugeSection.classList.remove('hidden');
     const renewalGroup = document.getElementById('renewal-group');
+    applyWithheldView(false); // only the gauge branch below can turn it on
 
     if (isUsageBased) {
       // Usage-based Enterprise: spending cap gauge
@@ -337,6 +339,7 @@ export function selectOrg(orgId, container) {
       // Same rule as the primary path in render.js: one sentence about the account, and only when
       // the org's own observation says the provider answered with nothing.
       const withheld = usageWithheldForDisplay(orgData, util5h, util7d, isClaudeOrg ? orgData.extraUsage : null);
+      applyWithheldView(withheld, { orgs: state.collectedOrgs || [], history: hist });
       if (withheld) {
         const g5r = document.getElementById('gauge-5h-reset');
         if (g5r) { g5r.textContent = usageWithheldText(orgData); appendUsageWithheldTip(g5r, orgData); }

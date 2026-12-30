@@ -418,6 +418,12 @@
     </div>
   </div>
 
+  <!-- No usage numbers from the provider (#4757): why, then #perm-banner moved in here as the next
+       step (ui/withheld-view.js). Not shown while that banner has nothing to ask. -->
+  <div id="withheld-next" class="withheld-next">
+    <div class="withheld-next-lead" data-i18n="withheld_next_lead"></div>
+  </div>
+
   <!-- Usage-limit reset pass holdings (#2092 P1-1). Sibling of #gauge-section, not a child, for the
        same reason as #predict-headline: the Enterprise / _restoreGaugeHTML innerHTML swaps would
        wipe it. Filled by ui/reset-pass-ui.js renderResetPassChip from usage-shared.js's builder. -->

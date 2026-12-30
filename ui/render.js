@@ -8,6 +8,7 @@ import { renderGaugeReset } from './gauge-facts.js';
 import { state, _filteredHistory, isDetailHidden } from './state.js';
 import { setPredictHeadline, renderGaugePrediction, renderLimitReachedHeadline, renderStatusBanner, renderUsageOffer, _restoreGaugeHTML } from './prediction.js';
 import { renderResetPassChip } from './reset-pass-ui.js';
+import { applyWithheldView } from './withheld-view.js';
 import { _shouldSuppressRec, _renderRecommendation, maybeShowDashNudge } from './recommend.js';
 import { maybeShowPapNudge } from './pap-nudge.js';
 import { _providerOrgLabel, renderAdditionalLimits } from './org-selector.js';
@@ -430,7 +431,7 @@ export function _updateUICore(status) {
     const gaugeSection = document.getElementById('gauge-section');
     gaugeSection.classList.remove('hidden');
 
-    let util5h = null, util7d = null;
+    let util5h = null, util7d = null, noNumbers = false;
 
     if (isEnterprise && s.five_hour?.utilization == null && s.seven_day?.utilization == null) {
       // Usage-based Enterprise: show spending cap gauge
@@ -507,6 +508,7 @@ export function _updateUICore(status) {
       if (usageWithheldForDisplay(withheldOrg, util5h, util7d, s.extra_usage)) {
         document.getElementById('gauge-5h-reset').textContent = usageWithheldText(withheldOrg);
         appendUsageWithheldTip(document.getElementById('gauge-5h-reset'), withheldOrg);
+        noNumbers = true;
         // Once, not twice: the sentence is about the account, not about one window.
         document.getElementById('gauge-7d-reset').textContent = '';
       } else if (util7d === null) {
@@ -515,6 +517,7 @@ export function _updateUICore(status) {
         document.getElementById('gauge-7d-reset').textContent = plan.includes('free') ? t('free_no_7d') : t('team_no_7d');
       }
     }
+    applyWithheldView(noNumbers, { orgs: state.collectedOrgs || [], history: _filteredHistory() });
     // No 5h window but a weekly one (Claude Ultra since 2026-10-30, #2768): hide the 5h row instead of
     // an empty N/A gauge — the same data-driven rule as ui/org-selector.js `no5h`. Set both ways so a
     // re-render for a plan that has the window shows it again.

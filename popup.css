@@ -201,6 +201,12 @@
     .gauge-predict-inline { font-size: 11px; font-weight: 700; margin-left: 1px; padding: 0 3px; border-radius: 3px; white-space: nowrap; flex-shrink: 0; }
     .gauge-sub { font-size: 10px; color: var(--text-muted); margin-top: 3px; }
     .withheld-tip { cursor: help; }
+    /* No usage numbers for the account on screen (ui/withheld-view.js, #4757). */
+    body.ct-withheld-no-chart #chart-section { display: none !important; }
+    .withheld-next { display: none; margin-bottom: 10px; }
+    .withheld-next:has(> #perm-banner:not(.hidden)) { display: block; }
+    .withheld-next-lead { font-size: 12px; line-height: 1.5; color: var(--text-secondary); margin: 0 2px 6px; }
+    body.ct-view-overview .withheld-next-lead { display: none; }
     /* Per-gauge limit-hit warning line: "⚠️ {time} 한도 도달 예상" (shown only near 100%). */
     .gauge-predict-line { margin-top: 4px; }
     .gauge-predict-line .gpl-main { font-size: 11px; font-weight: 600; }
