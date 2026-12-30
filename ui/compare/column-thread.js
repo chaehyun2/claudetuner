@@ -367,6 +367,9 @@ export function installColumnThread(ctx) {
     // A retry costs a compare: with none left it is not offered (the open-tab link still is).
     col.retryBtn.hidden = quotaExhausted() || gated || (show && retryPair(col) === null);
     col.autoBtn.hidden = !autoOffered || quotaExhausted();
+    // A column following its family goes back one version rather than to Auto (#4752).
+    const previous = autoOffered ? ctx.previousVersion(col) : null;
+    col.autoBtn.textContent = previous ? t('action_retry_previous', ctx.modelDisplayOf(col.provider, previous)) : t('action_retry_auto');
     // A column without a continuation cannot be sent to once the port was lost or the session
     // resumed (its client is gone; a fresh one would answer without the thread) — the button
     // says why instead of clicking into nothing (batch-3 Codex #3).
@@ -391,11 +394,14 @@ export function installColumnThread(ctx) {
     // (another round in flight, a dead column, no compares left) must not move the pill either
     // (Codex batch-1 guard gap — `disabled` alone is one render behind).
     if (col.status !== 'error' || col.node.hidden || state.sending || !ctx.canFollowUp() || quotaExhausted() || ctx.columnDead(col) || !ctx.hasAutoOption(col)) return;
-    col.modelSelect.value = MODEL_AUTO_VALUE;
+    const previous = ctx.previousVersion(col);
+    col.modelSelect.value = previous ?? MODEL_AUTO_VALUE;
     col.modelTouched = true;
-    ctx.setColumnModel(col, null);
-    col.autoRetried = true;
-    track('model_change', { provider: col.provider, col: ctx.gaCol(col), model: '', via: SEND_VIA_COLUMN });
+    ctx.setColumnModel(col, previous);
+    ctx.renderPickerLabel(col);
+    // One step back per refusal; Auto is the last resort and is offered once.
+    col.autoRetried = previous === null;
+    track('model_change', { provider: col.provider, col: ctx.gaCol(col), model: previous ?? '', via: SEND_VIA_COLUMN });
     retryColumn(col.id);
   }
   /**

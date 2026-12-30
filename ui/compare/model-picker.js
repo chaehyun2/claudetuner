@@ -9,6 +9,7 @@
 import { COMPARE_PROVIDERS, colIdOf, parseColId, PROVIDER_META, MODELS_CSV_AUTO, MODELS_CSV_ID_MAX, MODEL_ID_RE, MODEL_AUTO_VALUE } from './constants.js';
 import { CHATGPT_EFFORT_SEPARATOR, GEMINI_MODEL_NUMBERS, GEMINI_ROLE_AUTO, GEMINI_WEB_MODELS, chatgptWorkLine, isChatgptWorkSlug, parseChatgptModelId } from '../../vendor-ai/models.js';
 import { modelOptionText, lockedInCatalog, lockedSuffix } from './helpers.js';
+import { MODE_DEBATE } from './debate-core.js';
 
 /** Installs the model-picker slice onto `ctx` (ctx contract: ui/compare/history.js header). */
 export function installModelPicker(ctx) {
@@ -182,6 +183,7 @@ export function installModelPicker(ctx) {
       return;
     }
     col.modelTouched = true; // renderModelSelect keeps it over the stored seed
+    if (!state.sessionStarted) ctx.setFollow(col.id, false); // a version was named: pinned (#4752)
     setColumnModel(col, col.modelSelect.value === MODEL_AUTO_VALUE ? null : col.modelSelect.value);
     renderPickerLabel(col); // in-session: the id stays, the face follows the model
     if (state.sessionStarted) ctx.renderFollowupTargets(); // the routing box label = colLabel(col), which names the model
@@ -209,18 +211,22 @@ export function installModelPicker(ctx) {
     showPicker(col, col.pickerBtn, 'model', t('col_picker_title'));
     const inSession = state.sessionStarted;
     const choices = (inSession ? sessionChoices(col) : ctx.columnChoices()).filter((x) => x.provider === col.provider);
+    // 「Opus 최신」 rows after Auto (#4752): before the session only — a conversation keeps its version.
+    const following = !inSession && ctx.isFollowing(col);
+    if (!inSession && col.provider === 'claude') choices.splice(1, 0, ...ctx.latestChoices(choices));
     let first = null;
     for (const c of choices) {
-      const opt = el('button', 'cmp-col-picker-opt', c.label);
+      const opt = el('button', `cmp-col-picker-opt${c.follow ? ' is-latest' : ''}`, c.label);
       opt.type = 'button';
       opt.setAttribute('role', 'option');
-      opt.setAttribute('data-choice', c.id);
-      const current = inSession ? c.value === col.modelSelect.value : c.id === col.id;
+      opt.setAttribute('data-choice', c.follow ? `latest:${c.id}` : c.id);
+      const own = inSession ? c.value === col.modelSelect.value : c.id === col.id;
+      const current = own && (inSession || !!c.follow === following);
       opt.setAttribute('aria-selected', current ? 'true' : 'false');
       const otherMode = inSession && crossesMode(col, c.value);
       const locked = !current && c.locked === true; // the plan cannot run it (#1831) — shown, not pickable
-      opt.disabled = (c.present && !current) || otherMode || locked; // a combo the page already shows / the other mode / the plan
-      if (c.present && !current) opt.title = t('col_picker_dup');
+      opt.disabled = (c.present && !own) || otherMode || locked; // a combo the page already shows / the other mode / the plan
+      if (c.present && !own) opt.title = t('col_picker_dup');
       else if (otherMode) opt.title = t('col_picker_other_mode');
       else if (locked) opt.title = t('model_plan_locked');
       opt.addEventListener('click', () => {
@@ -241,7 +247,7 @@ export function installModelPicker(ctx) {
   function renderPickerLabel(col) {
     const caret = col.pickerBtn.querySelector('.cmp-col-picker-caret');
     clear(col.pickerBtn);
-    col.pickerBtn.appendChild(el('span', 'cmp-col-picker-text', ctx.modelDisplayOf(col.provider, col.model) || t('col_picker_auto')));
+    col.pickerBtn.appendChild(el('span', 'cmp-col-picker-text', (ctx.modelDisplayOf(col.provider, col.model) || t('col_picker_auto')) + (!state.sessionStarted && ctx.isFollowing(col) ? t('model_latest_suffix') : '')));
     if (caret) col.pickerBtn.appendChild(caret); else col.pickerBtn.appendChild(el('span', 'cmp-col-picker-caret', '▾'));
   }
   /**
@@ -258,10 +264,12 @@ export function installModelPicker(ctx) {
     if (state.columns.has(next) && state.columns.get(next) !== col) return; // a duplicate: the id stays — the picker refuses this before it gets here
     state.columns.delete(col.id);
     state.columnIds = state.columnIds.map((id) => (id === col.id ? next : id));
+    ctx.followRekey(col.id, next);
     if (state.pickerFor === col.id) state.pickerFor = next; // the open picker follows its column
     // The debate's moderator follows its column's new id (§18.9 ①): the default seat, and a chosen AI moderator.
     if (state.debateSeat === col.id) state.debateSeat = next;
-    if (state.debatePrefs && state.debatePrefs.modCol === col.id) { state.debatePrefs.modCol = next; if (ctx.saveDebatePrefs) ctx.saveDebatePrefs(); }
+    // On the debate tab only: the cross-check's column of the same id is another layout's (#4752 Codex R1).
+    if (ctx.layoutMode() === MODE_DEBATE && state.debatePrefs && state.debatePrefs.modCol === col.id) { state.debatePrefs.modCol = next; if (ctx.saveDebatePrefs) ctx.saveDebatePrefs(); }
     col.id = next;
     col.node.setAttribute('data-col', next);
     state.columns.set(next, col);
@@ -349,7 +357,8 @@ export function installModelPicker(ctx) {
       for (const other of state.columns.values()) {
         if (other === col || other.provider !== col.provider) continue;
         const om = parseColId(other.id).model;
-        if (om != null && String(carry(om, other)) === String(stored)) { stored = undefined; break; }
+        // A following sibling is about to hold its family's newest version (#4752) — not what its id still says.
+        if (om != null && String(ctx.followTarget(other) ?? carry(om, other)) === String(stored)) { stored = undefined; break; }
       }
     }
     const fallback = usable.find((m) => m.default) || usable[0] || list[0];
@@ -363,7 +372,8 @@ export function installModelPicker(ctx) {
     // INCLUDING a null one (Codex 3R): an auto column that started its thread on Auto (no seed at
     // the time) stays Auto when another compare tab later writes a seed for the provider.
     const explicit = parseColId(col.id).model != null;
-    const current = col.modelTouched || state.sessionStarted || (explicit && col.model != null) ? carry(col.model) : undefined;
+    const target = ctx.followTarget(col); // #4752: a following column's version, before the session only
+    const current = target !== null ? target : col.modelTouched || state.sessionStarted || (explicit && col.model != null) ? carry(col.model) : undefined;
     if (current !== undefined && resolvable(toValue(current))) value = toValue(current);
     // An intentional Auto (null — the user's pick, or 「Auto로 바꿔 다시 보내기」) on a catalog that has no
     // Auto entry reconciles to the catalog's DEFAULT, never back to the stored model that was just
@@ -505,8 +515,10 @@ export function installModelPicker(ctx) {
     // columns sent one model. The saved layout follows (the old row is gone from the list anyway).
     const laid = parseColId(col.id).model;
     const carriedLayout = !state.sessionStarted && !col.modelTouched && laid != null && !known.has(toValue(laid)) && value !== toValue(laid) && value === toValue(carry(laid));
-    if (col.modelTouched || carriedLayout) setColumnModel(col, value === MODEL_AUTO_VALUE ? null : value);
+    const moved = target !== null && laid !== target && value === target;
+    if (col.modelTouched || carriedLayout || moved) setColumnModel(col, value === MODEL_AUTO_VALUE ? null : value);
     else col.model = value === MODEL_AUTO_VALUE ? null : value;
+    if (moved) ctx.noteMoved(col, laid);
     renderPickerLabel(col);
     col.modelWrap.hidden = false;
   }

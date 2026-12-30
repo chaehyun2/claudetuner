@@ -81,6 +81,7 @@ import { installHistorySync } from './ui/compare/history-sync.js';
 import { installSummary } from './ui/compare/summary.js';
 import { installColumnGate, computeReadiness, readinessVisible } from './ui/compare/column-gate.js';
 import { installModelPicker } from './ui/compare/model-picker.js';
+import { installModelLatest, readFollow, MODEL_FOLLOW_KEY } from './ui/compare/model-latest.js';
 import { installExport } from './ui/compare/export.js';
 import { installColumnThread } from './ui/compare/column-thread.js';
 import { installActivity } from './ui/compare/activity.js';
@@ -467,7 +468,7 @@ export function mountComparePage(deps) {
     syncQuotaNotice, quotaExhaustedTitle, betaReset, renderResetOffer, requestReset, columnFor, setBadge, waitingSeconds,
     paintBadge, lastAssistantTurn, setServedModel, waitingColumns, countdownColumns, syncWaitTimer, tickWaiting,
     errorLineText, retireCountdown, sendKindFor, ensureDefaultColumns, ensureLayout, columnChoices, addColumnByUser, removeColumnByUser,
-    chooseColumn, saveLayout, readLayout, removeColumn, renderColumns, setColumnFocus, toggleColumnFocus, syncFocusButton, anyGate, syncZeroTargetsNotice, followupPlan,
+    chooseColumn, saveLayout, syncWrite, layoutMode: () => layoutMode(), readLayout, removeColumn, renderColumns, setColumnFocus, toggleColumnFocus, syncFocusButton, anyGate, syncZeroTargetsNotice, followupPlan,
     renderFollowupTargets, followupTargetText, updateControls, resetSession, refreshQuota, refreshStatus, setChecking, readStatus,
     autoRefresh, removeAutoRefreshListeners, sendInitial, sendFollowup, mirrorDraft, bumpStatusEpoch,
     currentStatusReadSeq, threadless, modeChanged, debateTab,
@@ -482,6 +483,7 @@ export function mountComparePage(deps) {
   installSummaryCard(ctx);
   installSuggest(ctx); // #2026: suggested-question chips on the round footer
   installColumnGate(ctx);
+  installModelLatest(ctx);
   installModelPicker(ctx);
   installExport(ctx);
   installOutputImages(ctx);
@@ -2160,6 +2162,10 @@ export function mountComparePage(deps) {
     modelHint.hidden = true;
     head.appendChild(modelHint);
     node.appendChild(head);
+    // #4752: 「a newer version is out」 / 「moved to it」 (ui/compare/model-latest.js renderLatest).
+    const latestBox = el('div', 'cmp-col-latest');
+    latestBox.hidden = true;
+    node.appendChild(latestBox);
     // A rail (focus mode: some OTHER column is focused) takes the focus on click — anywhere on it,
     // the rail shows nothing but the dot, the name and the badge. Inert outside focus mode.
     node.addEventListener('click', () => { if (state.focusedCol && state.focusedCol !== col.id && !col.closed) setColumnFocus(col.id); });
@@ -2289,7 +2295,7 @@ export function mountComparePage(deps) {
     askBox.appendChild(askInput);
     ask.appendChild(askBox);
     node.appendChild(ask);
-    col = { id: colId, provider, model, modelKnown: false, modelTouched: false, node, nameLink: name, badge, incogBadge, body, debateSlot, serviceBtn, pickerBtn, removeBtn, focusBtn, shared, modelWrap, modelSelect, plan, modelHint, copyColBtn, askColBtn, ask, askTab, askInput, askBox, askOpen: false, actions, retryBtn, openTab, loginLink, permBtn, checkBtn, autoBtn, actionHint, readinessLine, readiness: null, turns: [], renderScheduled: false, status: 'idle', errorCode: null, errorTitle: '', participated: false, round: null, badgeKey: null, badgeCls: '', servedModel: null, waitingSince: null, uploadsTotal: 0, uploadsDone: 0, uploadsSeen: null, stages: {}, gate: null, continuation: null, usageRow, jumpBtn, followAnchored: false, followTail: false, userScrolledUp: false, gateCleared: false, gateErrorSeq: 0, autoRetried: false, closed: false };
+    col = { id: colId, provider, model, modelKnown: false, modelTouched: false, node, nameLink: name, badge, incogBadge, body, debateSlot, serviceBtn, pickerBtn, removeBtn, focusBtn, shared, modelWrap, modelSelect, plan, modelHint, latestBox, copyColBtn, askColBtn, ask, askTab, askInput, askBox, askOpen: false, actions, retryBtn, openTab, loginLink, permBtn, checkBtn, autoBtn, actionHint, readinessLine, readiness: null, turns: [], renderScheduled: false, status: 'idle', errorCode: null, errorTitle: '', participated: false, round: null, badgeKey: null, badgeCls: '', servedModel: null, waitingSince: null, uploadsTotal: 0, uploadsDone: 0, uploadsSeen: null, stages: {}, gate: null, continuation: null, usageRow, jumpBtn, followAnchored: false, followTail: false, userScrolledUp: false, gateCleared: false, gateErrorSeq: 0, autoRetried: false, closed: false };
     state.columns.set(colId, col);
     state.columnIds.push(colId);
     columnsBox.insertBefore(node, addColBtn); // the ＋ card stays last
@@ -2593,7 +2599,7 @@ export function mountComparePage(deps) {
     // Same ids are not enough after a history entry (Codex U2 1R ①): its columns carry the entry's
     // models as the user's own (modelTouched), and the next render would re-key them and SAVE them
     // as the tab's layout. Fresh columns carry nothing of it.
-    if (!state.layoutFromEntry && want.join('\n') === state.columnIds.join('\n')) return false;
+    if (!state.layoutFromEntry && want.join('\n') === state.columnIds.join('\n') && !ctx.followPending()) return false;
     state.layoutFromEntry = false;
     closePicker(); // it sits inside a column about to go
     for (const id of [...state.columnIds]) removeColumn(id);
@@ -2788,6 +2794,8 @@ export function mountComparePage(deps) {
     if (choiceLocked(choice.provider, choice.model)) return false;
     if (choice.provider === col.provider) {
       col.modelTouched = true;
+      ctx.setFollow(col.id, choice.follow === true);
+      if (choice.follow !== true) ctx.keepVersion(choice.model); // picked from a list that shows the newer ones: no notice about them (#4752)
       setColumnModel(col, choice.model);
       renderModelSelect(col);
     } else {
@@ -2829,6 +2837,10 @@ export function mountComparePage(deps) {
       write[DEBATE_SEAT_KEY] = state.debateSeat;
       write[DEBATE_SEAT_OFF_KEY] = state.seatOff;
     }
+    syncWrite({ ...write, ...ctx.followForSave() });
+  }
+  /** One best-effort chrome.storage.sync write, never awaited. */
+  function syncWrite(write) {
     if (!syncStorage || typeof syncStorage.set !== 'function') return;
     try { const r = syncStorage.set(write, () => { void (chrome && chrome.runtime && chrome.runtime.lastError); }); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch { /* storage gone */ }
   }
@@ -2845,9 +2857,10 @@ export function mountComparePage(deps) {
         for (const [mode, key] of Object.entries(LAYOUT_KEYS)) state.storedLayouts[mode] = valid(v && v[key]);
         state.storedSeat = v && typeof v[DEBATE_SEAT_KEY] === 'string' ? normalizeColId(v[DEBATE_SEAT_KEY]) : null;
         state.seatOff = !!(v && v[DEBATE_SEAT_OFF_KEY] === true);
+        state.follow = readFollow(v && v[MODEL_FOLLOW_KEY]);
         resolve();
       };
-      try { const r = syncStorage.get([...Object.values(LAYOUT_KEYS), DEBATE_SEAT_KEY, DEBATE_SEAT_OFF_KEY], done); if (r && typeof r.then === 'function') r.then(done, () => done(null)); } catch { done(null); }
+      try { const r = syncStorage.get([...Object.values(LAYOUT_KEYS), DEBATE_SEAT_KEY, DEBATE_SEAT_OFF_KEY, MODEL_FOLLOW_KEY], done); if (r && typeof r.then === 'function') r.then(done, () => done(null)); } catch { done(null); }
     });
   }
   /** Drops a column from the page (its node, its record, its routing box). */
@@ -2887,6 +2900,7 @@ export function mountComparePage(deps) {
       if (col.node.hidden) continue;
       renderModelSelect(col);
       renderPickerLabel(col);
+      ctx.renderLatest(col);
       col.pickerBtn.hidden = state.sessionStarted && !col.modelKnown;
       syncRemoveButton(col);
       syncServiceButton(col);
@@ -3184,6 +3198,8 @@ export function mountComparePage(deps) {
     if (reopenable) reopenBtn.textContent = t('reopen_closed', reopenable);
     for (const col of state.columns.values()) {
       renderColumnActions(col);
+      // #4752: the version notice and the 「· 최신」 mark are pre-session only — gone from the first click.
+      if (state.sending || state.sessionStarted) { ctx.renderLatest(col); renderPickerLabel(col); }
       col.pickerBtn.hidden = state.sessionStarted && !col.modelKnown;
       col.pickerBtn.disabled = state.sending;
       syncRemoveButton(col);

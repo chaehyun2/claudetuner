@@ -383,6 +383,8 @@ export const COMPARE_EVENT_NAMES = Object.freeze([
   // before the session (`col`, `n`). Emitted since #1525 but never added here, so the SW dropped
   // all three silently (#1525 후속 3).
   'column_add', 'column_remove', 'column_change',
+  // 「항상 최신」 (#4752): `action` = moved / undo / follow / switch / keep, `col`.
+  'model_latest',
   // In-session ✕ (2026-09-26): a column closed for the current conversation (`col`, `participated` 0/1).
   'column_close',
   // Feedback / report link (topbar): the user left for the inquiry form. Shapes only — whether the
