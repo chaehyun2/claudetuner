@@ -218,6 +218,31 @@ export function installPort(ctx) {
         if (!hadText && turn.text) { ctx.syncCopyAll(); ctx.foldActivity(turn); if (ctx.debateFirstText) ctx.debateFirstText(turn); } // the first text on the page enables 「전체 복사」; the process folds under the answer; a debate turn is no longer slow (debate.js)
         return;
       }
+      case 'FAST_OFFER': {
+        // #4325: the SW can ask this round's question again for a fast answer. The offer is the TURN's: compare.js shows
+        // it only once that turn has been silent for a while.
+        const col = columnForMsg(msg);
+        const turn = col && col.status === 'streaming' ? col.turns[col.turns.length - 1] : null;
+        if (turn && turn.role === 'assistant') { turn.fastOffer = true; turn.silentSince = clock.now(); ctx.syncWaitTimer(); }
+        return;
+      }
+      case 'FAST': {
+        // The switch happened (a press can lose to an answer that was already coming): from here the column's chat is a
+        // temporary one, which the footer has to say.
+        const col = columnForMsg(msg);
+        const turn = col && col.status === 'streaming' ? col.turns[col.turns.length - 1] : null;
+        if (turn && turn.role === 'assistant') {
+          turn.fastTaken = true;
+          // What the replaced attempt was thinking or searching is not this answer's process.
+          const activity = ctx.makeActivityPanel();
+          turn.activity.box.replaceWith(activity.box);
+          turn.activity = activity;
+          ctx.setBadge(col, BADGE_WAITING, 'is-streaming');
+          col.waitingSince = clock.now(); // the seconds shown are this attempt's
+          ctx.syncSaveHistory();
+        }
+        return;
+      }
       case 'IMAGE': {
         // An image in the answer (#1684) — only for the column's live round, like a CHUNK. The SW
         // posts every one before that column's DONE.

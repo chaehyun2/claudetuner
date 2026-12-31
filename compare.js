@@ -1767,7 +1767,8 @@ export function mountComparePage(deps) {
     // #4325: a Gemini Auto column debates in a temporary chat, so 「kept in Gemini's history」 is not true of it — said in
     // the footer and on the mode chip alike. An older debate still in its kept chat (real ids) is the exception.
     const gemTemp = debateRoom && keptFor(effective, 'gemini') && [...state.columns.values()].some((c) => !c.node.hidden && debateUsesTempChat(c.provider, c.model) && (!c.continuation || isRestartContinuation(c.continuation)));
-    const tempNote = gemTemp ? ` ${t('debate_notice_gemini_temp')}` : '';
+    const fastTaken = !debateRoom && [...state.columns.values()].some((c) => c.turns.some((turn) => turn.fastTaken));
+    const tempNote = gemTemp ? ` ${t('debate_notice_gemini_temp')}` : fastTaken ? ` ${t('fast_answer_residue')}` : '';
     footResidue.textContent += tempNote;
     footChargeSep.hidden = debateRoom;
     footCharge.hidden = debateRoom;
@@ -2342,6 +2343,29 @@ export function mountComparePage(deps) {
     const fmt = (v) => (v / MS_PER_SECOND).toFixed(1);
     return ms ? { first: fmt(ms.first), total: ms.total != null ? fmt(ms.total) : null } : null;
   }
+  /** A column with a fast-answer offer and nothing to show yet, whatever its badge says. */
+  function offerSilent(col) {
+    const turn = col.turns[col.turns.length - 1];
+    return !!turn && turn.fastOffer === true && col.status === 'streaming' && !turn.text && !ctx.outImageCount(turn);
+  }
+  /** The offer's line: what is happening, and — while it can still be taken — the button (#4325). */
+  function fastAnswerHint(col) {
+    const box = el('div', 'cmp-slow-model-hint cmp-fast-answer');
+    const line = el('p', null, t('fast_answer_offer'));
+    line.setAttribute('role', 'status');
+    const btn = el('button', 'cmp-btn cmp-btn-sm', t('fast_answer_btn'));
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      if (btn.disabled || !state.port) return;
+      btn.disabled = true;
+      try { state.port.postMessage({ type: 'FAST', col: col.id }); } catch { return; } // the port is gone: its loss settles the column
+      track('fast_answer', { provider: col.provider, model: col.model || 'auto', waited_ms: clock.now() - (col.turns[col.turns.length - 1].silentSince ?? clock.now()) });
+      line.textContent = t('fast_answer_asked');
+      btn.remove();
+    });
+    box.append(line, btn);
+    return box;
+  }
   /**
    * Under the caret of a cross-check answer: the model is one that is slow to its first word (4 Neon, #4325),
    * once it has waited SLOW_MODEL_HINT_MS in silence. No stream event marks that silence, so the ticker's own
@@ -2350,12 +2374,15 @@ export function mountComparePage(deps) {
    */
   function syncSlowModelHint(col) {
     const turn = col.turns[col.turns.length - 1];
-    const on = col.badgeKey === BADGE_WAITING && col.status === 'streaming' && col.waitingSince != null
-      && clock.now() - col.waitingSince >= SLOW_MODEL_HINT_MS && isSlowModel(col.provider, col.model)
-      && !!turn && turn.role === 'assistant' && !turn.kind && !!turn.root;
+    // An offered column counts its own silence: a web search takes the badge out of the waiting state for good, and the
+    // time its files took to upload is not the model's.
+    if (turn && turn.fastOffer && col.badgeKey === BADGE_UPLOADING) turn.silentSince = clock.now();
+    const since = turn && turn.fastOffer ? (offerSilent(col) ? turn.silentSince : null) : (col.badgeKey === BADGE_WAITING ? col.waitingSince : null);
+    const on = col.status === 'streaming' && since != null && clock.now() - since >= SLOW_MODEL_HINT_MS
+      && !!turn && (isSlowModel(col.provider, col.model) || turn.fastOffer === true) && turn.role === 'assistant' && !turn.kind && !!turn.root;
     if (on === !!col.slowModelHint) return;
     if (on) {
-      col.slowModelHint = el('p', 'cmp-slow-model-hint', t('slow_model_hint'));
+      col.slowModelHint = turn.fastOffer ? fastAnswerHint(col) : el('p', 'cmp-slow-model-hint', t('slow_model_hint'));
       turn.node.after(col.slowModelHint);
       // A column already full of earlier answers would leave the hint below the fold (#4350): follow it,
       // unless the reader scrolled up or the column is anchored.
@@ -2439,7 +2466,7 @@ export function mountComparePage(deps) {
   // only rewritten when the text changed; once the instant is past the countdown is dropped.
   let waitTimer = null;
   function waitingColumns() {
-    return [...state.columns.values()].filter((c) => TIMED_BADGES.has(c.badgeKey) && c.status === 'streaming');
+    return [...state.columns.values()].filter((c) => (TIMED_BADGES.has(c.badgeKey) && c.status === 'streaming') || offerSilent(c));
   }
   /** Columns whose last turn shows a live reset countdown (error state, a future reset instant, still on the page). */
   function countdownColumns() {

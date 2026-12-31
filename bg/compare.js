@@ -406,6 +406,8 @@ export const COMPARE_EVENT_NAMES = Object.freeze([
   'debate_discarded',
   // #1943: the slow note's 「더 기다리기」 pressed (`provider`, `all` 0/1 = 「이 토론 내내」) — each press moves that turn's auto-skip later.
   'debate_slow_wait',
+  // #4325: 「빠른 답으로 받기」 pressed on a silent cross-check column (`provider`, `model`, `waited_ms`).
+  'fast_answer',
   // A debater its service refused on the usage limit or, `reason` = 'model', for its model (`provider`, `out` = left the rotation; false = the run paused with two).
   'debate_limited',
   // #1917: the rating and counts only (`rating`, `reasons` = how many chips, `note` = 0/1) — the note itself goes to our server, never GA.
@@ -460,6 +462,9 @@ export const COMPARE_EVENT_UNPREFIXED = Object.freeze([...REVIEW_EVENTS]);
 
 // Usage stats (cmp-beta contract §1/§2): what a consume says it is. The page decides; anything
 // outside this list — or an older page that says nothing — is derived in runSend.
+// #4325: the kinds whose slow Gemini column may be offered a fast answer — a question the user asked in a cross-check.
+export const FAST_ANSWER_KINDS = Object.freeze(['send', 'followup', 'retry', 'resume']);
+const FAST_SWITCH = 'fast_switch'; // sendAttempt's answer when the user took it
 export const COMPARE_KINDS = Object.freeze(['send', 'followup', 'summary', 'retry', 'resume', 'debate', 'debate_turn', 'debate_mod', 'suggest']);
 // Kinds whose text the PAGE composed (a summary request, a debate's prompts): no question signals.
 const COMPOSED_KINDS = Object.freeze(['summary', 'debate', 'debate_turn', 'debate_mod', 'suggest']);
@@ -503,8 +508,10 @@ export const OUTCOME_CODE_MAX = 32;
 // after it was complete (the package's `aborted` carrying `answered`, answeredFromAbort), 0 = the client resolved.
 // 2026-12-06 (#3129): `hs` on a failure row — the provider's HTTP status the vendored client put on its error
 // (ClientError.status, httpStatusOf). `http_error` alone cannot tell a provider 5xx from a 4xx our request caused.
+// 2026-12-31 (#4325): `fa` 1 = the user took the fast answer (FAST): the column was asked again in a temporary chat.
+// Its ttft_ms / total_ms still count from the FIRST attempt, so the row says how long the user really waited.
 export const OUTCOME_INT_KEYS = Object.freeze(['ttft_ms', 'total_ms', 'chars', 'ib', 'env', 'sr', 'ka', 'stg', 'st', 'c', 'rl', 'nr', 'wt', 'rdy', 'fst', 'hs']);
-export const OUTCOME_FLAG_KEYS = Object.freeze(['end', 'fz', 'act', 'pre', 'pin', 'own', 'nw', 'gs', 'la', 'ls']);
+export const OUTCOME_FLAG_KEYS = Object.freeze(['end', 'fz', 'act', 'pre', 'pin', 'own', 'nw', 'gs', 'la', 'ls', 'fa']);
 // 🔴 Append only — the index is what D1 stores (like OUTCOME_STAGES). `st` = Chrome's `tab.status`.
 export const OUTCOME_TAB_STATUSES = Object.freeze(['loading', 'complete', 'unloaded']);
 // `rl`: 0/1 the package's `tab_reloaded` reason (a discarded / frozen tab), 2 a stale page script it reloaded
@@ -1141,6 +1148,8 @@ export const PORT_MSG = Object.freeze({
   CONSUME_OK: 'CONSUME_OK', CONSUME_FAIL: 'CONSUME_FAIL',
   // SW → page, Slack cross-check only (#3275 U2): the question of the job this page was opened for.
   CSE_JOB: 'CSE_JOB',
+  // #4325: SW → page, this column's question may be asked again for a fast answer; page → SW, the user took it; SW → page, it was asked again.
+  FAST_OFFER: 'FAST_OFFER', FAST: 'FAST',
   RUN_DEBATE: 'RUN_DEBATE', // page → SW: an MCP debate's turns so far; `ended` once it is over
   MODEL: 'MODEL', CHUNK: 'CHUNK', DONE: 'DONE', ERROR: 'ERROR', ALL_DONE: 'ALL_DONE', DIAG: 'DIAG', MODELS: 'MODELS', ACTIVITY: 'ACTIVITY', IMAGE: 'IMAGE',
 });
@@ -3687,6 +3696,8 @@ export function createCompareController({
     // column of the session — the first, one joining on a follow-up, a fresh suggestion — is on it.
     const sessionTabId = port.sender?.tab?.id;
     let sessionGemini;
+    // …and that account's address, read in the same step: the tab's own record can move to another account later.
+    let sessionGeminiEmail = null;
     const clients = new Map();   // colId → vendored client INSTANCE (kept for follow-ups; cmp-columns)
     // colId → a THROWAWAY temporary client for the round in flight only (a `fresh` FOLLOWUP — the
     // suggested-question send, ui/compare/suggest.js): it asks in a conversation of its own, never the
@@ -3725,10 +3736,19 @@ export function createCompareController({
     // that keeps its history. Not incognito: the entry is still saved and no cross-service consent is asked.
     const tempCols = new Map(); // colId → { need: the account stamp every send must match (null = not known yet) }
     const restartAccounts = new Map(); // acct stamp → its /u/<n> now (geminiAuthuserOfStamp), read when a SEND brings markers
+    // #4325, the cross-check's side: a column whose first question is still unanswered may be asked again in a
+    // temporary chat, on the user's press only. `fastFirst`: colId → that question (undefined until it is sent), while
+    // the column has no answer — a chat that holds one would be lost with the switch. `fastCols`: the switched ones.
+    // They hand out no continuation: the restart marker means "re-send the debate so far", which a cross-check cannot.
+    const fastFirst = new Map();
+    // 🔴 Offered only while the session's Gemini account is fixed AND its address known: /u/<n> alone is no identity, and
+    // without either the second client could ask another account. Each switched column keeps the stamp its sends must match.
+    const fastCols = new Map();
+    const fastSwitch = new Map(); // colId → switches its running attempt over
     let roundKind = null; // the kind of the send whose readiness builds clients (clientFor)
     /** What would resume this column on a fresh client, or null (nothing kept / a throwaway client). */
     const continuationOf = (provider, colId, client) => {
-      if (!sessionKept(provider) || freshClients.has(colId)) return null;
+      if (!sessionKept(provider) || freshClients.has(colId) || fastCols.has(colId)) return null;
       const temp = tempCols.get(colId);
       if (temp) return temp.need ? restartContinuation(temp.need) : null; // no account to check later = not resumable
       return typeof client?.getContinuation === 'function' ? client.getContinuation() : null;
@@ -3942,8 +3962,9 @@ export function createCompareController({
         delete pendingResume[col.id];
         const continuation = isRestartContinuation(seed) ? null : seed; // the page re-sends the debate so far
         // A debate that already has a kept conversation (started before #4325) goes on in it.
-        const temp = kept && !continuation && DEBATE_KINDS.includes(roundKind) && debateUsesTempChat(col.provider, col.model);
-        const pin = temp ? { need: isRestartContinuation(seed) ? seed.acct : null } : null;
+        const temp = kept && !continuation && (fastCols.has(col.id) || (DEBATE_KINDS.includes(roundKind) && debateUsesTempChat(col.provider, col.model)));
+        if (kept && !temp && !seed && !cseJob && col.provider === 'gemini' && sessionGeminiEmail && FAST_ANSWER_KINDS.includes(roundKind)) fastFirst.set(col.id, undefined);
+        const pin = temp ? { need: isRestartContinuation(seed) ? seed.acct : (fastCols.get(col.id) ?? null) } : null;
         if (pin) tempCols.set(col.id, pin); else tempCols.delete(col.id);
         if (continuation) logInfo(col.provider, 'resume', { col: col.id, keys: Object.keys(continuation) });
         // A cross-check job closes the provider tabs IT opened when it ends (a tab the user had stays).
@@ -4120,6 +4141,22 @@ export function createCompareController({
     // `attachments` = the round's files (normalizeSendAttachments), the SAME array for every
     // column: each client uploads its own copy to its own site, and none of them mutates it.
     async function sendOne(col, text, mayOpenTab, sendSignal, attachments = [], thinkingLevel = null) {
+      const startedAt = now();
+      if (await sendAttempt(col, text, mayOpenTab, sendSignal, attachments, thinkingLevel, startedAt) !== FAST_SWITCH) return;
+      // The user took the fast answer: the same question, in the same paid round, on a temporary-chat client. The first
+      // chat stays in the user's Gemini history, as any stopped question does.
+      const old = clients.get(col.id);
+      clients.delete(col.id);
+      if (old) Promise.resolve().then(() => old.dispose()).catch(() => {});
+      fastCols.set(col.id, await ownerOfEmail(sessionGeminiEmail));
+      fastFirst.delete(col.id); // offered once
+      post({ type: PORT_MSG.FAST, provider: col.provider, col: col.id });
+      recordOutcome(col.id, { fa: 1 });
+      logInfo(col.provider, 'fast_answer', { col: col.id, ms: elapsed(startedAt) });
+      await sendAttempt(col, text, mayOpenTab, sendSignal, attachments, thinkingLevel, startedAt, true);
+    }
+
+    async function sendAttempt(col, text, mayOpenTab, sendSignal, attachments, thinkingLevel, t0, second = false) {
       const { id: colId, provider, model } = col;
       // Names and sizes only — the bytes never reach a log line.
       if (attachments.length > 0) logInfo(provider, 'attachments', { col: colId, files: attachments.map((a) => ({ name: a.name, type: a.type, bytes: a.bytes })) });
@@ -4127,6 +4164,7 @@ export function createCompareController({
       inflight.add(ac);
       const onSendAbort = () => ac.abort();
       sendSignal.addEventListener('abort', onSendAbort, { once: true });
+      if (sendSignal.aborted) ac.abort(); // a Stop between the two attempts of a fast answer
       let timedOut = false;
       const timer = setTimeout(() => { timedOut = true; ac.abort(); }, sendTimeoutMs);
       // The timed stages of THIS send (package v0.3.0), keyed by stage → `detail.at`; the ttft line
@@ -4154,8 +4192,8 @@ export function createCompareController({
         }
       };
       // The outcome's clock (cmp-beta contract): this send's start, on the SW's own clock — the
-      // package's timed stages are diagnostics an older page script may not report.
-      const t0 = now();
+      // package's timed stages are diagnostics an older page script may not report. `t0` comes from
+      // sendOne: a second (fast) attempt goes on counting from the first.
       // Stall watchdog (#1519, STREAM_STALL_MS): `lastInbound` is null until the first answer chunk —
       // nothing is armed while the provider may still be thinking in silence. From the first chunk
       // on, every inbound message re-arms it; when it fires, the send is aborted and the text
@@ -4197,8 +4235,23 @@ export function createCompareController({
       let client = null; // in scope for the stall branch of the catch
       // The answer came from a late Stop (answeredFromAbort) — the outcome's `ls`.
       let lateStop = false;
+      let switching = false; // the user took the fast answer: this attempt ends without a word to the page
       try {
         client = clientFor(col);
+        // The round's readiness was the first client's. The second one looks a tab up by itself, so it is made ready too: on a
+        // live run (2026-12-31) an unprepared one failed at once with bridge_timeout, the tab having an old page script.
+        if (second) await client.prepare({ mayOpenTab: mayOpenTab === true, signal: ac.signal, onEvent: onDiag(provider, colId), model });
+        if (fastFirst.has(colId) && FAST_ANSWER_KINDS.includes(roundKind)) {
+          if (fastFirst.get(colId) === undefined) fastFirst.set(colId, text);
+          if (fastFirst.get(colId) === text) {
+            fastSwitch.set(colId, () => {
+              if (streamed || imagesPosted || ac.signal.aborted) return; // the answer is already coming
+              switching = true;
+              ac.abort();
+            });
+            post({ type: PORT_MSG.FAST_OFFER, provider, col: colId });
+          }
+        }
         // 🔴 Only the CLIENT's rejection can be a late Stop (`.catch` on its promise): an error the
         // code below throws lands in the catch as before — never turned into an answer, never a second
         // DONE (the DONE is this block's last statement, and `post` never throws).
@@ -4283,6 +4336,7 @@ export function createCompareController({
         // a follow-up here continues a thread that already contains it (#1651). Only the columns
         // that never got that far stay marked.
         if (!freshClients.has(colId)) linkPending.delete(colId); // a throwaway conversation holds none of it
+        fastFirst.delete(colId);
         const answerText = String(result?.text ?? '');
         // 🔴 Page only: the outcome row carries the KIND (`code`), never the sentence.
         const retraction = retractionForPage(result);
@@ -4299,10 +4353,12 @@ export function createCompareController({
           ...(continuation && typeof continuation === 'object' ? { continuation } : {}),
         });
       } catch (e) {
+        if (switching && !timedOut && !torndown && !sendSignal.aborted) return FAST_SWITCH;
         // A stall is a DONE, not an ERROR (#1519): the text the page already shows IS the answer;
         // the client's rejection here is the abort the watchdog itself requested. `stalled:true`
         // lets the page add its note; the outcome keeps ok:true and names the cut in `code`.
         if (stalled) {
+          fastFirst.delete(colId);
           const continuation = continuationOf(provider, colId, client);
           recordOutcome(colId, { ok: true, code: SW_CODES.STALLED, total_ms: elapsed(t0), chars: streamed.length, ...streamOutcome.answered(), ...(lastModel?.id ? { model: lastModel.id } : {}) });
           post({
@@ -4320,6 +4376,7 @@ export function createCompareController({
         postError(col, code, String(e?.message || e), e, timedOut ? { budgetMs: sendTimeoutMs } : null);
       } finally {
         settled = true;
+        fastSwitch.delete(colId);
         clearTimeout(timer);
         clearTimeout(stallTimer);
         if (clockTimer !== null) clearInterval(clockTimer);
@@ -4376,7 +4433,10 @@ export function createCompareController({
       const readyIds = () => ready.map((c) => c.id);
       try {
         await leversReady; // the pin policy is fixed before the session's first client exists
-        if (sessionGemini === undefined) sessionGemini = await geminiAuthuserForTab(sessionTabId); // #1953
+        if (sessionGemini === undefined) { // #1953
+          sessionGemini = await geminiAuthuserForTab(sessionTabId);
+          sessionGeminiEmail = Number.isInteger(sessionGemini) ? geminiEmailForTab(sessionTabId) : null;
+        }
         const text = typeof message.text === 'string' ? message.text : '';
         // The round's files (#1616) — validated HERE, before readiness opens a tab and long before
         // consume, so a page that sent a shape this build refuses spends nothing. `[]` when there
@@ -4437,7 +4497,12 @@ export function createCompareController({
             post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: 'bad_request' });
             return;
           }
-          for (const col of columns) freshClients.set(col.id, createClient(col.provider, clientDeps, clientOptions(col.provider, false, null, sessionGemini)));
+          for (const col of columns) {
+            // It carries the column's question and answers: a column held to one account holds this send to it too.
+            const pin = tempCols.get(col.id);
+            const opts = { ...clientOptions(col.provider, false, null, sessionGemini), ...(pin ? { checkAccount: (who) => tempAccountOk(pin, who) } : {}) };
+            freshClients.set(col.id, createClient(col.provider, clientDeps, opts));
+          }
         }
         // History (package v0.3.1): a SEND's boolean is persisted — ONE write per SEND that carries
         // one — and becomes the current preference; the session's flag is fixed by the FIRST SEND
@@ -4785,6 +4850,7 @@ export function createCompareController({
       if (message.type === PORT_MSG.FOLLOWUP) { runSend(message, true); return; }
       if (message.type === PORT_MSG.READ_LINK) { runReadLink(message); return; }
       if (message.type === PORT_MSG.ABORT) { abortAll(); return; }
+      if (message.type === PORT_MSG.FAST) { fastSwitch.get(message.col)?.(); return; }
       if (message.type === PORT_MSG.RUN_DEBATE && relayDebate) {
         relayJob.onDebate(message);
         if (typeof message.ended === 'string' && message.ended) cseSettle({ kind: 'debate', ended: message.ended });
