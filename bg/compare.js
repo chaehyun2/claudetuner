@@ -212,7 +212,7 @@ import { geminiAuthuserOfUrl } from './api-gemini.js';
 // The compare wire constants (port name, providers, column cap, id/share patterns, share limits) are
 // the page's, single-sourced in ui/compare/constants.js (#2065) and re-exported for this module's importers.
 import { COMPARE_PORT_NAME, COMPARE_PROVIDERS, MAX_COLUMNS, SHARE_ID_RE, SHARE_LINK_PATH_RE, SHARE_SITE_ORIGIN, SHARE_PASSWORD_MIN, SESSION_ID_RE, MODEL_ID_RE, SHARE_AUTHOR_MODES, SHARE_TITLE_MAX, SHARE_PASSWORD_MAX, SHARE_AUTHOR_NAME_MAX, CWS_EXT_ID } from '../ui/compare/constants.js';
-import { CUT_STREAM_ERROR, CUT_RETRACTED, RETRACTION_MAX, SUMMARY_CONSENT_KEY, debateUsesTempChat, restartContinuation, isRestartContinuation } from '../ui/compare/constants.js';
+import { normalizeColId, CUT_STREAM_ERROR, CUT_RETRACTED, RETRACTION_MAX, SUMMARY_CONSENT_KEY, debateUsesTempChat, restartContinuation, isRestartContinuation } from '../ui/compare/constants.js';
 export { COMPARE_PORT_NAME, COMPARE_PROVIDERS, MAX_COLUMNS, SHARE_ID_RE, SHARE_LINK_PATH_RE, SHARE_SITE_ORIGIN, SHARE_PASSWORD_MIN, SESSION_ID_RE, MODEL_ID_RE, SHARE_AUTHOR_MODES, SHARE_TITLE_MAX, SHARE_PASSWORD_MAX, SHARE_AUTHOR_NAME_MAX };
 import { findImageKey, ownerOfExtToken, ownerOfEmail, OWNER_RE } from '../ui/compare/history-sync.js';
 import { HISTORY_SYNC_MSG_TYPE, HISTORY_SYNC_ENTRY_MAX_BYTES, HISTORY_SYNC_SERVER_MAX, HISTORY_SYNC_WIPE_KEY, HISTORY_SYNC_PREF_KEY, HISTORY_SYNC_NOTICED_KEY } from '../ui/compare/constants.js';
@@ -385,6 +385,8 @@ export const COMPARE_EVENT_NAMES = Object.freeze([
   'column_add', 'column_remove', 'column_change',
   // 「항상 최신」 (#4752): `action` = moved / undo / follow / switch / keep, `col`.
   'model_latest',
+  // #4325 「slow right now」 on a column (`action` = shown / switch / keep, `col`).
+  'model_slow',
   // In-session ✕ (2026-09-26): a column closed for the current conversation (`col`, `participated` 0/1).
   'column_close',
   // Feedback / report link (topbar): the user left for the inquiry form. Shapes only — whether the
@@ -592,6 +594,15 @@ export const COMPARE_HISTORY_SYNC_FLAG_FIELD = 'compare_history_sync';
 // #3275 U2: the Slack cross-check runner (bg/cse-jobs.js) — same contract (needs `compare`, missing / non-boolean
 // = false). Off = the extension never claims a job, whatever the server says; it is the release-side kill switch.
 export const COMPARE_SLACK_FLAG_FIELD = 'compare_slack';
+// #4325: /api/compare/status `modelSpeed` — which models answer slowly right now. Cut to the shape the page reads:
+// `{ [colId]: { slow: boolean, pct: 0–100 } }`; anything else (an older server sends none) is no verdict.
+export function boundModelSpeed(raw) {
+  const out = {};
+  for (const [id, v] of Object.entries(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {})) {
+    if (normalizeColId(id) === id && v && typeof v.slow === 'boolean' && Number.isInteger(v.pct) && v.pct >= 0 && v.pct <= 100) out[id] = { slow: v.slow, pct: v.pct };
+  }
+  return out;
+}
 // MCP relay (bg/relay-runs.js) — same contract. Off = this browser never connects, whatever the person's switch says.
 export const COMPARE_MCP_FLAG_FIELD = 'compare_mcp';
 /**
@@ -3034,16 +3045,16 @@ export function createCompareController({
     // Dark = nothing else to show (AC24); do not touch the server for a page that will only say
     // "coming soon". Otherwise the server's answer is the truth, including 401 for a missing
     // ext_token (authedFetch falls back to the shared key, which the route refuses by design).
-    const { quota, quotaError, betaReset } = flagOn
+    const { quota, quotaError, betaReset, modelSpeed = {} } = flagOn
       ? await withTimeout(readQuota(), statusQuotaTimeoutMs, { quota: null, quotaError: { status: 0, code: SW_CODES.NETWORK_ERROR }, betaReset: false })
       : { quota: null, quotaError: null, betaReset: false };
     let examples = null;
     try { examples = await examplesPending; } catch { examples = null; }
     const suggestOn = suggestAvailable && (await suggestPrefP);
-    return { ok: true, owner, flagOn, summaryOn, debateOn, shareOn, historySyncOn, roundFooterOn, factChipOn, suggestOn, suggestAvailable, betaReset, examples, loggedIn, providers, quota, quotaError, models, modelsSource, modelsPending, selectedModels, saveHistory, saveHistoryBy };
+    return { ok: true, owner, flagOn, summaryOn, debateOn, shareOn, historySyncOn, roundFooterOn, factChipOn, suggestOn, suggestAvailable, betaReset, modelSpeed, examples, loggedIn, providers, quota, quotaError, models, modelsSource, modelsPending, selectedModels, saveHistory, saveHistoryBy };
   }
 
-  // `GET /api/compare/status` → `{ quota, quotaError, betaReset }` — the quota object the page renders
+  // `GET /api/compare/status` → `{ quota, quotaError, betaReset, modelSpeed }` — the quota object the page renders
   // (null with a `quotaError` when the server said no or was unreachable) and the beta-reset gate
   // (`betaReset === true` in the body; false when absent or on any failure). Shared by the status
   // probe and by COMPARE_RESET, whose answer must be the same fresh object.
@@ -3068,6 +3079,7 @@ export function createCompareController({
           },
           quotaError: null,
           betaReset: body.betaReset === true,
+          modelSpeed: boundModelSpeed(body.modelSpeed),
         };
       }
       return { quota: null, quotaError: { status: resp.status, ...(body?.code ? { code: body.code } : {}) }, betaReset: false };

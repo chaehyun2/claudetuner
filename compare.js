@@ -82,6 +82,7 @@ import { installSummary } from './ui/compare/summary.js';
 import { installColumnGate, computeReadiness, readinessVisible } from './ui/compare/column-gate.js';
 import { installModelPicker } from './ui/compare/model-picker.js';
 import { installModelLatest, readFollow, MODEL_FOLLOW_KEY } from './ui/compare/model-latest.js';
+import { installModelSlow, readSlowKeep, SLOW_KEEP_KEY } from './ui/compare/model-slow.js';
 import { installExport } from './ui/compare/export.js';
 import { installColumnThread } from './ui/compare/column-thread.js';
 import { installActivity } from './ui/compare/activity.js';
@@ -484,6 +485,7 @@ export function mountComparePage(deps) {
   installSuggest(ctx); // #2026: suggested-question chips on the round footer
   installColumnGate(ctx);
   installModelLatest(ctx);
+  installModelSlow(ctx);
   installModelPicker(ctx);
   installExport(ctx);
   installOutputImages(ctx);
@@ -2167,6 +2169,9 @@ export function mountComparePage(deps) {
     const latestBox = el('div', 'cmp-col-latest');
     latestBox.hidden = true;
     node.appendChild(latestBox);
+    const slowBox = el('div', 'cmp-col-latest'); // #4325: 「slow right now」 (ui/compare/model-slow.js renderSlow)
+    slowBox.hidden = true;
+    node.appendChild(slowBox);
     // A rail (focus mode: some OTHER column is focused) takes the focus on click — anywhere on it,
     // the rail shows nothing but the dot, the name and the badge. Inert outside focus mode.
     node.addEventListener('click', () => { if (state.focusedCol && state.focusedCol !== col.id && !col.closed) setColumnFocus(col.id); });
@@ -2296,7 +2301,7 @@ export function mountComparePage(deps) {
     askBox.appendChild(askInput);
     ask.appendChild(askBox);
     node.appendChild(ask);
-    col = { id: colId, provider, model, modelKnown: false, modelTouched: false, node, nameLink: name, badge, incogBadge, body, debateSlot, serviceBtn, pickerBtn, removeBtn, focusBtn, shared, modelWrap, modelSelect, plan, modelHint, latestBox, copyColBtn, askColBtn, ask, askTab, askInput, askBox, askOpen: false, actions, retryBtn, openTab, loginLink, permBtn, checkBtn, autoBtn, actionHint, readinessLine, readiness: null, turns: [], renderScheduled: false, status: 'idle', errorCode: null, errorTitle: '', participated: false, round: null, badgeKey: null, badgeCls: '', servedModel: null, waitingSince: null, uploadsTotal: 0, uploadsDone: 0, uploadsSeen: null, stages: {}, gate: null, continuation: null, usageRow, jumpBtn, followAnchored: false, followTail: false, userScrolledUp: false, gateCleared: false, gateErrorSeq: 0, autoRetried: false, closed: false };
+    col = { id: colId, provider, model, modelKnown: false, modelTouched: false, node, nameLink: name, badge, incogBadge, body, debateSlot, serviceBtn, pickerBtn, removeBtn, focusBtn, shared, modelWrap, modelSelect, plan, modelHint, latestBox, slowBox, copyColBtn, askColBtn, ask, askTab, askInput, askBox, askOpen: false, actions, retryBtn, openTab, loginLink, permBtn, checkBtn, autoBtn, actionHint, readinessLine, readiness: null, turns: [], renderScheduled: false, status: 'idle', errorCode: null, errorTitle: '', participated: false, round: null, badgeKey: null, badgeCls: '', servedModel: null, waitingSince: null, uploadsTotal: 0, uploadsDone: 0, uploadsSeen: null, stages: {}, gate: null, continuation: null, usageRow, jumpBtn, followAnchored: false, followTail: false, userScrolledUp: false, gateCleared: false, gateErrorSeq: 0, autoRetried: false, closed: false };
     state.columns.set(colId, col);
     state.columnIds.push(colId);
     columnsBox.insertBefore(node, addColBtn); // the ＋ card stays last
@@ -2885,9 +2890,10 @@ export function mountComparePage(deps) {
         state.storedSeat = v && typeof v[DEBATE_SEAT_KEY] === 'string' ? normalizeColId(v[DEBATE_SEAT_KEY]) : null;
         state.seatOff = !!(v && v[DEBATE_SEAT_OFF_KEY] === true);
         state.follow = readFollow(v && v[MODEL_FOLLOW_KEY]);
+        state.slowKeep = readSlowKeep(v && v[SLOW_KEEP_KEY]);
         resolve();
       };
-      try { const r = syncStorage.get([...Object.values(LAYOUT_KEYS), DEBATE_SEAT_KEY, DEBATE_SEAT_OFF_KEY, MODEL_FOLLOW_KEY], done); if (r && typeof r.then === 'function') r.then(done, () => done(null)); } catch { done(null); }
+      try { const r = syncStorage.get([...Object.values(LAYOUT_KEYS), DEBATE_SEAT_KEY, DEBATE_SEAT_OFF_KEY, MODEL_FOLLOW_KEY, SLOW_KEEP_KEY], done); if (r && typeof r.then === 'function') r.then(done, () => done(null)); } catch { done(null); }
     });
   }
   /** Drops a column from the page (its node, its record, its routing box). */
@@ -2951,6 +2957,7 @@ export function mountComparePage(deps) {
       else if (state.sessionStarted) renderColumnGate(col, GATE_JOINED); // signed in too late to join (SW: FOLLOWUP targets only participants)
       else { clear(col.body); col.gate = null; setBadge(col, null); }
     }
+    for (const col of allColumns()) if (!col.node.hidden) ctx.renderSlow(col); // after every column's model is settled: it asks what the others send
     addColBtn.hidden = state.sessionStarted || state.columnIds.length >= MAX_COLUMNS;
   }
   /**
@@ -3226,7 +3233,7 @@ export function mountComparePage(deps) {
     for (const col of state.columns.values()) {
       renderColumnActions(col);
       // #4752: the version notice and the 「· 최신」 mark are pre-session only — gone from the first click.
-      if (state.sending || state.sessionStarted) { ctx.renderLatest(col); renderPickerLabel(col); }
+      if (state.sending || state.sessionStarted) { ctx.renderLatest(col); renderPickerLabel(col); ctx.renderSlow(col); }
       col.pickerBtn.hidden = state.sessionStarted && !col.modelKnown;
       col.pickerBtn.disabled = state.sending;
       syncRemoveButton(col);

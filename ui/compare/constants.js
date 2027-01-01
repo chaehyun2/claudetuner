@@ -648,6 +648,12 @@ export const SLOW_MODEL_HINT_MS = 30 * 1000;
 // default — on prod 2026-09-28..10-07 a Gemini turn silent at 60 s had its first text by 120 s only ~1/3 of the
 // time (Kaplan-Meier, n=129), so a longer skip for everyone would cost ~50 s per slow turn to save a third of them.
 export const DEBATE_SLOW_WAIT_MORE_MS = 60 * 1000;
+/** The server's verdict on a column's model right now — `{ slow, pct }` (COMPARE_STATUS `modelSpeed`, #4325) — or null when it has none. */
+export const modelSpeedOf = (status, provider, model) => {
+  const all = status && status.modelSpeed;
+  const id = colIdOf(provider, model);
+  return all && typeof all === 'object' && Object.hasOwn(all, id) ? all[id] : null;
+};
 /** The skip time and the note's share for a turn of `provider` (`first` = the column's first turn; `model` = the column's model, null = Auto). */
 export function debateSlowFor(provider, first, model = null) {
   const row = isSlowModel(provider, model) ? DEBATE_SLOW_BY_MODEL[colIdOf(provider, model)] : Object.hasOwn(DEBATE_SLOW_BY_PROVIDER, provider) ? DEBATE_SLOW_BY_PROVIDER[provider] : DEBATE_SLOW_DEFAULT;

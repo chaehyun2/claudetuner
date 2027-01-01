@@ -207,6 +207,7 @@ export function installModelLatest(ctx) {
 
   Object.assign(ctx, {
     isFollowing, setFollow, followRekey, followForSave, followTarget, noteMoved, keepVersion, noteModelRefused, previousVersion, latestChoices, renderLatest,
+    modelNoticeOpen: open, noticeButton: button, // shared with model-slow.js
     /** Whether a following column still has to move (applyLayout: same ids are then not 「nothing to do」). */
     followPending: () => ctx.allColumns().some((c) => { const to = followTarget(c); return to !== null && colIdOf(c.provider, to) !== c.id; }),
   });

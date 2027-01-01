@@ -216,7 +216,7 @@ export function installModelPicker(ctx) {
     if (!inSession && col.provider === 'claude') choices.splice(1, 0, ...ctx.latestChoices(choices));
     let first = null;
     for (const c of choices) {
-      const opt = el('button', `cmp-col-picker-opt${c.follow ? ' is-latest' : ''}`, c.label);
+      const opt = el('button', `cmp-col-picker-opt${c.follow ? ' is-latest' : ''}`, c.label + (ctx.slowNow(c.provider, c.model) ? t('model_slow_suffix') : ''));
       opt.type = 'button';
       opt.setAttribute('role', 'option');
       opt.setAttribute('data-choice', c.follow ? `latest:${c.id}` : c.id);

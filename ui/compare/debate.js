@@ -18,7 +18,7 @@
 //   wins; Stop aborts the stream and pauses, the queue survives. ⏸ 멈춤 (#1816) never aborts: it
 //   lets the turn in flight finish and stops before the next one (`pauseAfter`).
 
-import { isRestartContinuation, CODE_ACCOUNT_CHANGED, PORT_MSG_RUN_DEBATE, TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
+import { isRestartContinuation, modelSpeedOf, CODE_ACCOUNT_CHANGED, PORT_MSG_RUN_DEBATE, TURN_KIND_DEBATE, SEND_VIA_DEBATE, DEBATE_SEND_BUDGET, DEBATE_AWAY_PAUSE_MS, DEBATE_IDLE_DETECT_S, DEBATE_HARD_CAP, DEBATE_BUDGET_ASK, DEBATE_BUDGET_CONTINUE, DEBATE_BUDGET_MODES, DEBATE_NOTIFY_MSG, DEBATE_NOTIFY_CLEAR_MSG, DEBATE_FREEZE_NOTE_MS, DEBATE_MIN_TURNS_TO_END, DEBATE_WRAP_REQUEST_ANSWERS, DEBATE_MAX_ASKS, DEBATE_PREFS_KEY, DEBATE_ALIASES_KEY, DEBATE_FOLLOW_PX, GATE_CODES, CODE_ABORTED, CODE_RATE_LIMITED, CODE_MODEL_UNAVAILABLE, PROVIDER_REFUSED_IN_BAND_CODE, STAGE_SEND_START, STAGE_STREAM_DONE, TTFT_MAX_MS, MODEL_SOURCE_REQUESTED, PROVIDER_META, SVG_NS, FEEDBACK_MSG_TYPE, DEBATE_FEEDBACK_REASONS, DEBATE_FEEDBACK_NOTE_MAX, DEBATE_FEEDBACK_TIMEOUT_MS, DEBATE_SLOW_NOTE_MS, DEBATE_SLOW_WAIT_MORE_MS, debateSlowFor, isSlowModel, MS_PER_SECOND, MS_PER_MINUTE, WAIT_TICK_MS, DEBATE_PHASE_MARK_KEY } from './constants.js';
 import { BRAND_MARK_VIEWBOX, BRAND_MARK_PATHS, BRAND_WORDMARK } from './brand-marks.js';
 import { answeredTurn, exampleSentCode, sendMessage, storageGet } from './helpers.js';
 import { usageFloorHit, USAGE_FLOOR_PCT, USAGE_MAX_AGE_MS } from './usage-floor.js';
@@ -1287,6 +1287,11 @@ export function installDebate(ctx) {
     // 「이 토론 내내 더 기다리기」 (#1943): every later turn of this debate gets the extra wait from its send.
     turn.debateSkipMs = slow.skipMs + (state.debate && state.debate.waitMoreAll ? DEBATE_SLOW_WAIT_MORE_MS : 0);
     turn.debateSharePct = slow.pct;
+    // The server measured this model lately (#4325): its verdict replaces the fixed one, and its share — one that is
+    // not slow now is described like any model of its provider, never with a smaller share than that.
+    const live = modelSpeedOf(state.status, col.provider, col.model);
+    turn.debateSlowModel = live ? live.slow === true : isSlowModel(col.provider, col.model);
+    if (live) turn.debateSharePct = live.slow ? live.pct : Math.max(live.pct, debateSlowFor(col.provider, turn.debateFirst).pct);
     // When the auto-skip is due, from the send — moved later if the round gets under way late (checkSlow).
     turn.debateSkipAt = turn.debateSentAt + turn.debateSkipMs;
     const at = (stage, ms) => ctx.clock.setTimeout(() => { turn.debateSlowStage = stage; checkSlow(turn); }, ms);
@@ -1370,7 +1375,7 @@ export function installDebate(ctx) {
     turn.debateSlowNote = box;
     follow();
   }
-  const slowNoteText = (turn) => t(isSlowModel(turn.debateCol.provider, turn.debateCol.model) ? 'debate_slow_note_model' : 'debate_slow_note', secsOf(DEBATE_SLOW_NOTE_MS), turn.debateSharePct, secsOf(turn.debateSkipAt - turn.debateSentAt))
+  const slowNoteText = (turn) => t(turn.debateSlowModel ? 'debate_slow_note_model' : 'debate_slow_note', secsOf(DEBATE_SLOW_NOTE_MS), turn.debateSharePct, secsOf(turn.debateSkipAt - turn.debateSentAt))
     + (turn.debateCol.provider === 'gemini' && turn.debateCol.model ? ` ${t('debate_slow_auto_tip')}` : '');
   /**
    * 「더 기다리기」 (#1943): this turn's auto-skip moves DEBATE_SLOW_WAIT_MORE_MS later — every press, from the
