@@ -38,39 +38,58 @@ const creditCents = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 
 const isFilled = (v) => (Array.isArray(v) ? v.length > 0 : !!v && typeof v === 'object' && Object.keys(v).length > 0);
 
 /**
+ * What an account's credit amounts count: US cents, or another currency's minor units ('eur_minor'). null = not a currency.
+ * The server only ever compares amounts of ONE account with each other, so the currency itself never matters to it.
+ */
+export function creditUnit(currency) {
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) return null;
+  return currency === 'USD' ? 'usd_cents' : `${currency.toLowerCase()}_minor`;
+}
+
+/** The unit of this cycle's extra-usage counter, or null when /usage does not say (#4778). */
+export function claudeExtraUsageUnit(usageData) {
+  return creditUnit(usageData?.extra_usage?.currency);
+}
+
+/** Why a `/prepaid/credits` body cannot be read — 'error_body' | 'shape' | 'currency' — or null when it can (#4783). */
+export function prepaidCreditsProblem(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return 'shape';
+  if (body.type === 'error') return 'error_body';
+  const { promo_tranches: promo, tranches } = body;
+  if (!Array.isArray(promo) || !Array.isArray(tranches) || [...promo, ...tranches].some((t) => !t || typeof t !== 'object')) return 'shape';
+  // Every stated currency must be the same one, and at least one must be stated.
+  const stated = new Set([body, ...promo, ...tranches].map((t) => t.currency).filter((c) => c != null));
+  if (stated.size !== 1 || !creditUnit([...stated][0])) return 'currency';
+  return promo.some((t) => creditCents(t.granted_amount_minor_units) === null || creditCents(t.remaining_amount_minor_units) === null) ? 'shape' : null;
+}
+
+/**
  * `/prepaid/credits` → how much of the usage credit is free (promotional) and whether any was ever
  * bought (#4778). Amounts only: tranche ids, program names, scopes and dates are dropped here.
  *
- * `promo_tranches` was captured live (2027-01-01); a PURCHASED tranche was not, so `tranches` is trusted
- * only as "something was bought" and its amounts are null unless they read like a promo tranche's.
- * `history_seen` = the response carries past credits whose kind we cannot tell.
- * null = unreadable, or a currency other than USD (cents would not mean cents) — nothing is claimed.
+ * `promo_tranches` was captured live (2027-01-01). Purchased `tranches` carry the same granted / remaining fields (two live
+ * accounts read correctly, 2027-01-02); one that does not gives null amounts and still counts as bought.
+ * A purchase or past-credit field that is absent or of another shape is null = not known, never "no": the server then
+ * claims nothing. `history_seen` = the response carries past credits whose kind we cannot tell.
+ * null = unreadable (prepaidCreditsProblem says why).
  */
 export function parseClaudePrepaidCredits(body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body) || body.type === 'error') return null;
-  const { promo_tranches: promo, tranches } = body;
-  if (!Array.isArray(promo) || !Array.isArray(tranches)) return null;
-  if ([body, ...promo, ...tranches].some((t) => !t || typeof t !== 'object' || (t.currency != null && t.currency !== 'USD'))) return null;
-  let granted = 0;
-  let remaining = 0;
-  for (const t of promo) {
-    const g = creditCents(t.granted_amount_minor_units);
-    const r = creditCents(t.remaining_amount_minor_units);
-    if (g === null || r === null) return null;
-    granted += g;
-    remaining += Math.min(r, g);
-  }
-  const sumOf = (key) => {
-    const xs = tranches.map((t) => creditCents(t[key]));
+  if (prepaidCreditsProblem(body)) return null;
+  const { promo_tranches: promo, tranches, last_paid_purchase_cents: lastPaid, past_credits: past } = body;
+  const sumOf = (list, key) => {
+    const xs = list.map((t) => creditCents(t[key]));
     return xs.includes(null) ? null : xs.reduce((a, b) => a + b, 0);
   };
+  const currency = [body, ...promo, ...tranches].map((t) => t.currency).find((c) => c != null);
+  const paidBefore = lastPaid === null ? false : creditCents(lastPaid) === null ? null : lastPaid > 0;
   return {
-    promo_granted: granted,
-    promo_remaining: remaining,
-    paid_granted: sumOf('granted_amount_minor_units'),
-    paid_remaining: sumOf('remaining_amount_minor_units'),
-    paid_seen: tranches.length > 0 || (creditCents(body.last_paid_purchase_cents) ?? 0) > 0,
-    history_seen: isFilled(body.past_credits),
+    unit: creditUnit(currency),
+    promo_granted: sumOf(promo, 'granted_amount_minor_units'),
+    promo_remaining: promo.reduce((a, t) => a + Math.min(creditCents(t.remaining_amount_minor_units), creditCents(t.granted_amount_minor_units)), 0),
+    paid_granted: sumOf(tranches, 'granted_amount_minor_units'),
+    paid_remaining: sumOf(tranches, 'remaining_amount_minor_units'),
+    paid_seen: tranches.length > 0 ? true : paidBefore,
+    history_seen: past === null ? false : past === undefined || typeof past !== 'object' ? null : isFilled(past),
   };
 }
 

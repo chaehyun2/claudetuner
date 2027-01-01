@@ -1074,7 +1074,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
       void trackPendingSend(syncClaudeSurfaceUsage(bestOrg?.uuid, parseClaudeSurfaceBreakdown(usageData), userEmail));
       // #4778 — free vs purchased usage credits, only for an org with extra usage this cycle, at most one read
       // a day (bg/credit-balance.js). Same gate, identity and tracking as the VAT send. Never throws.
-      void trackPendingSend(syncClaudeCreditBalance(bestOrg?.uuid, usageData, userEmail, usageReadUnder));
+      void trackPendingSend(syncClaudeCreditBalance(bestOrg?.uuid, usageData, userEmail, usageReadUnder, plan));
       // #3868 B1-b — the personal subscription's eligibility observation, from the read above. Same gate,
       // identity and tracking as the VAT send; changed → at once, unchanged → once a day. Never throws.
       if (subscriptionObsPending) void trackPendingSend(syncClaudeSubscriptionObs(subscriptionObsPending.orgId, subscriptionObsPending.obs, userEmail, subscriptionObsPending.readUnder));
@@ -1829,7 +1829,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           // sendableIdentity drops it while the user paused sync or login is required). Never throws.
           void trackPendingSend(syncClaudeSurfaceUsage(extraOrg.uuid, parseClaudeSurfaceBreakdown(extraUsage), userEmail));
           // #4778 — and its free vs purchased credits, on the same terms as the primary org's.
-          void trackPendingSend(syncClaudeCreditBalance(extraOrg.uuid, extraUsage, userEmail, extraReadUnder));
+          void trackPendingSend(syncClaudeCreditBalance(extraOrg.uuid, extraUsage, userEmail, extraReadUnder, extraPlan));
 
           // Adaptive polling: compare current values with previous
           const currentValues = {
