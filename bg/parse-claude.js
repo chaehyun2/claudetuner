@@ -26,6 +26,54 @@ export function normalizeExtraUsage(raw) {
   };
 }
 
+/** This billing cycle's extra usage in cents, or null when there is none (#4778: whether the balance is worth reading). */
+export function claudeExtraUsageCents(usageData) {
+  const used = usageData?.extra_usage?.used_credits;
+  return typeof used === 'number' && Number.isFinite(used) && used > 0 ? Math.round(used) : null;
+}
+
+// Cents past this are not a credit balance (same bound as the server, services/credit-balance.ts).
+const CREDIT_MAX_CENTS = 1e9;
+const creditCents = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= CREDIT_MAX_CENTS ? Math.round(v) : null);
+const isFilled = (v) => (Array.isArray(v) ? v.length > 0 : !!v && typeof v === 'object' && Object.keys(v).length > 0);
+
+/**
+ * `/prepaid/credits` → how much of the usage credit is free (promotional) and whether any was ever
+ * bought (#4778). Amounts only: tranche ids, program names, scopes and dates are dropped here.
+ *
+ * `promo_tranches` was captured live (2027-01-01); a PURCHASED tranche was not, so `tranches` is trusted
+ * only as "something was bought" and its amounts are null unless they read like a promo tranche's.
+ * `history_seen` = the response carries past credits whose kind we cannot tell.
+ * null = unreadable, or a currency other than USD (cents would not mean cents) — nothing is claimed.
+ */
+export function parseClaudePrepaidCredits(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || body.type === 'error') return null;
+  const { promo_tranches: promo, tranches } = body;
+  if (!Array.isArray(promo) || !Array.isArray(tranches)) return null;
+  if ([body, ...promo, ...tranches].some((t) => !t || typeof t !== 'object' || (t.currency != null && t.currency !== 'USD'))) return null;
+  let granted = 0;
+  let remaining = 0;
+  for (const t of promo) {
+    const g = creditCents(t.granted_amount_minor_units);
+    const r = creditCents(t.remaining_amount_minor_units);
+    if (g === null || r === null) return null;
+    granted += g;
+    remaining += Math.min(r, g);
+  }
+  const sumOf = (key) => {
+    const xs = tranches.map((t) => creditCents(t[key]));
+    return xs.includes(null) ? null : xs.reduce((a, b) => a + b, 0);
+  };
+  return {
+    promo_granted: granted,
+    promo_remaining: remaining,
+    paid_granted: sumOf('granted_amount_minor_units'),
+    paid_remaining: sumOf('remaining_amount_minor_units'),
+    paid_seen: tranches.length > 0 || (creditCents(body.last_paid_purchase_cents) ?? 0) > 0,
+    history_seen: isFilled(body.past_credits),
+  };
+}
+
 /**
  * Resolve the two model-scoped weekly slots from the usage response.
  *

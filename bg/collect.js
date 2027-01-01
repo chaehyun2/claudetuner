@@ -32,7 +32,7 @@ import { claudeCollectTargets } from './plan-label.js';
 import { noteProviderSuccess, reportClaudeCollectFail } from './provider-state.js';
 import { getRecDismiss, recDismissActive } from './rec-dismiss.js';
 import { isHeartbeatDue, nextHeartbeatRetry, HEARTBEAT_RETRY_KEY } from './heartbeat.js';
-import { isAccountDeleted, markAccountDeleted, getConfig, setStatus, getLastStatus, appendUsageHistory, authedFetch, noteScopeInsufficient, simplePost, simpleAuthedPost, setExtTokenNoDowngrade, clearExtTokenIfMatches, getOrCreateInstallId, serverSyncWithheldReason, isServerSyncPaused, noteAuthBlocked, clearAuthBlocked, isAuthBlockSuppressed, noteTokenWithheld, resolveIngestIdentity, readLinkedCanonical } from './storage.js';
+import { getExtToken, isAccountDeleted, markAccountDeleted, getConfig, setStatus, getLastStatus, appendUsageHistory, authedFetch, noteScopeInsufficient, simplePost, simpleAuthedPost, setExtTokenNoDowngrade, clearExtTokenIfMatches, getOrCreateInstallId, serverSyncWithheldReason, isServerSyncPaused, noteAuthBlocked, clearAuthBlocked, isAuthBlockSuppressed, noteTokenWithheld, resolveIngestIdentity, readLinkedCanonical } from './storage.js';
 // #1122 — install-beacon imports only from storage.js, so this does not close an import cycle.
 import { maybeSendFirstGatedBeacon } from './install-beacon.js';
 // Pure response parsing lives in its own chrome-free module so the contract runner can import
@@ -44,6 +44,7 @@ import { attachResetPassDetail } from './reset-pass-wire.js';
 import { claudeUsagePath, isCedarEmberQueryOn } from './claude-usage-path.js';
 import { syncVatStatus } from './vat.js';
 import { syncClaudeSurfaceUsage } from './surface-usage.js';
+import { syncClaudeCreditBalance } from './credit-balance.js';
 import { readSubscriptionForObs, syncClaudeSubscriptionObs } from './subscription-obs.js';
 import { runBillday } from './billday.js';
 import { saveDuetCredit, attachDuetCredit } from './duet-credit.js';
@@ -891,6 +892,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     let usageData = null;
     // One read per cycle, shared by the primary and extra-org fetches (bg/claude-usage-path.js).
     const withResetPasses = await isCedarEmberQueryOn();
+    // #4778 — the token held BEFORE /usage is read: what syncClaudeCreditBalance sends from that response goes out under it,
+    // so an account erased and signed up again meanwhile never gets the old one's spend.
+    const usageReadUnder = await getExtToken().catch(() => null);
     try {
       _ts = performance.now();
       usageData = await fetchClaudeApi(claudeUsagePath(orgId, withResetPasses));
@@ -1068,6 +1072,9 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
     // Same gate, identity and tracking as the VAT send. Never throws.
     if (!skipServer && !blockServerNewUser && !userPaused) {
       void trackPendingSend(syncClaudeSurfaceUsage(bestOrg?.uuid, parseClaudeSurfaceBreakdown(usageData), userEmail));
+      // #4778 — free vs purchased usage credits, only for an org with extra usage this cycle, at most one read
+      // a day (bg/credit-balance.js). Same gate, identity and tracking as the VAT send. Never throws.
+      void trackPendingSend(syncClaudeCreditBalance(bestOrg?.uuid, usageData, userEmail, usageReadUnder));
       // #3868 B1-b — the personal subscription's eligibility observation, from the read above. Same gate,
       // identity and tracking as the VAT send; changed → at once, unchanged → once a day. Never throws.
       if (subscriptionObsPending) void trackPendingSend(syncClaudeSubscriptionObs(subscriptionObsPending.orgId, subscriptionObsPending.obs, userEmail, subscriptionObsPending.readUnder));
@@ -1798,6 +1805,7 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
         }
 
         try {
+          const extraReadUnder = await getExtToken().catch(() => null);   // #4778, as usageReadUnder above
           const extraUsage = await fetchClaudeApi(claudeUsagePath(extraOrg.uuid, withResetPasses));
           if (!extraUsage) {
             failedOrgs.push({ uuid: extraOrg.uuid, name: extraOrg.name, reason: 'empty_usage' });
@@ -1820,6 +1828,8 @@ async function collectAndSendImpl({ force = false, skipServer = false, userManua
           // #3525 — same surface split for this org (top-level skipServer gate covers this loop;
           // sendableIdentity drops it while the user paused sync or login is required). Never throws.
           void trackPendingSend(syncClaudeSurfaceUsage(extraOrg.uuid, parseClaudeSurfaceBreakdown(extraUsage), userEmail));
+          // #4778 — and its free vs purchased credits, on the same terms as the primary org's.
+          void trackPendingSend(syncClaudeCreditBalance(extraOrg.uuid, extraUsage, userEmail, extraReadUnder));
 
           // Adaptive polling: compare current values with previous
           const currentValues = {
