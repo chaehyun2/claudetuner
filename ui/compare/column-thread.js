@@ -378,6 +378,12 @@ export function installColumnThread(ctx) {
     col.retryBtn.title = dead ? t('retry_needs_new_chat') : '';
     col.autoBtn.disabled = col.retryBtn.disabled;
     col.autoBtn.title = col.retryBtn.title;
+    // #4800: Gemini answered with its failure sentence — the same question, asked of a lighter model in a temporary chat.
+    col.fastBtn.hidden = col.retryBtn.hidden || dead || !fastRetryable(col);
+    col.fastBtn.disabled = col.retryBtn.disabled;
+    col.fastBtn.title = col.retryBtn.title;
+    col.actionHint.classList.toggle('is-info', !col.fastBtn.hidden);
+    if (!col.fastBtn.hidden) { col.actionHint.hidden = false; col.actionHint.textContent = t('fast_answer_error_hint'); }
     if (show) col.body.appendChild(col.actions);
   }
   /**
@@ -527,10 +533,14 @@ export function installColumnThread(ctx) {
     const last = ctx.lastAssistantTurn(col);
     return !!last && last.stalled === true && last === col.turns[col.turns.length - 1];
   }
-  function retryColumn(provider) {
+  /** The column failed on a question the SW can ask again as a fast answer (ERROR.fast, #4800). */
+  function fastRetryable(col) {
+    return col.status === 'error' && ctx.lastAssistantTurn(col)?.fastRetry === true;
+  }
+  function retryColumn(provider, fast = false) {
     ctx.noteActivity();
     const col = state.columns.get(provider);
-    if (!col || col.node.hidden) return;
+    if (!col || col.node.hidden || (fast && !fastRetryable(col))) return;
     if (!((col.status === 'error' && col.errorCode !== CODE_ABORTED) || stalledRetryable(col))) return;
     if (state.sending || !ctx.canFollowUp() || quotaExhausted()) return;
     // On a lost port / a resumed session only a column with a continuation can be sent to (D3).
@@ -549,14 +559,15 @@ export function installColumnThread(ctx) {
       : kind === TURN_KIND_DEBATE ? SAVE_PROVIDERS.slice() : null;
     const pending = provenance ? ctx.crossPendingFor(provenance, [col.id]) : [];
     if (pending.length) {
-      ctx.askCrossConsent({ pairs: pending, surface: 'retry', bodyKey: 'cross_consent_body', onAgree: () => retryColumn(provider), onCancel: () => {} });
+      ctx.askCrossConsent({ pairs: pending, surface: 'retry', bodyKey: 'cross_consent_body', onAgree: () => retryColumn(provider, fast), onCancel: () => {} });
       return;
     }
     if (kind === TURN_KIND_SUMMARY) state.summaryPending = col.id;
     // A retry REPEATS a round, it does not open one: its turns carry the round of the answer it
     // replaces, so the comparison round still counts this column (a fresh round would silently
     // drop a retried column from the summary — the point of the retry; Codex integration).
-    ctx.beginSend(text, [col.id], 'FOLLOWUP', [], kind, summary, round, true, null, null, provenance);
+    if (fast) track('fast_answer', { provider: col.provider, model: col.model || 'auto' });
+    ctx.beginSend(text, [col.id], 'FOLLOWUP', [], kind, summary, round, true, null, null, provenance, fast);
   }
 
   /** Back to a column that never took part: empty body, no turns, no badge (new chat). */

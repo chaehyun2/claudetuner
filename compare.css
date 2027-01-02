@@ -168,6 +168,7 @@ button:disabled { cursor: not-allowed; }
 .cmp-col-readiness { flex-basis: 100%; margin: 0 0 2px; color: var(--danger); font-size: 13px; } /* #1463 ②: the readiness reason, above the buttons that fix it */
 .cmp-action-hint { flex-basis: 100%; margin-top: 0; }
 .cmp-action-hint:empty { display: none; }
+.cmp-action-hint.is-info { color: var(--text-secondary); } /* what 「빠른 답으로 받기」 means (#4800) — not a warning */
 /* C4: 「이 열에만 묻기」 in the column head tools, same 30px line as 「대화 복사」. */
 .cmp-ask-col { height: 30px; }
 

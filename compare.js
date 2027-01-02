@@ -2208,6 +2208,10 @@ export function mountComparePage(deps) {
     const retryBtn = el('button', 'cmp-btn cmp-btn-sm cmp-retry-col', t('retry_column'));
     retryBtn.type = 'button';
     actions.appendChild(retryBtn);
+    const fastBtn = el('button', 'cmp-btn cmp-btn-sm cmp-action-fast', t('action_retry_fast')); // #4800
+    fastBtn.type = 'button';
+    fastBtn.hidden = true;
+    actions.appendChild(fastBtn);
     const openTab = link(meta.site, t('open_provider_tab', meta.label), 'cmp-btn cmp-btn-sm cmp-btn-link cmp-open-tab');
     openTab.hidden = true;
     actions.appendChild(openTab);
@@ -2247,6 +2251,7 @@ export function mountComparePage(deps) {
     actionHint.setAttribute('aria-live', 'polite');
     actions.appendChild(actionHint);
     retryBtn.addEventListener('click', () => retryColumn(col.id));
+    fastBtn.addEventListener('click', () => retryColumn(col.id, true));
     permBtn.addEventListener('click', () => requestProviderPermission(provider, permBtn, actionHint, 'row'));
     autoBtn.addEventListener('click', () => retryColumnOnAuto(col.id));
     jumpBtn.addEventListener('click', () => {
@@ -2301,7 +2306,7 @@ export function mountComparePage(deps) {
     askBox.appendChild(askInput);
     ask.appendChild(askBox);
     node.appendChild(ask);
-    col = { id: colId, provider, model, modelKnown: false, modelTouched: false, node, nameLink: name, badge, incogBadge, body, debateSlot, serviceBtn, pickerBtn, removeBtn, focusBtn, shared, modelWrap, modelSelect, plan, modelHint, latestBox, slowBox, copyColBtn, askColBtn, ask, askTab, askInput, askBox, askOpen: false, actions, retryBtn, openTab, loginLink, permBtn, checkBtn, autoBtn, actionHint, readinessLine, readiness: null, turns: [], renderScheduled: false, status: 'idle', errorCode: null, errorTitle: '', participated: false, round: null, badgeKey: null, badgeCls: '', servedModel: null, waitingSince: null, uploadsTotal: 0, uploadsDone: 0, uploadsSeen: null, stages: {}, gate: null, continuation: null, usageRow, jumpBtn, followAnchored: false, followTail: false, userScrolledUp: false, gateCleared: false, gateErrorSeq: 0, autoRetried: false, closed: false };
+    col = { id: colId, provider, model, modelKnown: false, modelTouched: false, node, nameLink: name, badge, incogBadge, body, debateSlot, serviceBtn, pickerBtn, removeBtn, focusBtn, shared, modelWrap, modelSelect, plan, modelHint, latestBox, slowBox, copyColBtn, askColBtn, ask, askTab, askInput, askBox, askOpen: false, actions, retryBtn, fastBtn, openTab, loginLink, permBtn, checkBtn, autoBtn, actionHint, readinessLine, readiness: null, turns: [], renderScheduled: false, status: 'idle', errorCode: null, errorTitle: '', participated: false, round: null, badgeKey: null, badgeCls: '', servedModel: null, waitingSince: null, uploadsTotal: 0, uploadsDone: 0, uploadsSeen: null, stages: {}, gate: null, continuation: null, usageRow, jumpBtn, followAnchored: false, followTail: false, userScrolledUp: false, gateCleared: false, gateErrorSeq: 0, autoRetried: false, closed: false };
     state.columns.set(colId, col);
     state.columnIds.push(colId);
     columnsBox.insertBefore(node, addColBtn); // the ＋ card stays last

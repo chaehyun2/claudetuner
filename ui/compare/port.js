@@ -21,6 +21,12 @@ export function installPort(ctx) {
   const { chrome, doc, state, t, clock, con, src, track } = ctx;
   /** The column an SW event is about: `col` (colId — the contract) or, from an SW that names only the provider, that provider's first column. */
   const columnForMsg = (msg) => state.columns.get(typeof msg.col === 'string' ? msg.col : msg.provider);
+  /**
+   * 🔴 A fast answer leaves the column's conversation behind, so a column that holds one is never offered it. The SW judges
+   * by ITS session: a column closed while a restored session was resumed comes back to it as an unasked one, and after the
+   * switch a lost port would resume the OLD conversation — in the user's history (Codex #4800 R1).
+   */
+  const fastAllowed = (col) => !col.continuation;
   // ── port / streaming ──
   function onPortMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
@@ -223,7 +229,7 @@ export function installPort(ctx) {
         // it only once that turn has been silent for a while.
         const col = columnForMsg(msg);
         const turn = col && col.status === 'streaming' ? col.turns[col.turns.length - 1] : null;
-        if (turn && turn.role === 'assistant') { turn.fastOffer = true; turn.silentSince = clock.now(); ctx.syncWaitTimer(); }
+        if (turn && turn.role === 'assistant' && fastAllowed(col)) { turn.fastOffer = true; turn.silentSince = clock.now(); ctx.syncWaitTimer(); }
         return;
       }
       case 'FAST': {
@@ -334,6 +340,7 @@ export function installPort(ctx) {
         col.errorTitle = ctx.errorTitle(msg);
         // This entire text was the provider's failure sentence, not a partial answer.
         if (col.errorCode === CODE_PROVIDER_ERROR) turn.text = '';
+        turn.fastRetry = msg.fast === true && fastAllowed(col); // #4800: this question can be asked again as a fast answer (renderColumnActions)
         turn.node.classList.remove('is-streaming');
         turn.node.classList.add('is-error');
         // Keep whatever streamed before the failure, then the reason underneath it (and the raw
@@ -761,13 +768,14 @@ export function installPort(ctx) {
   // `provenance` (#1985 §3.4.2): the services whose WORDS this send carries besides the user's (a summary's
   // attachments, a verdict's fact, a debate turn's delta). 🔴 THE gate: while a (incognito → kept) pair of
   // them is not agreed to, NOTHING is sent or drawn and `{ consent: pairs }` comes back — the caller asks.
-  function beginSend(text, targets, type, skipped = [], kind = null, summary = null, round = null, retry = false, via = null, texts = null, provenance = null) {
+  // `fast` (#4800): a retry asked as a fast answer — FOLLOWUP.fast names its one column.
+  function beginSend(text, targets, type, skipped = [], kind = null, summary = null, round = null, retry = false, via = null, texts = null, provenance = null, fast = false) {
     if (Array.isArray(provenance)) {
       const pairs = ctx.crossPendingFor(provenance, targets);
       if (pairs.length) return { consent: pairs };
     }
     // #2026: the hidden suggestion send is out — this send waits for it (it is ABORTed) and goes out once it settled.
-    if (ctx.suggestBusy && ctx.suggestBusy()) { queueBehindSuggest([text, targets, type, skipped, kind, summary, round, retry, via, texts, provenance]); return; }
+    if (ctx.suggestBusy && ctx.suggestBusy()) { queueBehindSuggest([text, targets, type, skipped, kind, summary, round, retry, via, texts, provenance, fast]); return; }
     ctx.clearNotice();
     state.sending = true;
     state.roundTargets = targets.slice();
@@ -881,6 +889,8 @@ export function installPort(ctx) {
       // the link's, reached by continuing a history entry.
       msg = { type: 'SEND', text, targets, mayOpenTab: true, saveHistory: legacySaveHistory(state.sessionSaveBy), saveHistoryBy: { ...state.sessionSaveBy }, saveHistoryOnce: true, resume: cont };
     } else msg = { type: 'FOLLOWUP', text, targets };
+    // On EVERY form of the message: the SW refuses one it cannot honour, a plain send would land in the user's history.
+    if (fast) msg.fast = targets[0];
     // Beta stats (cmp-beta-contract §3 / §5): the kind, the round, the validated source provider
     // (omitted when the page was opened without one) and the session id, on every wire message.
     msg.kind = sendKind;

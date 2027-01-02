@@ -408,7 +408,8 @@ export const COMPARE_EVENT_NAMES = Object.freeze([
   'debate_discarded',
   // #1943: the slow note's 「더 기다리기」 pressed (`provider`, `all` 0/1 = 「이 토론 내내」) — each press moves that turn's auto-skip later.
   'debate_slow_wait',
-  // #4325: 「빠른 답으로 받기」 pressed on a silent cross-check column (`provider`, `model`, `waited_ms`).
+  // #4325: 「빠른 답으로 받기」 pressed on a silent cross-check column (`provider`, `model`, `waited_ms`), or on one that
+  // failed (#4800 — no `waited_ms`).
   'fast_answer',
   // A debater its service refused on the usage limit or, `reason` = 'model', for its model (`provider`, `out` = left the rotation; false = the run paused with two).
   'debate_limited',
@@ -512,7 +513,10 @@ export const OUTCOME_CODE_MAX = 32;
 // (ClientError.status, httpStatusOf). `http_error` alone cannot tell a provider 5xx from a 4xx our request caused.
 // 2026-12-31 (#4325): `fa` 1 = the user took the fast answer (FAST): the column was asked again in a temporary chat.
 // Its ttft_ms / total_ms still count from the FIRST attempt, so the row says how long the user really waited.
-export const OUTCOME_INT_KEYS = Object.freeze(['ttft_ms', 'total_ms', 'chars', 'ib', 'env', 'sr', 'ka', 'stg', 'st', 'c', 'rl', 'nr', 'wt', 'rdy', 'fst', 'hs']);
+// 2027-01-02 (#4800): `ct` — Gemini's whole answer was one of the stock sentences listed in the package (a failure
+// sentence, the model declining, or a guess at a failure sentence nobody has read yet), by its NUMBER there (vendor-ai geminiCannedText). Never the sentence, and nothing
+// at all for an answer that is not on the list.
+export const OUTCOME_INT_KEYS = Object.freeze(['ttft_ms', 'total_ms', 'chars', 'ib', 'env', 'sr', 'ka', 'stg', 'st', 'c', 'rl', 'nr', 'wt', 'rdy', 'fst', 'hs', 'ct']);
 export const OUTCOME_FLAG_KEYS = Object.freeze(['end', 'fz', 'act', 'pre', 'pin', 'own', 'nw', 'gs', 'la', 'ls', 'fa']);
 // 🔴 Append only — the index is what D1 stores (like OUTCOME_STAGES). `st` = Chrome's `tab.status`.
 export const OUTCOME_TAB_STATUSES = Object.freeze(['loading', 'complete', 'unloaded']);
@@ -2019,7 +2023,8 @@ export function createStreamOutcome() {
     failed(e) {
       const ib = fields.ib ?? inBandCodeOf(e);
       const hs = httpStatusOf(e);
-      return { ...counts(), ...(ib !== null && ib !== undefined ? { ib } : {}), ...(hs !== null ? { hs } : {}) };
+      const ct = cannedTextOf(e);
+      return { ...counts(), ...(ib !== null && ib !== undefined ? { ib } : {}), ...(hs !== null ? { hs } : {}), ...(ct !== null ? { ct } : {}) };
     },
   };
 }
@@ -2029,6 +2034,12 @@ const HTTP_STATUS_MAX = 599;
 export function httpStatusOf(e) {
   const s = e?.status;
   return Number.isSafeInteger(s) && s >= HTTP_STATUS_MIN && s <= HTTP_STATUS_MAX ? s : null;
+}
+// The number of the stock sentence Gemini answered with (`cannedText` on the package's error or answer), or null.
+const CANNED_TEXT_MAX = 9999;
+export function cannedTextOf(x) {
+  const n = x?.cannedText;
+  return Number.isSafeInteger(n) && n >= 1 && n <= CANNED_TEXT_MAX ? n : null;
 }
 // Every failure row has the same base: a failed column produced no answer, so `chars` is 0 — for a
 // client's ERROR, a Stop right after consume, and a column the round settled without asking alike.
@@ -4152,9 +4163,10 @@ export function createCompareController({
     // passed on EVERY send, so the client's conversation always runs on what the page shows.
     // `attachments` = the round's files (normalizeSendAttachments), the SAME array for every
     // column: each client uploads its own copy to its own site, and none of them mutates it.
-    async function sendOne(col, text, mayOpenTab, sendSignal, attachments = [], thinkingLevel = null) {
+    // `fastRetry` (#4800): this column's failed question, asked again as a fast answer from the start.
+    async function sendOne(col, text, mayOpenTab, sendSignal, attachments = [], thinkingLevel = null, fastRetry = false) {
       const startedAt = now();
-      if (await sendAttempt(col, text, mayOpenTab, sendSignal, attachments, thinkingLevel, startedAt) !== FAST_SWITCH) return;
+      if (!fastRetry && await sendAttempt(col, text, mayOpenTab, sendSignal, attachments, thinkingLevel, startedAt) !== FAST_SWITCH) return;
       // The user took the fast answer: the same question, in the same paid round, on a temporary-chat client. The first
       // chat stays in the user's Gemini history, as any stopped question does.
       const old = clients.get(col.id);
@@ -4352,8 +4364,10 @@ export function createCompareController({
         const answerText = String(result?.text ?? '');
         // 🔴 Page only: the outcome row carries the KIND (`code`), never the sentence.
         const retraction = retractionForPage(result);
+        const ct = cannedTextOf(result);
         recordOutcome(colId, {
           ok: true, total_ms: elapsed(t0), chars: answerText.length, ...streamOutcome.answered(),
+          ...(ct !== null ? { ct } : {}),
           ...(cut ? { code: CUT_OUTCOME_CODE[cut] } : {}),
           ...(served?.id ? { model: served.id } : {}),
           ls: lateStop ? 1 : 0,
@@ -4385,7 +4399,11 @@ export function createCompareController({
         recordOutcome(colId, { total_ms: elapsed(t0), ...streamOutcome.failed(e) });
         // A timeout names the budget it hit (the page's copy shows it, so a changed budget never
         // leaves a stale number in a string).
-        postError(col, code, String(e?.message || e), e, timedOut ? { budgetMs: sendTimeoutMs } : null);
+        // `fast` (#4800): the site answered the column's first question with its failure sentence, so a retry may ask it in
+        // a temporary chat (FOLLOWUP.fast). Not where a plain retry is refused anyway: a round with files or a pasted link.
+        const fast = code === ERROR_CODES.PROVIDER_ERROR && fastFirst.get(colId) === text && FAST_ANSWER_KINDS.includes(roundKind)
+          && attachments.length === 0 && !linkPending.has(colId);
+        postError(col, code, String(e?.message || e), e, timedOut ? { budgetMs: sendTimeoutMs } : fast ? { fast: true } : null);
       } finally {
         settled = true;
         fastSwitch.delete(colId);
@@ -4490,6 +4508,13 @@ export function createCompareController({
           return;
         }
         const columns = resolved.columns;
+        // 「빠른 답으로 받기」 on a failed column (#4800): a retry of that one column in a temporary chat. 🔴 Refused before
+        // anything is sent when the switch is not there to make: the button promised a chat that leaves no history.
+        const fastRetry = typeof message.fast === 'string' ? message.fast : null;
+        if (fastRetry !== null && !(followup && message.kind === 'retry' && columns.length === 1 && columns[0].id === fastRetry && fastFirst.has(fastRetry))) {
+          post({ type: PORT_MSG.CONSUME_FAIL, status: 0, code: 'bad_request' });
+          return;
+        }
         // The badge's denominator: the columns this round really asks (#3275).
         if (cseJob) {
           cseAsked = columns.length;
@@ -4720,7 +4745,7 @@ export function createCompareController({
           for (const col of ready) postError(col, SW_CODES.ABORTED, 'stopped before send', null);
         } else {
           // A Slack cross-check asks for Slack-friendly formatting (cseAnswerPrompt); the page still shows the question as asked.
-          await Promise.all(ready.map((col) => sendOne(col, cseJob && !relayJob ? cseAnswerPrompt(textFor(col)) : textFor(col), mayOpenTab, send.signal, attachments, thinkingLevelFor(col.provider, message.kind))));
+          await Promise.all(ready.map((col) => sendOne(col, cseJob && !relayJob ? cseAnswerPrompt(textFor(col)) : textFor(col), mayOpenTab, send.signal, attachments, thinkingLevelFor(col.provider, message.kind), col.id === fastRetry)));
         }
         post({ type: PORT_MSG.ALL_DONE });
         // Still pending after the CONSUME_OK refresh (it ran while the tab was still loading, say):
